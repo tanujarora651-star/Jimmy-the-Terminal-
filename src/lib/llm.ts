@@ -1,4 +1,5 @@
 import type { TradeSignal } from '../types'
+import { safeLlmBaseUrl } from './safeUrl'
 
 export async function enhanceDebateWithLlm(
   signal: TradeSignal,
@@ -7,6 +8,7 @@ export async function enhanceDebateWithLlm(
   model: string,
 ): Promise<string> {
   if (!apiKey.trim()) throw new Error('No LLM API key supplied')
+  const safeBase = safeLlmBaseUrl(baseUrl)
   const prompt = `You are a risk-aware trading debate scribe. Summarize this quantitative multi-agent output in 120 words. Do not invent prices. Do not promise profits. Repeat that this is not financial advice.\n\n${JSON.stringify(
     {
       asset: signal.asset,
@@ -21,7 +23,7 @@ export async function enhanceDebateWithLlm(
     null,
     2,
   )}`
-  const res = await fetch(`${baseUrl.replace(/\/$/, '')}/chat/completions`, {
+  const res = await fetch(`${safeBase}/chat/completions`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

@@ -13,6 +13,7 @@ export const DEFAULT_SETTINGS: RiskSettings = {
   takerFeeBps: 4,
   slippageBps: 2,
   backendUrl: '',
+  backendToken: '',
   llmApiKey: '',
   llmBaseUrl: 'https://api.openai.com/v1',
   llmModel: 'gpt-4o-mini',
