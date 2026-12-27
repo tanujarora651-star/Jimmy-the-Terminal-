@@ -1,1 +1,104 @@
-# Jimmy-the-Terminal-
+# Jimmy the Terminal
+
+Mobile-first BTC and Gold trading intelligence terminal. The GitHub Pages build is a static React app: live public market data, multi-agent debate, liquidity maps, backtests, paper trading, compounding math, and a local journal. No API keys are required to use the site.
+
+This is research software, not financial advice. It never promises returns.
+
+## Live demo / GitHub Pages
+
+The frontend is built with Vite using `base: './'` so asset URLs work on project Pages regardless of repository path casing.
+
+1. Push to `main` (or run the **Deploy to GitHub Pages** workflow).
+2. In the repo: **Settings → Pages → Source: GitHub Actions**.
+3. Open the Pages URL on desktop or mobile.
+
+Local:
+
+```bash
+npm install
+npm run dev
+```
+
+Production check:
+
+```bash
+npm run typecheck
+npm run build
+npm run preview
+```
+
+## What loads live (no keys)
+
+| Feed | Primary | Fallbacks |
+| --- | --- | --- |
+| BTC / PAXG spot | `data-api.binance.vision` | `www.binance.com`, `api.binance.com` |
+| USD-M futures (klines, depth, funding, OI, trades) | `www.binance.com/fapi` | `fapi.binance.com` |
+| Spot websocket | `wss://data-stream.binance.vision` | `stream.binance.com` |
+| Futures websocket | `wss://fstream.binancefuture.com` | `fstream.binance.com` |
+| XAU/USD overlay | `api.gold-api.com` | Swissquote, CoinGecko |
+| News | cryptocurrency.cv, Equation News public API | remaining CORS JSON feeds |
+| Calendar | Macro watch derived from live headlines (CPI/FOMC/NFP/gold) | public calendar JSON is not CORS-enabled |
+
+If a host is geo-restricted, the client tries the next host and labels the active source, symbol, and timestamp in the UI.
+
+Gold analysis uses **PAXGUSDT** (24/7 gold-backed market on Binance) plus a public XAU/USD overlay when CORS allows it.
+
+## Multi-agent engine
+
+Five agents score the same live snapshot:
+
+1. Market Structure & SMC — swings, BOS/CHoCH, order blocks, FVGs
+2. Liquidity & Order Flow — walls, imbalance, EQH/EQL, sweeps, OI/funding
+3. Macro & News — public headlines and calendar impact
+4. Quantitative Strategy — ATR, RSI, EMA regime, momentum vs mean reversion
+5. Devil's Advocate — fees, slippage, funding drag, liquidation distance, vetoes
+
+The UI shows votes, evidence, and the debate transcript. Consensus can be `NO-TRADE`. Confidence is a weighted blend of measured scores, not a win-rate claim.
+
+Optional: paste an LLM API key in Settings for a natural-language narration. The quantitative engine still runs without it. The key stays in `localStorage`.
+
+## Paper trading, backtests, compounding
+
+- Default mode is **paper**.
+- Backtests pull real Binance historical klines and model taker fees, slippage, funding, and liquidation.
+- The paper bot stays locked until a backtest passes the validation gate (trade count, profit factor, expectancy, drawdown, no liquidations).
+- The compounding explorer starts at $100 and shows the daily return required to approach $10,000 in 30 days, with liquidation math and risk-of-ruin warnings.
+
+## Optional Binance Futures backend
+
+GitHub Pages cannot hold exchange secrets. Run the Node proxy locally or on your own host:
+
+```bash
+cd server
+npm install
+# Testnet is the default. Use live only if you accept real capital risk.
+set BINANCE_MODE=testnet
+set BINANCE_API_KEY=your_key
+set BINANCE_API_SECRET=your_secret
+set MAX_DRAWDOWN_PCT=20
+npm start
+```
+
+On macOS/Linux use `export` instead of `set`.
+
+Then open the terminal → **Settings** → backend URL `http://127.0.0.1:8787` → **Test backend**.
+
+Endpoints:
+
+- `GET /health`
+- `GET /account` — also arms the max-drawdown kill-switch
+- `GET /positions`
+- `POST /order`
+- `POST /bracket` — market entry plus SL/TP
+- `POST /leverage`
+- `POST /kill`
+
+Use Binance Futures **testnet** keys first (`BINANCE_MODE=testnet` → `https://testnet.binancefuture.com`). Live mode talks to `https://fapi.binance.com`. Never commit `.env` files.
+
+## Journal
+
+Signals and paper trades persist in IndexedDB. Export/import JSON from the Journal tab. Agent weights adapt slightly after enough closed paper outcomes.
+
+## Disclaimer
+
+Markets can gap through stops. Leverage can liquidate an account. Past or simulated results are not future results.
