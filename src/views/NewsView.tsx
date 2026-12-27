@@ -1,6 +1,7 @@
 import { Panel, Pill } from '../components/ui'
 import { fmtTime } from '../lib/format'
 import { aggregateNewsBias } from '../lib/news'
+import { safeHttpUrl } from '../lib/safeUrl'
 import { useApp } from '../state/AppState'
 
 export function NewsView() {
@@ -35,19 +36,31 @@ export function NewsView() {
       </Panel>
       <Panel title="Headlines">
         <div className="space-y-2">
-          {news.map((n) => (
-            <a key={n.id} href={n.url} target="_blank" rel="noreferrer" className="block rounded-xl border border-line bg-panel-2 p-3 hover:border-gold/50">
-              <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
-                <span>{n.source}</span>
-                <span>{fmtTime(n.publishedAt)}</span>
+          {news.map((n) => {
+            const href = safeHttpUrl(n.url)
+            const body = (
+              <>
+                <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
+                  <span>{n.source}</span>
+                  <span>{fmtTime(n.publishedAt)}</span>
+                </div>
+                <div className="mt-1 text-sm text-slate-100">{n.title}</div>
+                <div className="mt-1 flex gap-2 text-[11px]">
+                  <span className={n.sentiment >= 0 ? 'text-long' : 'text-short'}>sent {n.sentiment.toFixed(2)}</span>
+                  <span className="text-gold">impact {n.impact.toFixed(2)}</span>
+                </div>
+              </>
+            )
+            return href ? (
+              <a key={n.id} href={href} target="_blank" rel="noopener noreferrer" className="block rounded-xl border border-line bg-panel-2 p-3 hover:border-gold/50">
+                {body}
+              </a>
+            ) : (
+              <div key={n.id} className="rounded-xl border border-line bg-panel-2 p-3">
+                {body}
               </div>
-              <div className="mt-1 text-sm text-slate-100">{n.title}</div>
-              <div className="mt-1 flex gap-2 text-[11px]">
-                <span className={n.sentiment >= 0 ? 'text-long' : 'text-short'}>sent {n.sentiment.toFixed(2)}</span>
-                <span className="text-gold">impact {n.impact.toFixed(2)}</span>
-              </div>
-            </a>
-          ))}
+            )
+          })}
           {!news.length && <div className="text-sm text-muted">No headlines loaded yet.</div>}
         </div>
       </Panel>

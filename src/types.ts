@@ -290,6 +290,7 @@ export interface RiskSettings {
   takerFeeBps: number
   slippageBps: number
   backendUrl: string
+  backendToken: string
   llmApiKey: string
   llmBaseUrl: string
   llmModel: string

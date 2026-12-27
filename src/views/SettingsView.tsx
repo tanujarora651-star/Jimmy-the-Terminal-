@@ -85,7 +85,7 @@ export function SettingsView() {
 
       <Panel title="Optional Binance backend proxy">
         <p className="text-xs text-muted">
-          API secrets stay on your machine in <code>server/</code>. GitHub Pages only stores this backend URL.
+          API secrets stay on your machine in <code>server/</code>. The browser stores only this backend URL and token.
         </p>
         <input
           className="mt-2 w-full rounded-lg border border-line bg-panel-2 px-2 py-2 text-sm"
@@ -93,10 +93,17 @@ export function SettingsView() {
           value={settings.backendUrl}
           onChange={(e) => updateSettings({ backendUrl: e.target.value })}
         />
+        <input
+          className="mt-2 w-full rounded-lg border border-line bg-panel-2 px-2 py-2 text-sm"
+          placeholder="Backend token"
+          type="password"
+          value={settings.backendToken}
+          onChange={(e) => updateSettings({ backendToken: e.target.value })}
+        />
         <Btn
           className="mt-2"
           onClick={() => {
-            void pingBackend(settings.backendUrl).then((r) => setBackendStatus(r.detail))
+            void pingBackend(settings.backendUrl, settings.backendToken).then((r) => setBackendStatus(r.detail))
           }}
         >
           Test backend

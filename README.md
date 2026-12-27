@@ -75,13 +75,14 @@ npm install
 set BINANCE_MODE=testnet
 set BINANCE_API_KEY=your_key
 set BINANCE_API_SECRET=your_secret
+set BACKEND_TOKEN=choose_a_long_random_token
 set MAX_DRAWDOWN_PCT=20
 npm start
 ```
 
 On macOS/Linux use `export` instead of `set`.
 
-Then open the terminal → **Settings** → backend URL `http://127.0.0.1:8787` → **Test backend**.
+The proxy listens on `127.0.0.1` only, requires `Authorization: Bearer <BACKEND_TOKEN>` for account and order routes, and rate-limits requests. Then open the terminal → **Settings** → backend URL `http://127.0.0.1:8787` → backend token → **Test backend**.
 
 Endpoints:
 
