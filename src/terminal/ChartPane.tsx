@@ -40,6 +40,8 @@ export function ChartPane({
   funding,
   overlays,
   showSubPanes,
+  expanded,
+  onExpand,
 }: {
   chartKey: string
   candles: Candle[]
@@ -54,7 +56,11 @@ export function ChartPane({
   funding: { time: number; value: number }[]
   overlays: OverlayFlags
   showSubPanes: boolean
+  expanded: boolean
+  onExpand: () => void
 }) {
+  const setupRef = useRef(setup)
+  setupRef.current = setup
   const wrap = useRef<HTMLDivElement>(null)
   const chartRef = useRef<IChartApi | null>(null)
   const candleRef = useRef<ISeriesApi<'Candlestick'> | null>(null)
@@ -73,10 +79,10 @@ export function ChartPane({
     const chart = createChart(wrap.current, {
       layout: { background: { type: ColorType.Solid, color: '#0D1014' }, textColor: '#C5CDD4', fontFamily: 'IBM Plex Mono, monospace', fontSize: window.innerWidth < 768 ? 10 : 11 },
       grid: { vertLines: { color: '#232A33' }, horzLines: { color: '#232A33' } },
-      rightPriceScale: { borderColor: '#232A33' },
+      rightPriceScale: { borderColor: '#232A33', autoScale: true, scaleMargins: { top: 0.08, bottom: 0.08 } },
       timeScale: { borderColor: '#232A33', timeVisible: true },
-      handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
-      handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true },
+      handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true },
+      handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: { time: true, price: true }, axisDoubleClickReset: { time: true, price: true } },
       autoSize: false,
       width: Math.max(1, wrap.current.clientWidth),
       height: Math.max(1, wrap.current.clientHeight),
@@ -94,6 +100,18 @@ export function ChartPane({
       wickUpColor: '#2EE6A6',
       wickDownColor: '#FF5A5F',
       borderVisible: false,
+      autoscaleInfoProvider: (original: () => { priceRange: { minValue: number; maxValue: number } } | null) => {
+        const res = original()
+        const locked = setupRef.current
+        if (!res?.priceRange || !locked) return res
+        const levels = [locked.entry, locked.sl, locked.tps[0]]
+        return {
+          priceRange: {
+            minValue: Math.min(res.priceRange.minValue, ...levels),
+            maxValue: Math.max(res.priceRange.maxValue, ...levels),
+          },
+        }
+      },
     })
     const zones = new SetupZones()
     const bands = new LevelBands()
@@ -122,6 +140,8 @@ export function ChartPane({
     const publishRange = () => {
       const range = chart.timeScale().getVisibleRange()
       if (range && wrap.current) wrap.current.dataset.visibleRange = `${String(range.from)}:${String(range.to)}`
+      const logical = chart.timeScale().getVisibleLogicalRange()
+      if (logical && wrap.current) wrap.current.dataset.logicalRange = `${logical.from.toFixed(2)}:${logical.to.toFixed(2)}`
     }
     chart.timeScale().subscribeVisibleTimeRangeChange(publishRange)
     chartRef.current = chart
@@ -210,7 +230,9 @@ export function ChartPane({
       zonesRef.current?.setSpec({ createdAt: setup.createdAt, entry: setup.entry, sl: setup.sl, tp1: setup.tps[0], tp2: setup.tps[1], tp3: setup.tps[2] })
       series.createPriceLine({ price: setup.entry, color: '#C5CDD4', lineWidth: 1, axisLabelVisible: true, title: 'ENTRY' })
       series.createPriceLine({ price: setup.sl, color: '#FF5A5F', lineWidth: 1, axisLabelVisible: true, title: 'SL' })
-      series.createPriceLine({ price: setup.tps[0], color: '#2EE6A6', lineWidth: 1, axisLabelVisible: false, title: 'TP1' })
+      series.createPriceLine({ price: setup.tps[0], color: '#2EE6A6', lineWidth: 1, axisLabelVisible: true, title: 'TP1' })
+      series.createPriceLine({ price: setup.tps[1], color: '#2EE6A6', lineWidth: 1, axisLabelVisible: true, title: 'TP2' })
+      series.createPriceLine({ price: setup.tps[2], color: '#1AAE7A', lineWidth: 1, axisLabelVisible: true, title: 'TP3' })
     } else zonesRef.current?.setSpec(null)
     if (overlays.poc && profile) {
       series.createPriceLine({ price: profile.poc, color: '#F5B041', lineWidth: 1, axisLabelVisible: true, title: 'POC' })
@@ -238,13 +260,26 @@ export function ChartPane({
   }, [candles.length, setup, profile, gaps, blocks, swings, liqPrices, overlays])
 
   return (
-    <div className="relative h-full w-full min-w-0 max-w-full overflow-hidden" style={{ touchAction: 'pan-y' }}>
-      <div ref={wrap} data-chart-pane="1" className="h-full w-full min-w-0 max-w-full overflow-hidden" style={{ touchAction: 'pan-y' }} />
-      <button className="absolute right-2 top-2 z-10 h-7 border border-[#232A33] bg-[#13171D]/90 px-2 text-[11px] text-[#9AA3AB]" onClick={() => setResetTick((n) => n + 1)}>
-        Reset
-      </button>
+    <div className="relative h-full w-full min-w-0 max-w-full overflow-hidden" style={{ touchAction: 'none' }}>
+      <div ref={wrap} data-chart-pane="1" className="h-full w-full min-w-0 max-w-full overflow-hidden" style={{ touchAction: 'none' }} />
+      <div className="absolute left-2 top-2 z-10 flex gap-1" data-chart-toolbar="1">
+        <button className="h-7 w-7 border border-[#232A33] bg-[#13171D]/90 text-[13px] text-[#E6E8EA]" onClick={() => zoomChart(chartRef.current, 1.25)} aria-label="Zoom out">−</button>
+        <button className="h-7 w-7 border border-[#232A33] bg-[#13171D]/90 text-[13px] text-[#E6E8EA]" onClick={() => zoomChart(chartRef.current, 0.75)} aria-label="Zoom in">+</button>
+        <button className="h-7 border border-[#232A33] bg-[#13171D]/90 px-2 text-[11px] text-[#9AA3AB]" onClick={() => setResetTick((n) => n + 1)}>Reset</button>
+        <button className="h-7 border border-[#232A33] bg-[#13171D]/90 px-2 text-[11px] text-[#9AA3AB] lg:hidden" onClick={onExpand}>{expanded ? 'Close' : 'Expand'}</button>
+      </div>
     </div>
   )
+}
+
+function zoomChart(chart: IChartApi | null, factor: number) {
+  const range = chart?.timeScale().getVisibleLogicalRange()
+  if (!chart || !range) return
+  const span = (range.to - range.from) * factor
+  chart.timeScale().setVisibleLogicalRange({ from: range.to - span, to: range.to })
+  const next = chart.timeScale().getVisibleLogicalRange()
+  const wrap = document.querySelector('[data-chart-pane]')
+  if (next && wrap instanceof HTMLElement) wrap.dataset.logicalRange = `${next.from.toFixed(2)}:${next.to.toFixed(2)}`
 }
 
 function alignOi(candles: Candle[], oi: { time: number; value: number }[]) {

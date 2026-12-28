@@ -40,7 +40,6 @@ export function buildSetup(opts: {
   gates: GateResult[]
   governor: GovernorResult | null
   regime: string
-  councilStance?: number
 }): SetupRecord | null {
   const candles = opts.candles
   const last = candles.at(-1)
@@ -57,40 +56,35 @@ export function buildSetup(opts: {
     .sort((x, y) => Math.abs(x - mark) - Math.abs(y - mark))[0]
   const rawEntry = zone ?? mark
   const entry = Math.min(mark + maxDist, Math.max(mark - maxDist, rawEntry))
-  const sl =
+  let sl =
     opts.side === 'LONG'
       ? Math.min(entry, swing?.price ?? last.low) - buffer
       : Math.max(entry, swing?.price ?? last.high) + buffer
+  const minRisk = Math.max(entry * 0.0035, 0.8 * a)
+  if (Math.abs(entry - sl) < minRisk) sl = opts.side === 'LONG' ? entry - minRisk : entry + minRisk
   const risk = Math.abs(entry - sl)
   if (risk <= 0) return null
   if (opts.side === 'LONG' && !(sl < entry)) return null
   if (opts.side === 'SHORT' && !(sl > entry)) return null
   const magnets = levels.magnets.map((m) => m.price).filter((p) => (opts.side === 'LONG' ? p > entry : p < entry))
-  const raw: [number, number, number] =
-    opts.side === 'LONG'
-      ? [entry + risk * 1.2, entry + risk * 2, entry + risk * 3]
-      : [entry - risk * 1.2, entry - risk * 2, entry - risk * 3]
-  const drafted = [
-    magnets[0] ? (opts.side === 'LONG' ? Math.min(raw[0], magnets[0] - opts.spread) : Math.max(raw[0], magnets[0] + opts.spread)) : raw[0],
-    magnets[1] ?? raw[1],
-    magnets[2] ?? raw[2],
-  ]
-    .map((price, i) => {
-      const fallback = raw[i]!
-      if (opts.side === 'LONG') return price > entry ? price : fallback
-      return price < entry ? price : fallback
-    })
-    .sort((x, y) => (opts.side === 'LONG' ? x - y : y - x))
-  const tps: [number, number, number] = [drafted[0]!, drafted[1]!, drafted[2]!]
-  if (opts.side === 'LONG' && !(entry < tps[0] && tps[0] < tps[1] && tps[1] < tps[2])) {
-    tps[0] = entry + risk * 1.2
-    tps[1] = entry + risk * 2
-    tps[2] = entry + risk * 3
-  }
-  if (opts.side === 'SHORT' && !(entry > tps[0] && tps[0] > tps[1] && tps[1] > tps[2])) {
-    tps[0] = entry - risk * 1.2
-    tps[1] = entry - risk * 2
-    tps[2] = entry - risk * 3
+  const floors = [1.5, 2.5, 4] as const
+  const tps = floors.map((multiple, i) => {
+    const floor = opts.side === 'LONG' ? entry + risk * multiple : entry - risk * multiple
+    const magnet = magnets[i]
+    if (magnet == null) return floor
+    if (opts.side === 'LONG') return magnet >= floor ? magnet : floor
+    return magnet <= floor ? magnet : floor
+  }) as [number, number, number]
+  if (opts.side === 'LONG') {
+    if (!(entry < tps[0] && tps[0] < tps[1] && tps[1] < tps[2])) {
+      tps[0] = entry + risk * 1.5
+      tps[1] = entry + risk * 2.5
+      tps[2] = entry + risk * 4
+    }
+  } else if (!(entry > tps[0] && tps[0] > tps[1] && tps[1] > tps[2])) {
+    tps[0] = entry - risk * 1.5
+    tps[1] = entry - risk * 2.5
+    tps[2] = entry - risk * 4
   }
   const grossTp1 = Math.abs(tps[0] - entry) / risk
   const cost = ((opts.feeBps + opts.slipBps) / 10000) * 2 * entry
@@ -100,9 +94,8 @@ export function buildSetup(opts: {
   const shrink = opts.gates.find((g) => g.status === 'shrink')
   const hard = Boolean(gateBlock) || opts.governor?.action === 'VETO'
   const distant = Math.abs(entry - mark) > maxDist + 1e-9
-  const councilAgrees = opts.councilStance == null || (opts.side === 'LONG' ? opts.councilStance >= -0.05 : opts.councilStance <= 0.05)
   const governorReady = opts.governor?.action === 'APPROVE' || opts.governor?.action === 'RESIZE'
-  const armed = !hard && !distant && councilAgrees && governorReady
+  const armed = !hard && !distant && governorReady
   const blockReason = gateBlock?.reason ?? (opts.governor?.action === 'VETO' ? opts.governor.reasons[0] ?? 'Governor veto' : '')
   const caution = distant
     ? 'Waiting for price to reach the entry level.'
@@ -138,6 +131,33 @@ function liquidationFor(side: 'LONG' | 'SHORT', entry: number, sl: number, lever
     liq = side === 'LONG' ? entry * (1 - 1 / lev) : entry * (1 + 1 / lev)
   }
   return liq
+}
+
+export function refreshLockedSetup(
+  setup: SetupRecord,
+  mark: number,
+  atrValue: number,
+  governor: GovernorResult | null,
+  now: number,
+  barMs: number,
+): SetupRecord {
+  const hitSl = setup.side === 'LONG' ? mark <= setup.sl : mark >= setup.sl
+  const hitTp3 = setup.side === 'LONG' ? mark >= setup.tps[2] : mark <= setup.tps[2]
+  if (hitSl) return { ...setup, state: 'INVALIDATED', status: 'WATCH', governor }
+  if (hitTp3) return { ...setup, state: 'CLOSED', status: 'WATCH', governor }
+  if (now - setup.createdAt > 6 * barMs) return { ...setup, state: 'EXPIRED', status: 'WATCH', governor }
+  const hard = governor?.action === 'VETO' || Boolean(setup.blockReason)
+  const distant = Math.abs(mark - setup.entry) > 0.35 * Math.max(atrValue, setup.entry * 0.0001)
+  const ready = governor?.action === 'APPROVE' || governor?.action === 'RESIZE'
+  const armed = !hard && !distant && ready
+  return {
+    ...setup,
+    governor,
+    liq: liquidationFor(setup.side, setup.entry, setup.sl, governor?.leverage ?? 1),
+    status: hard ? 'VETO' : armed ? 'ARMED' : 'WATCH',
+    state: armed ? 'ARMED' : 'FORMING',
+    caution: distant ? 'Waiting for price to reach the entry level.' : setup.caution,
+  }
 }
 
 export function advanceSetup(setup: SetupRecord, price: number, now: number): SetupRecord {

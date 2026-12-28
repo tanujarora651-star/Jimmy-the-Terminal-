@@ -90,6 +90,10 @@ test('setup geometry keeps stop and targets on the correct side', async () => {
         regime: 'Trend',
       })
       assert.ok(setup, `${side} setup missing`)
+      const risk = Math.abs(setup.entry - setup.sl)
+      assert.ok(Math.abs(setup.tps[0] - setup.entry) / risk >= 1.5 - 1e-9)
+      assert.ok(Math.abs(setup.tps[1] - setup.entry) / risk >= 2.5 - 1e-9)
+      assert.ok(Math.abs(setup.tps[2] - setup.entry) / risk >= 4 - 1e-9)
       if (side === 'LONG') {
         assert.ok(setup.sl < setup.entry && setup.entry < setup.tps[0] && setup.tps[0] < setup.tps[1] && setup.tps[1] < setup.tps[2])
         assert.ok(setup.liq < setup.sl)
@@ -119,7 +123,6 @@ test('near-mark setup arms when the governor approves', async () => {
     gates: [],
     governor: { action: 'APPROVE', leverage: 5, riskPct: 0.5, qty: 1, maxLossUsd: 50, reasons: ['ok'] },
     regime: 'Trend',
-    councilStance: 0.4,
   })
   assert.ok(setup)
   const mark = rows.at(-1)!.close
@@ -127,6 +130,12 @@ test('near-mark setup arms when the governor approves', async () => {
   assert.ok(Math.abs(setup.entry - mark) <= 0.35 * a + 1e-6)
   assert.equal(setup.status, 'ARMED')
   assert.ok(setup.sl < setup.entry && setup.entry < setup.tps[0])
+  const { refreshLockedSetup } = await import('./setup.ts')
+  const frozen = refreshLockedSetup(setup, setup.entry, a, setup.governor, setup.createdAt + 60_000, 15 * 60_000)
+  assert.equal(frozen.entry, setup.entry)
+  assert.equal(frozen.sl, setup.sl)
+  assert.deepEqual(frozen.tps, setup.tps)
+  assert.equal(frozen.status, 'ARMED')
 })
 
 test('paper book opens and closes a stop', async () => {

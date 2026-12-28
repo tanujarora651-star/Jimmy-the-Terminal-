@@ -5,7 +5,7 @@ import { buildLevels, estimatedLiquidationLadder } from '../core/levels'
 import { evaluateGates, type GateResult } from '../core/gates'
 import { runCouncil } from '../core/council'
 import { govern, liquidationPrice } from '../core/governor'
-import { buildSetup, type SetupRecord } from '../core/setup'
+import { buildSetup, refreshLockedSetup, type SetupRecord } from '../core/setup'
 import {
   closePaper,
   loadBook,
@@ -70,6 +70,8 @@ export default function TerminalApp() {
   const [showSub, setShowSub] = useState(() => window.innerWidth >= 768)
   const [layersOpen, setLayersOpen] = useState(false)
   const [chartExpanded, setChartExpanded] = useState(false)
+  const [setupEpoch, setSetupEpoch] = useState(0)
+  const lockRef = useRef<{ key: string; setup: SetupRecord } | null>(null)
   const [holdPct, setHoldPct] = useState(0)
   const holdRef = useRef<number | null>(null)
   const holdStart = useRef(0)
@@ -316,6 +318,17 @@ export default function TerminalApp() {
       paperOnly: book.locked,
       dailyLockPct: settings.dailyLock,
     })
+    const lockKey = `${sym}:${tf}:${setupEpoch}`
+    const locked = lockRef.current
+    if (locked && locked.key === lockKey && !['INVALIDATED', 'CLOSED', 'EXPIRED'].includes(locked.setup.state)) {
+      const refreshed = refreshLockedSetup(locked.setup, snap.last, derived.levels.atr, governor, Date.now(), { '1m': 60_000, '5m': 300_000, '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000 }[tf])
+      if (!['INVALIDATED', 'CLOSED', 'EXPIRED'].includes(refreshed.state)) {
+        lockRef.current = { key: lockKey, setup: refreshed }
+        setSetup(refreshed)
+        setScanner((rows) => [refreshed, ...rows.filter((r) => r.sym !== refreshed.sym)].slice(0, 8))
+        return
+      }
+    }
     const built = buildSetup({
       sym,
       candles: snap.candles,
@@ -328,16 +341,13 @@ export default function TerminalApp() {
       gates: derived.gates,
       governor,
       regime: derived.regime.name,
-      councilStance: (() => {
-        const active = derived.council.filter((a) => !a.abstain)
-        return active.length ? active.reduce((s, a) => s + a.stance, 0) / active.length : 0
-      })(),
     })
     if (built) {
+      lockRef.current = { key: lockKey, setup: built }
       setSetup(built)
       setScanner((rows) => [built, ...rows.filter((r) => r.sym !== built.sym)].slice(0, 8))
     }
-  }, [snap, derived, sym, wf?.trades, book, settings])
+  }, [snap, derived, sym, tf, setupEpoch, wf?.trades, book, settings])
 
   useEffect(() => {
     if (!snap) return
@@ -485,6 +495,8 @@ export default function TerminalApp() {
             <ChartPane
               chartKey={`${sym}:${tf}`}
               showSubPanes={showSub}
+              expanded={chartExpanded}
+              onExpand={() => setChartExpanded((v) => !v)}
               candles={snap.candles}
               setup={setup}
               profile={derived?.levels.profile ?? null}
@@ -500,9 +512,6 @@ export default function TerminalApp() {
           ) : (
             <div className="flex h-full items-center justify-center text-[13px] text-[#9AA3AB]">Loading {sym}…</div>
           )}
-          <button className="absolute bottom-2 right-2 z-10 h-7 border border-[#232A33] bg-[#13171D]/90 px-2 text-[11px] text-[#9AA3AB] lg:hidden" onClick={() => setChartExpanded((v) => !v)}>
-            {chartExpanded ? 'Close' : 'Expand'}
-          </button>
         </div>
         <div className="no-scrollbar sticky top-0 z-10 flex gap-1 overflow-x-auto border-b border-[#232A33] bg-[#13171D] px-1 py-1 lg:hidden" data-mobile-tabs="1">
           {(['Setup', 'Scanner', 'Book', 'Positions', 'Backtest', 'Kill'] as const).map((tab) => (
@@ -527,7 +536,7 @@ export default function TerminalApp() {
         </aside>
 
         <aside className={`min-w-0 border-b border-[#232A33] bg-[#13171D] p-2 pb-24 lg:block lg:h-[calc(100dvh-92px-220px)] lg:overflow-auto lg:pb-2 ${mobileTab === 'Setup' ? 'block' : 'hidden lg:block'}`}>
-          <SetupPanel setup={setup} snap={snap} derived={derived} wf={wf} executable={executable} holdPct={holdPct} onHold={() => startHold('order')} onCancel={cancelHold} onClickTrade={executePaper} />
+          <SetupPanel setup={setup} snap={snap} derived={derived} wf={wf} executable={executable} holdPct={holdPct} onHold={() => startHold('order')} onCancel={cancelHold} onClickTrade={executePaper} onRefresh={() => setSetupEpoch((n) => n + 1)} />
         </aside>
       </div>
 
@@ -675,6 +684,7 @@ function SetupPanel({
   onHold,
   onCancel,
   onClickTrade,
+  onRefresh,
 }: {
   setup: SetupRecord | null
   snap: VenueSnapshot | null
@@ -685,15 +695,19 @@ function SetupPanel({
   onHold: () => void
   onCancel: () => void
   onClickTrade: () => void
+  onRefresh: () => void
 }) {
   const liq = setup && setup.governor ? liquidationPrice(setup.entry, setup.governor.leverage, setup.side) : null
   return (
     <div>
       <div className="flex items-center justify-between text-[11px] tracking-[0.08em] text-[#9AA3AB]">
-        <span>
+        <span className={setup?.status === 'ARMED' ? 'text-[#2EE6A6]' : setup?.status === 'VETO' ? 'text-[#FF5A5F]' : 'text-[#F5B041]'}>
           {setup?.side ?? '—'} · {setup?.status ?? 'WATCH'}
         </span>
-        <span className="border border-[#232A33] px-1 text-[#F5B041]">{setup?.regime ?? derived?.regime.name ?? '—'}</span>
+        <span className="flex items-center gap-2">
+          <button className="border border-[#232A33] px-1 text-[#9AA3AB]" onClick={onRefresh}>Refresh</button>
+          <span className="border border-[#232A33] px-1 text-[#F5B041]">{setup?.regime ?? derived?.regime.name ?? '—'}</span>
+        </span>
       </div>
       <div className="num mt-1 text-[24px]">{snap ? snap.last.toFixed(2) : '—'}</div>
       {setup ? <RrLadder setup={setup} last={snap?.last ?? setup.entry} liq={liq} /> : <p className="mt-2 text-[12px] text-[#F5B041]">Building setup from live candles…</p>}
