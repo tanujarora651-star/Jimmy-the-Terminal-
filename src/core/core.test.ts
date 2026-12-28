@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { cvdFromTrades, sortEvents, type MarketEvent } from './events.ts'
+import { govern } from './governor.ts'
+import { walkForward } from './walkforward.ts'
+import type { Candle } from './events.ts'
+
+function candles(n: number): Candle[] {
+  const out: Candle[] = []
+  let px = 100
+  for (let i = 0; i < n; i++) {
+    px += Math.sin(i / 5)
+    out.push({ time: i * 60_000, open: px, high: px + 1, low: px - 1, close: px + 0.2, volume: 10 + (i % 5) })
+  }
+  return out
+}
+
+test('event replay is deterministic', () => {
+  const events: MarketEvent[] = [
+    { seq: 2, tsExch: 2, tsRecv: 3, venue: 'BIN', sym: 'BTC', body: { kind: 'trade', price: 2, qty: 1, side: 'sell' } },
+    { seq: 1, tsExch: 1, tsRecv: 2, venue: 'OKX', sym: 'BTC', body: { kind: 'trade', price: 1, qty: 2, side: 'buy' } },
+  ]
+  const a = sortEvents(events)
+  const b = sortEvents([...events].reverse())
+  assert.deepEqual(a.map((e) => e.seq), b.map((e) => e.seq))
+  assert.equal(cvdFromTrades([{ qty: 2, side: 'buy' }, { qty: 1, side: 'sell' }]), 1)
+})
+
+test('governor never exceeds 50x, 0.5% risk, or daily lock', () => {
+  const base = {
+    equity: 10000,
+    entry: 100,
+    stop: 99,
+    side: 'LONG' as const,
+    requestedLeverage: 125,
+    regime: 'Trend' as const,
+    openRiskPct: 0,
+    correlatedSameDirection: false,
+    dayPnlPct: 0,
+    weekPnlPct: 0,
+    peakDrawdownPct: 0,
+    lossStreak: 0,
+    paperOnly: false,
+  }
+  const ok = govern(base)
+  assert.ok(ok.leverage <= 50)
+  assert.ok(ok.riskPct <= 0.5)
+  const locked = govern({ ...base, dayPnlPct: -2 })
+  assert.equal(locked.action, 'VETO')
+  assert.equal(locked.qty, 0)
+  const wild = govern({ ...base, requestedLeverage: 1000, regime: 'Volatility Expansion' })
+  assert.ok(wild.leverage <= 5)
+})
+
+test('random-entry walk-forward returns a finite sample label', () => {
+  const result = walkForward(candles(240), 7)
+  assert.ok(Number.isFinite(result.oosExpectancy))
+  assert.ok(result.trades > 0)
+  assert.equal(result.label, 'Not enough evidence')
+})
