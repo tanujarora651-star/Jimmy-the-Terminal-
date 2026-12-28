@@ -12,10 +12,19 @@
 }
 
 html, body, #root {
+  width: 100%;
+  max-width: 100vw;
   min-height: 100%;
   background: #0D1014;
   color: #E6E8EA;
   overflow-x: hidden;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 body {

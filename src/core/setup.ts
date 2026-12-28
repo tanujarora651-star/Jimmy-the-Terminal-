@@ -40,6 +40,7 @@ export function buildSetup(opts: {
   gates: GateResult[]
   governor: GovernorResult | null
   regime: string
+  councilStance?: number
 }): SetupRecord | null {
   const candles = opts.candles
   const last = candles.at(-1)
@@ -47,10 +48,14 @@ export function buildSetup(opts: {
   const levels = buildLevels(candles)
   const a = lastFinite(atr(candles, 14)) || last.close * 0.004
   const mark = last.close
-  const maxDist = 1.5 * a
+  const maxDist = 0.35 * a
   const swing = [...levels.swings].reverse().find((s) => (opts.side === 'LONG' ? s.kind === 'low' : s.kind === 'high'))
   const buffer = Math.max(0.25 * a, 3 * opts.spread)
-  const rawEntry = opts.side === 'LONG' ? Math.min(mark, levels.profile.poc) : Math.max(mark, levels.profile.poc)
+  const zone = [...levels.gaps.filter((g) => !g.expired), ...levels.blocks.filter((b) => !b.expired)]
+    .map((z) => (mark >= z.bottom && mark <= z.top ? mark : (z.top + z.bottom) / 2))
+    .filter((price) => Math.abs(price - mark) <= maxDist)
+    .sort((x, y) => Math.abs(x - mark) - Math.abs(y - mark))[0]
+  const rawEntry = zone ?? mark
   const entry = Math.min(mark + maxDist, Math.max(mark - maxDist, rawEntry))
   const sl =
     opts.side === 'LONG'
@@ -94,17 +99,21 @@ export function buildSetup(opts: {
   const gateBlock = opts.gates.find((g) => g.status === 'block')
   const shrink = opts.gates.find((g) => g.status === 'shrink')
   const hard = Boolean(gateBlock) || opts.governor?.action === 'VETO'
-  const watch = !hard && (Boolean(shrink) || grossTp1 < 1 || net < 1.3 || opts.governor?.action === 'RESIZE')
-  const blocked = hard
+  const distant = Math.abs(entry - mark) > maxDist + 1e-9
+  const councilAgrees = opts.councilStance == null || (opts.side === 'LONG' ? opts.councilStance >= -0.05 : opts.councilStance <= 0.05)
+  const governorReady = opts.governor?.action === 'APPROVE' || opts.governor?.action === 'RESIZE'
+  const armed = !hard && !distant && councilAgrees && governorReady
   const blockReason = gateBlock?.reason ?? (opts.governor?.action === 'VETO' ? opts.governor.reasons[0] ?? 'Governor veto' : '')
-  const caution = shrink?.reason ?? (grossTp1 < 1 || net < 1.3 ? 'Net R:R is thin after costs.' : opts.governor?.action === 'RESIZE' ? opts.governor.reasons[0] ?? 'Governor resize' : '')
+  const caution = distant
+    ? 'Waiting for price to reach the entry level.'
+    : shrink?.reason ?? (grossTp1 < 1 || net < 1.3 ? 'Net R:R is thin after costs.' : opts.governor?.action === 'RESIZE' ? opts.governor.reasons[0] ?? 'Governor resize' : '')
   return {
     id: `${opts.sym}_${last.time}_${opts.side}`,
     hash: '',
     createdAt: last.time,
     sym: opts.sym,
     side: opts.side,
-    state: blocked ? 'FORMING' : watch ? 'FORMING' : 'ARMED',
+    state: armed ? 'ARMED' : 'FORMING',
     entry,
     sl,
     tps,
@@ -114,7 +123,7 @@ export function buildSetup(opts: {
     evidenceLabel: opts.similarCount < 100 ? 'Not enough evidence' : `${opts.similarCount} similar setups`,
     blockReason,
     caution,
-    status: hard ? 'VETO' : watch ? 'WATCH' : 'ARMED',
+    status: hard ? 'VETO' : armed ? 'ARMED' : 'WATCH',
     netRR: net,
     regime: opts.regime,
     liq: liquidationFor(opts.side, entry, sl, opts.governor?.leverage ?? 1),

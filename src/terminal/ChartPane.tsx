@@ -65,6 +65,7 @@ export function ChartPane({
   const bandsRef = useRef<LevelBands | null>(null)
   const markersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null)
   const loadedKeyRef = useRef('')
+  const oiSigRef = useRef('')
   const [resetTick, setResetTick] = useState(0)
 
   useEffect(() => {
@@ -76,8 +77,17 @@ export function ChartPane({
       timeScale: { borderColor: '#232A33', timeVisible: true },
       handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
       handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true },
-      autoSize: true,
+      autoSize: false,
+      width: Math.max(1, wrap.current.clientWidth),
+      height: Math.max(1, wrap.current.clientHeight),
     })
+    const observer = new ResizeObserver(() => {
+      if (!wrap.current || !chartRef.current) return
+      const width = Math.max(1, Math.min(wrap.current.clientWidth, window.innerWidth))
+      const height = Math.max(1, wrap.current.clientHeight)
+      chartRef.current.applyOptions({ width, height })
+    })
+    observer.observe(wrap.current)
     const candlesSeries = chart.addSeries(CandlestickSeries, {
       upColor: '#2EE6A6',
       downColor: '#FF5A5F',
@@ -119,7 +129,9 @@ export function ChartPane({
     zonesRef.current = zones
     bandsRef.current = bands
     loadedKeyRef.current = ''
+    oiSigRef.current = ''
     return () => {
+      observer.disconnect()
       chart.timeScale().unsubscribeVisibleTimeRangeChange(publishRange)
       chart.remove()
       chartRef.current = null
@@ -136,10 +148,13 @@ export function ChartPane({
       series.setData(bars)
       const times = candles.map((c) => Math.floor(c.time / 1000) as UTCTimestamp)
       cvdRef.current?.setData(times.map((time, i) => ({ time, value: cvd[i] ?? 0 })))
+      const oiLine = alignOi(candles, oi)
+      if (oiLine.length) {
+        oiRef.current?.setData(oiLine)
+        oiSigRef.current = `${oi.length}:${oi[0]?.value ?? 0}:${oi.at(-1)?.value ?? 0}`
+      }
       const from = candles[0]!.time
       const to = candles.at(-1)!.time + 4 * 60 * 60_000
-      const oiLine = uniqueSeries(oi.filter((p) => p.time >= from && p.time <= to))
-      oiRef.current?.setData(oiLine.length ? oiLine : uniqueSeries(candles.map((c) => ({ time: c.time, value: 0 }))))
       const fundLine = uniqueSeries(funding.filter((p) => p.time >= from && p.time <= to))
       fundRef.current?.setData(
         (fundLine.length ? fundLine : uniqueSeries([{ time: candles.at(-1)!.time, value: funding.at(-1)?.value ?? 0 }])).map((p) => ({
@@ -154,12 +169,17 @@ export function ChartPane({
       series.update(last)
       const lastTime = last.time
       cvdRef.current?.update({ time: lastTime, value: cvd.at(-1) ?? 0 })
-      const lastOi = oi.at(-1)
-      if (lastOi) {
+      const oiLine = alignOi(candles, oi)
+      const oiSig = `${oi.length}:${oi[0]?.value ?? 0}:${oi.at(-1)?.value ?? 0}`
+      if (oiLine.length && oiSig !== oiSigRef.current) {
+        oiRef.current?.setData(oiLine)
+        oiSigRef.current = oiSig
+      } else if (oiLine.length) {
+        const lastOi = oiLine.at(-1)!
         try {
-          oiRef.current?.update({ time: Math.floor((lastOi.time < 1e12 ? lastOi.time * 1000 : lastOi.time) / 1000) as UTCTimestamp, value: lastOi.value })
+          oiRef.current?.update(lastOi)
         } catch {
-          /* older history point */
+          /* keep the filled history */
         }
       }
       const lastFund = funding.at(-1)
@@ -218,13 +238,30 @@ export function ChartPane({
   }, [candles.length, setup, profile, gaps, blocks, swings, liqPrices, overlays])
 
   return (
-    <div className="relative h-full w-full" style={{ touchAction: 'pan-y' }}>
-      <div ref={wrap} data-chart-pane="1" className="h-full w-full" style={{ touchAction: 'pan-y' }} />
+    <div className="relative h-full w-full min-w-0 max-w-full overflow-hidden" style={{ touchAction: 'pan-y' }}>
+      <div ref={wrap} data-chart-pane="1" className="h-full w-full min-w-0 max-w-full overflow-hidden" style={{ touchAction: 'pan-y' }} />
       <button className="absolute right-2 top-2 z-10 h-7 border border-[#232A33] bg-[#13171D]/90 px-2 text-[11px] text-[#9AA3AB]" onClick={() => setResetTick((n) => n + 1)}>
         Reset
       </button>
     </div>
   )
+}
+
+function alignOi(candles: Candle[], oi: { time: number; value: number }[]) {
+  const points = oi
+    .map((p) => ({ time: p.time > 0 && p.time < 1e12 ? p.time * 1000 : p.time, value: p.value }))
+    .filter((p) => p.time && Number.isFinite(p.value) && p.value > 0)
+    .sort((a, b) => a.time - b.time)
+  if (!points.length || !candles.length) return []
+  let idx = 0
+  let last = points[0]!.value
+  return candles.map((candle) => {
+    while (idx < points.length && points[idx]!.time <= candle.time) {
+      last = points[idx]!.value
+      idx += 1
+    }
+    return { time: Math.floor(candle.time / 1000) as UTCTimestamp, value: last }
+  })
 }
 
 function uniqueSeries(rows: { time: number; value: number }[]) {

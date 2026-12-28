@@ -103,6 +103,32 @@ test('setup geometry keeps stop and targets on the correct side', async () => {
   }
 })
 
+test('near-mark setup arms when the governor approves', async () => {
+  const { buildSetup } = await import('./setup.ts')
+  const { atr, lastFinite } = await import('./math.ts')
+  const rows = trend(80, 0.4)
+  const setup = buildSetup({
+    sym: 'BTC',
+    candles: rows,
+    side: 'LONG',
+    spread: 0.05,
+    feeBps: 4,
+    slipBps: 2,
+    funding: 0.0001,
+    similarCount: 0,
+    gates: [],
+    governor: { action: 'APPROVE', leverage: 5, riskPct: 0.5, qty: 1, maxLossUsd: 50, reasons: ['ok'] },
+    regime: 'Trend',
+    councilStance: 0.4,
+  })
+  assert.ok(setup)
+  const mark = rows.at(-1)!.close
+  const a = lastFinite(atr(rows, 14)) || mark * 0.004
+  assert.ok(Math.abs(setup.entry - mark) <= 0.35 * a + 1e-6)
+  assert.equal(setup.status, 'ARMED')
+  assert.ok(setup.sl < setup.entry && setup.entry < setup.tps[0])
+})
+
 test('paper book opens and closes a stop', async () => {
   const { closePaper, emptyBook, openPaper } = await import('./paper.ts')
   const opened = openPaper(emptyBook(), {

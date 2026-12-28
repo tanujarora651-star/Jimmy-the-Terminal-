@@ -60,7 +60,7 @@ export default function TerminalApp() {
   const [error, setError] = useState('')
   const [setup, setSetup] = useState<SetupRecord | null>(null)
   const [dock, setDock] = useState<(typeof DOCK)[number]>('Setups')
-  const [mobileTab, setMobileTab] = useState<'Setup' | 'Book' | 'Dock'>('Setup')
+  const [mobileTab, setMobileTab] = useState<'Setup' | 'Scanner' | 'Book' | 'Positions' | 'Backtest' | 'Kill'>('Setup')
   const [wf, setWf] = useState<WalkForwardResult | null>(null)
   const [book, setBook] = useState<PaperBook>(() => loadBook())
   const [settings, setSettings] = useState<Settings>(() => loadSettings())
@@ -328,6 +328,10 @@ export default function TerminalApp() {
       gates: derived.gates,
       governor,
       regime: derived.regime.name,
+      councilStance: (() => {
+        const active = derived.council.filter((a) => !a.abstain)
+        return active.length ? active.reduce((s, a) => s + a.stance, 0) / active.length : 0
+      })(),
     })
     if (built) {
       setSetup(built)
@@ -365,7 +369,7 @@ export default function TerminalApp() {
     })
   }, [snap])
 
-  const executable = Boolean(setup && setup.status !== 'VETO' && setup.governor && setup.governor.action !== 'VETO' && !book.locked && setup.governor.qty > 0)
+  const executable = Boolean(setup && setup.status === 'ARMED' && setup.governor && setup.governor.action !== 'VETO' && !book.locked && setup.governor.qty > 0)
 
   const executePaper = () => {
     if (!setup || !snap || !executable || !setup.governor) return
@@ -384,7 +388,7 @@ export default function TerminalApp() {
       }),
     )
     setDock('Positions')
-    setMobileTab('Dock')
+    setMobileTab('Positions')
   }
 
   const startHold = (kind: 'order' | 'kill') => {
@@ -418,18 +422,18 @@ export default function TerminalApp() {
   }
 
   return (
-    <div className="min-h-dvh overflow-x-hidden bg-[#0D1014] pb-[88px] text-[#E6E8EA] lg:pb-0">
+    <div className="min-h-dvh w-full min-w-0 max-w-[100vw] overflow-x-hidden bg-[#0D1014] pb-[88px] text-[#E6E8EA] lg:pb-0">
       <header className="border-b border-[#232A33] bg-[#13171D]" data-terminal-header="1">
         <div className="flex h-9 items-center gap-1 px-2">
-          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+          <div className="no-scrollbar flex min-w-0 flex-1 items-center justify-between gap-0 overflow-x-auto">
           {SYMS.map((id) => {
             const q = quotes.find((row) => row.sym === id)
             const last = id === sym && snap ? snap.last : q?.last
             const chg = id === sym && snap ? snap.changePct : q?.changePct
             return (
-              <button key={id} className={`num h-7 shrink-0 px-2 text-[11px] ${sym === id ? 'text-[#2EE6A6]' : 'text-[#9AA3AB]'}`} onClick={() => setSym(id)}>
-                {id} {last ? last.toFixed(id === 'XAU' ? 1 : 0) : '—'}{' '}
-                <span className={(chg ?? 0) >= 0 ? 'text-[#2EE6A6]' : 'text-[#FF5A5F]'}>{chg == null ? '' : `${chg.toFixed(1)}%`}</span>
+              <button key={id} className={`num h-7 min-w-0 shrink px-1 text-[10px] ${sym === id ? 'text-[#2EE6A6]' : 'text-[#9AA3AB]'}`} onClick={() => setSym(id)}>
+                {id} {last ? last.toFixed(id === 'XAU' ? 0 : 0) : '—'}
+                <span className={(chg ?? 0) >= 0 ? 'text-[#2EE6A6]' : 'text-[#FF5A5F]'}>{chg == null ? '' : ` ${chg.toFixed(1)}%`}</span>
               </button>
             )
           })}
@@ -475,8 +479,8 @@ export default function TerminalApp() {
       </header>
       {error ? <div className="border-b border-[#232A33] px-2 py-1 text-[12px] text-[#F5B041]">{error}</div> : null}
 
-      <div className="grid lg:grid-cols-[minmax(0,1fr)_280px_340px]">
-        <div className={`relative border-b border-[#232A33] ${chartExpanded ? 'fixed inset-x-0 top-[72px] z-20 h-[82dvh] bg-[#0D1014]' : 'h-[54dvh] min-h-[390px]'} lg:static lg:h-[calc(100dvh-92px-220px)] lg:min-h-0`}>
+      <div className="grid min-w-0 lg:grid-cols-[minmax(0,1fr)_280px_340px]">
+        <div className={`relative min-w-0 max-w-full overflow-hidden border-b border-[#232A33] ${chartExpanded ? 'fixed inset-x-0 top-[72px] z-20 h-[82dvh] bg-[#0D1014]' : 'h-[54dvh] min-h-[390px]'} lg:static lg:h-[calc(100dvh-92px-220px)] lg:min-h-0`}>
           {snap?.candles.length ? (
             <ChartPane
               chartKey={`${sym}:${tf}`}
@@ -500,12 +504,29 @@ export default function TerminalApp() {
             {chartExpanded ? 'Close' : 'Expand'}
           </button>
         </div>
+        <div className="no-scrollbar sticky top-0 z-10 flex gap-1 overflow-x-auto border-b border-[#232A33] bg-[#13171D] px-1 py-1 lg:hidden" data-mobile-tabs="1">
+          {(['Setup', 'Scanner', 'Book', 'Positions', 'Backtest', 'Kill'] as const).map((tab) => (
+            <button
+              key={tab}
+              className={`h-8 shrink-0 px-2 text-[11px] ${mobileTab === tab ? 'text-[#2EE6A6]' : 'text-[#9AA3AB]'}`}
+              onClick={() => {
+                setMobileTab(tab)
+                if (tab === 'Scanner') setDock('Setups')
+                if (tab === 'Positions') setDock('Positions')
+                if (tab === 'Backtest') setDock('Backtest')
+                if (tab === 'Kill') setDock('Kill Switch')
+              }}
+            >
+              {tab}
+            </button>
+          ))}
+        </div>
 
-        <aside className={`border-b border-[#232A33] bg-[#13171D] pb-24 lg:block lg:h-[calc(100dvh-92px-220px)] lg:overflow-auto lg:pb-0 ${mobileTab === 'Book' ? 'block' : 'hidden lg:block'}`}>
+        <aside className={`min-w-0 border-b border-[#232A33] bg-[#13171D] pb-24 lg:block lg:h-[calc(100dvh-92px-220px)] lg:overflow-auto lg:pb-0 ${mobileTab === 'Book' ? 'block' : 'hidden lg:block'}`}>
           <BookTapeLadder snap={snap} ladder={ladder} />
         </aside>
 
-        <aside className={`border-b border-[#232A33] bg-[#13171D] p-2 pb-24 lg:block lg:h-[calc(100dvh-92px-220px)] lg:overflow-auto lg:pb-2 ${mobileTab === 'Setup' ? 'block' : 'hidden lg:block'}`}>
+        <aside className={`min-w-0 border-b border-[#232A33] bg-[#13171D] p-2 pb-24 lg:block lg:h-[calc(100dvh-92px-220px)] lg:overflow-auto lg:pb-2 ${mobileTab === 'Setup' ? 'block' : 'hidden lg:block'}`}>
           <SetupPanel setup={setup} snap={snap} derived={derived} wf={wf} executable={executable} holdPct={holdPct} onHold={() => startHold('order')} onCancel={cancelHold} onClickTrade={executePaper} />
         </aside>
       </div>
@@ -531,17 +552,10 @@ export default function TerminalApp() {
       </div>
 
       <div className="lg:hidden">
-        <div className="flex gap-2 border-t border-[#232A33] px-2 py-2">
-          {(['Setup', 'Book', 'Dock'] as const).map((tab) => (
-            <button key={tab} className={`h-8 flex-1 rounded-full border text-[12px] ${mobileTab === tab ? 'border-[#2EE6A6] text-[#2EE6A6]' : 'border-[#232A33] text-[#9AA3AB]'}`} onClick={() => setMobileTab(tab)}>
-              {tab}
-            </button>
-          ))}
-        </div>
-        {mobileTab === 'Dock' ? (
+        {mobileTab === 'Scanner' || mobileTab === 'Positions' || mobileTab === 'Backtest' || mobileTab === 'Kill' ? (
           <Dock
-            dock={dock}
-            setDock={setDock}
+            dock={mobileTab === 'Scanner' ? 'Setups' : mobileTab === 'Kill' ? 'Kill Switch' : mobileTab}
+            setDock={(tab) => setMobileTab(tab === 'Setups' ? 'Scanner' : tab === 'Kill Switch' ? 'Kill' : tab === 'History' || tab === 'Performance' ? 'Positions' : tab)}
             book={book}
             marks={marks}
             scanner={scanner}
@@ -753,9 +767,9 @@ function RrLadder({ setup, last, liq }: { setup: SetupRecord; last: number; liq:
           const distPct = ((price - last) / last) * 100
           const rMult = ((price - setup.entry) / risk) * (setup.side === 'LONG' ? 1 : -1)
           return (
-            <div key={label} className="num absolute right-0 left-0 flex h-6 items-center justify-between px-2 text-[12px]" style={{ top: `${tops[i]}px` }}>
-              <span className={label === 'SL' ? 'text-[#FF5A5F]' : label === 'ENTRY' ? 'text-[#C5CDD4]' : 'text-[#2EE6A6]'}>{label}</span>
-              <span>
+            <div key={label} className="num absolute right-0 left-0 flex h-6 min-w-0 items-center justify-between gap-2 px-2 text-xs tabular-nums" style={{ top: `${tops[i]}px` }}>
+              <span className={`shrink-0 ${label === 'SL' ? 'text-[#FF5A5F]' : label === 'ENTRY' ? 'text-[#C5CDD4]' : 'text-[#2EE6A6]'}`}>{label}</span>
+              <span className="min-w-0 truncate text-right">
                 {price.toFixed(2)} · {distPct.toFixed(2)}% · {rMult.toFixed(2)}R
               </span>
             </div>
