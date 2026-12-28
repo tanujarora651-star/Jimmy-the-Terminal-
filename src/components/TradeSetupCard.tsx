@@ -55,19 +55,21 @@ export function TradeSetupCard() {
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <span className={`px-2 py-1 text-[11px] font-bold tracking-[0.14em] ${active ? (long ? 'bg-long/15 text-long' : 'bg-short/15 text-short') : 'bg-gold/15 text-gold'}`}>
-              {active ? directionLabel(signal.direction) : 'CONDITIONAL WATCH'}
+              {signal.strategyName === 'LOW EDGE / WATCH ONLY' ? 'LOW EDGE / WATCH ONLY' : active ? directionLabel(signal.direction) : 'CONDITIONAL WATCH'}
             </span>
             <span className="text-sm font-semibold text-white">{signal.asset}</span>
             <span className="text-[11px] text-muted">{signal.timeframe.toUpperCase()}</span>
           </div>
           <div className="mt-1 text-[12px] text-muted">
-            {active ? 'ACTIVE SIGNAL' : `Watching ${side}`} · {signal.symbol}
+            {signal.strategyName === 'LOW EDGE / WATCH ONLY' ? 'WATCH ONLY' : active ? 'ACTIVE SIGNAL' : `Watching ${side}`} · {signal.symbol}
           </div>
           <div className="mt-1 text-[12px] text-white">{signal.strategyName}</div>
           <div className="text-[11px] text-gold">
-            {lastBacktest && lastBacktest.asset === signal.asset
-              ? `Backtest measured win rate ${(lastBacktest.winRate * 100).toFixed(1)}% · ${lastBacktest.trades.length} trades · not a forecast`
-              : 'Measured win rate pending real backtest'}
+            {signal.edgeLabel
+              ? signal.edgeLabel
+              : lastBacktest && lastBacktest.asset === signal.asset
+                ? `Backtest measured win rate ${(lastBacktest.winRate * 100).toFixed(1)}% · PF ${lastBacktest.profitFactor.toFixed(2)} · ${lastBacktest.trades.length} trades · not a forecast`
+                : 'Measured win rate pending real backtest'}
           </div>
         </div>
         <ConfidenceArc score={signal.confidence} />

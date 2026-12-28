@@ -24,6 +24,8 @@ import {
 } from './structure'
 import { aggregateNewsBias } from './news'
 import { liquidationPrice, netRiskReward } from './risk'
+import { pickLiveSetup } from './strategies'
+import type { BacktestResult } from '../types'
 
 export interface AnalysisContext {
   snapshot: MarketSnapshot
@@ -32,6 +34,7 @@ export interface AnalysisContext {
   news: NewsItem[]
   settings: RiskSettings
   weights: AgentWeights
+  backtest?: BacktestResult | null
 }
 
 function voteFromScore(score: number, threshold = 0.18): Direction {
@@ -350,6 +353,28 @@ export function runDebate(ctx: AnalysisContext): TradeSignal {
     },
   ]
 
+  const measured = ctx.backtest && ctx.backtest.asset === ctx.snapshot.asset ? ctx.backtest : null
+  const livePick = pickLiveSetup(ctx.snapshot.candles[timeframe] ?? [], measured)
+  if (measured && !measured.passed) {
+    direction = 'NO-TRADE'
+    draft = null
+  } else if (measured?.passed && livePick) {
+    direction = livePick.side
+    draft = buildDraft(local, livePick.side)
+    if (draft) {
+      draft.entry = livePick.entry
+      draft.stopLoss = livePick.stop
+      draft.takeProfits = livePick.takeProfits
+      draft.strategyName = livePick.name
+    }
+  } else if (measured?.passed && !livePick) {
+    direction = 'NO-TRADE'
+    draft = null
+  } else if (!measured) {
+    direction = 'NO-TRADE'
+    draft = null
+  }
+
   if (!draft) {
     const leanScore =
       dirScore(smc.direction) * 1.2 + dirScore(quant.direction) + dirScore(liq.direction) + dirScore(news.direction) * 0.4
@@ -389,7 +414,12 @@ export function runDebate(ctx: AnalysisContext): TradeSignal {
       direction: 'NO-TRADE',
       setupState: 'CONDITIONAL',
       watchSide,
-      strategyName: strategyFromVotes(votes, watchSide),
+      strategyName: measured?.passed ? measured.strategyName ?? strategyFromVotes(votes, watchSide) : measured ? 'LOW EDGE / WATCH ONLY' : 'Measuring historical edge',
+      edgeLabel: measured?.passed
+        ? `Measured edge · PF ${measured.profitFactor.toFixed(2)} · expectancy ${measured.expectancy.toFixed(2)}`
+        : measured
+          ? 'LOW EDGE / WATCH ONLY · no positive historical expectancy on this timeframe'
+          : 'Measuring historical edge on real candles',
       confidence,
       factors,
       votes,
@@ -411,7 +441,10 @@ export function runDebate(ctx: AnalysisContext): TradeSignal {
     votes,
     transcript,
     consensusNote: `Weighted vote ${weighted.toFixed(3)} with critic clearance. Confidence is a weighted blend of measured agent scores, not a win-rate promise.`,
-    strategyName: strategyFromVotes(votes, draft.watchSide),
+    strategyName: livePick?.name ?? measured?.strategyName ?? strategyFromVotes(votes, draft.watchSide),
+    edgeLabel: measured
+      ? `Measured edge · WR ${(measured.winRate * 100).toFixed(1)}% · PF ${measured.profitFactor.toFixed(2)} · not a forecast`
+      : undefined,
   }
 }
 

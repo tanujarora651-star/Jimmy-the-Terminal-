@@ -4,7 +4,6 @@ import { runDebate } from '../lib/agents'
 import { fetchHistoricalKlines, SYMBOLS } from '../lib/market'
 import { runBacktest } from '../lib/backtest'
 import { CandleChart } from '../components/CandleChart'
-import { OpenPaperTrades } from '../components/OpenPaperTrades'
 import { TradeSetupCard } from '../components/TradeSetupCard'
 const BrainsView = lazy(() => import('./BrainsView').then((m) => ({ default: m.BrainsView })))
 const LiquidityView = lazy(() => import('./LiquidityView').then((m) => ({ default: m.LiquidityView })))
@@ -20,34 +19,34 @@ const TFS: { id: Timeframe; label: string }[] = [
   { id: '1d', label: '1D' },
 ]
 
-const MOBILE_TABS = ['Setup', 'Positions', 'AI Council', 'Order Flow'] as const
+const MOBILE_TABS = ['Setup', 'Trades & P&L', 'AI Council', 'Order Flow'] as const
 
 export const MarketsView = memo(function MarketsView() {
-  const { asset, setAsset, kind, setKind, timeframe, setTimeframe, style, snapshots, signal, news, settings, weights, lastBacktest, setLastBacktest } = useApp()
+  const { asset, setAsset, kind, setKind, timeframe, setTimeframe, style, snapshots, signal, news, settings, weights, lastBacktest, setLastBacktest, refreshMarkets } = useApp()
+  const [backtests, setBacktests] = useState<Partial<Record<AssetId, BacktestResult>>>({})
   const setups = useMemo(
     () =>
       (['BTC', 'GOLD'] as const).map((id) => {
         const snap = snapshots[id]
-        return { asset: id, signal: snap?.lastPrice ? runDebate({ snapshot: snap, timeframe, style, news, settings, weights }) : null }
+        return { asset: id, signal: snap?.lastPrice ? runDebate({ snapshot: snap, timeframe, style, news, settings, weights, backtest: backtests[id] ?? (lastBacktest?.asset === id ? lastBacktest : null) }) : null }
       }),
-    [snapshots.BTC?.candles[timeframe]?.at(-1)?.time, snapshots.GOLD?.candles[timeframe]?.at(-1)?.time, snapshots.BTC?.sourceHost, snapshots.GOLD?.sourceHost, timeframe, style, news, settings, weights],
+    [snapshots.BTC?.candles[timeframe]?.at(-1)?.time, snapshots.GOLD?.candles[timeframe]?.at(-1)?.time, snapshots.BTC?.sourceHost, snapshots.GOLD?.sourceHost, timeframe, style, news, settings, weights, backtests, lastBacktest],
   )
   const snap = snapshots[asset]
   const compact = typeof window !== 'undefined' && window.innerWidth < 768
   const [show, setShow] = useState({ ob: !compact, fvg: !compact, liq: !compact, eq: !compact, levels: true })
   const [mobileTab, setMobileTab] = useState<(typeof MOBILE_TABS)[number]>('Setup')
-  const [backtests, setBacktests] = useState<Partial<Record<AssetId, BacktestResult>>>({})
   const candles = snap?.candles[timeframe] ?? []
 
   useEffect(() => {
     const snap = snapshots[asset]
     if (!snap?.lastPrice) return
-    if (lastBacktest && lastBacktest.asset === asset && lastBacktest.style === style) return
+    if (lastBacktest && lastBacktest.asset === asset && lastBacktest.style === style && lastBacktest.timeframe === timeframe) return
     let cancelled = false
-    const tf = style === 'scalp' ? '5m' : style === 'intraday' ? '15m' : '4h'
+    const tf = timeframe
     const cacheId = `jimmy.bt.${asset}.${tf}.${style}`
     const run = () => {
-    void fetchHistoricalKlines(SYMBOLS[asset][kind === 'perp' ? 'perp' : 'spot'], tf, kind, 2000)
+    void fetchHistoricalKlines(SYMBOLS[asset][kind === 'perp' ? 'perp' : 'spot'], tf, kind, 900, asset)
       .then((hist) => {
         if (cancelled) return
         const result = runBacktest({
@@ -85,16 +84,16 @@ export const MarketsView = memo(function MarketsView() {
       if (typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(idle as number)
       else window.clearTimeout(idle as number)
     }
-  }, [asset, kind, style, snapshots[asset]?.candles[style === 'scalp' ? '5m' : style === 'intraday' ? '15m' : '4h']?.at(-1)?.time, lastBacktest, setLastBacktest, settings])
+  }, [asset, kind, style, timeframe, snapshots[asset]?.candles[timeframe]?.at(-1)?.time, lastBacktest, setLastBacktest, settings])
 
   useEffect(() => {
     const other: AssetId = asset === 'BTC' ? 'GOLD' : 'BTC'
     const snap = snapshots[other]
     if (!snap?.lastPrice || backtests[other]) return
     let cancelled = false
-    const tf = style === 'scalp' ? '5m' : style === 'intraday' ? '15m' : '4h'
+    const tf = timeframe
     const start = () => {
-    void fetchHistoricalKlines(SYMBOLS[other][kind === 'perp' ? 'perp' : 'spot'], tf, kind, 2000)
+    void fetchHistoricalKlines(SYMBOLS[other][kind === 'perp' ? 'perp' : 'spot'], tf, kind, 900, other)
       .then((hist) => {
         if (cancelled) return
         const result = runBacktest({
@@ -116,7 +115,7 @@ export const MarketsView = memo(function MarketsView() {
       if (typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(idle as number)
       else window.clearTimeout(idle as number)
     }
-  }, [asset, kind, style, snapshots.BTC?.lastPrice ? 1 : 0, snapshots.GOLD?.lastPrice ? 1 : 0, backtests, settings])
+  }, [asset, kind, style, timeframe, snapshots.BTC?.lastPrice ? 1 : 0, snapshots.GOLD?.lastPrice ? 1 : 0, backtests, settings])
 
   return (
     <div className="flex min-h-[calc(100dvh-48px)] flex-col lg:h-[calc(100vh-48px)] lg:overflow-hidden">
@@ -155,6 +154,10 @@ export const MarketsView = memo(function MarketsView() {
             {label}
           </button>
         ))}
+        <span className="ml-auto shrink-0 border border-white/10 px-1.5 py-0.5 text-[10px] text-cyan-200 lg:hidden">{snap?.sourceLabel ?? '…'}</span>
+        <button className="shrink-0 px-1.5 text-[10px] text-muted lg:hidden" onClick={() => void refreshMarkets()}>
+          Refresh
+        </button>
         {asset === 'GOLD' && snap?.goldSpot ? (
           <span className="num ml-auto hidden shrink-0 font-mono text-[11px] text-muted lg:inline">XAU {snap.goldSpot.price.toFixed(2)}</span>
         ) : null}
@@ -188,10 +191,8 @@ export const MarketsView = memo(function MarketsView() {
         </div>
         <div className="p-0">
           {mobileTab === 'Setup' && <TradeSetupCard />}
-          {mobileTab === 'Positions' && (
-            <div className="p-3">
-              <OpenPaperTrades />
-            </div>
+          {mobileTab === 'Trades & P&L' && (
+            <PerformanceBlock setups={setups} onLoad={setAsset} backtests={backtests} />
           )}
           {mobileTab === 'Order Flow' && (
             <div className="p-3">
@@ -208,7 +209,6 @@ export const MarketsView = memo(function MarketsView() {
             </div>
           )}
         </div>
-        <PerformanceBlock setups={setups} onLoad={setAsset} backtests={backtests} />
       </div>
     </div>
   )

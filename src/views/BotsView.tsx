@@ -52,7 +52,7 @@ export function BotsView() {
     setError('')
     try {
       const symbol = kind === 'perp' ? SYMBOLS[asset].perp : SYMBOLS[asset].spot
-      const hist = await fetchHistoricalKlines(symbol, tf, kind, 800)
+      const hist = await fetchHistoricalKlines(symbol, tf, kind, 800, asset)
       const result = runBacktest({
         candles: hist.candles,
         asset,

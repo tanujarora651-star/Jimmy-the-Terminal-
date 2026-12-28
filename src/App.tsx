@@ -37,7 +37,7 @@ const NAV: { id: ViewId; label: string; short: string; icon: typeof Activity }[]
 const MOBILE_NAV = NAV.filter((item) => ['markets', 'brains', 'liquidity', 'bots', 'journal'].includes(item.id))
 
 export default function App() {
-  const { view, setView, snapshots, liveError, asset, setAsset, kind } = useApp()
+  const { view, setView, snapshots, liveError, asset, setAsset, kind, refreshMarkets } = useApp()
   const snap = snapshots[asset]
 
   return (
@@ -58,6 +58,10 @@ export default function App() {
           <RibbonStat label="Low" value={fmtPrice(snap?.ticker?.lowPrice)} />
           <RibbonStat label="Funding" value={snap?.funding ? `${(snap.funding.lastFundingRate * 100).toFixed(4)}%` : '—'} />
           <RibbonStat label="OI" value={fmtQty(snap?.openInterest, 1)} />
+          <span className="border border-white/10 px-2 py-1 text-[10px] tracking-[0.08em] text-cyan-200">{snap?.sourceLabel ?? 'Connecting'}</span>
+          <button className="min-h-8 border border-white/10 px-2 text-[11px] text-muted hover:text-white" onClick={() => void refreshMarkets()}>
+            Refresh
+          </button>
           <div className="ml-auto flex items-center gap-2 text-[11px] text-muted">
             <span className="inline-flex items-center gap-1.5 text-long">
               <span className="h-1.5 w-1.5 rounded-full bg-long" />
@@ -72,6 +76,7 @@ export default function App() {
         <div className="flex h-12 items-center gap-2 px-2 lg:hidden">
           <MobileAsset id="BTC" active={asset === 'BTC'} price={snapshots.BTC?.lastPrice} change={snapshots.BTC?.ticker?.priceChangePercent} onClick={() => setAsset('BTC')} />
           <MobileAsset id="GOLD" active={asset === 'GOLD'} price={snapshots.GOLD?.lastPrice} change={snapshots.GOLD?.ticker?.priceChangePercent} onClick={() => setAsset('GOLD')} />
+          <span className="max-w-[72px] shrink-0 truncate text-[9px] text-cyan-200">{snap?.sourceLabel ?? '…'}</span>
           <button className="ml-auto flex h-11 w-11 items-center justify-center text-muted" onClick={() => setView('settings')} aria-label="Settings">
             <Settings size={18} />
           </button>

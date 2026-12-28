@@ -1,4 +1,6 @@
-export async function fetchJson<T>(url: string, timeoutMs = 10000): Promise<T> {
+export const FEED_TIMEOUT_MS = 3000
+
+export async function fetchJson<T>(url: string, timeoutMs = FEED_TIMEOUT_MS): Promise<T> {
   const ctrl = new AbortController()
   const timer = window.setTimeout(() => ctrl.abort(), timeoutMs)
   try {
@@ -7,7 +9,9 @@ export async function fetchJson<T>(url: string, timeoutMs = 10000): Promise<T> {
       const text = await res.text().catch(() => '')
       throw new Error(`${res.status} ${res.statusText} ${text.slice(0, 160)}`.trim())
     }
-    return (await res.json()) as T
+    const text = await res.text()
+    if (!text.trim()) throw new Error(`${res.status} empty body`)
+    return JSON.parse(text) as T
   } finally {
     window.clearTimeout(timer)
   }
@@ -27,7 +31,7 @@ export async function fetchText(url: string, timeoutMs = 12000): Promise<string>
 
 export async function firstOk<T>(
   attempts: { host: string; url: string }[],
-  timeoutMs = 10000,
+  timeoutMs = FEED_TIMEOUT_MS,
 ): Promise<{ host: string; data: T }> {
   const errors: string[] = []
   for (const attempt of attempts) {

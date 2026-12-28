@@ -24,7 +24,7 @@ import type {
   ViewId,
   CalendarEvent,
 } from '../types'
-import { loadChartBootstrap, loadMarketSnapshot, perpWsUrl, spotWsUrl, SYMBOLS } from '../lib/market'
+import { clearVenueCache, liveFeeds, loadChartBootstrap, loadMarketSnapshot, resolveVenue, SYMBOLS } from '../lib/market'
 import { latestPrice, publishTick } from '../lib/liveBus'
 import { calendarFromNews, loadCalendar, loadNews } from '../lib/news'
 import { runDebate } from '../lib/agents'
@@ -66,6 +66,7 @@ interface AppStateValue {
   closePaper: (id: string, reason: string) => Promise<void>
   recordSignal: (signal: TradeSignal) => Promise<void>
   liveError: string | null
+  refreshMarkets: () => Promise<void>
 }
 
 const Ctx = createContext<AppStateValue | null>(null)
@@ -99,7 +100,8 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     setWeights(adaptWeights(rows))
   }, [])
 
-  const refreshMarkets = useCallback(async () => {
+  const refreshMarkets = useCallback(async (force = false) => {
+    if (force) clearVenueCache()
     try {
       const cached = readSnapshotCache(kind)
       if (cached) {
@@ -166,50 +168,57 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const snap = snapshots[asset]
     if (!snap) return
-    const urls = kind === 'perp' ? perpWsUrl(snap.symbol) : spotWsUrl(snap.symbol)
     let ws: WebSocket | null = null
     let closed = false
-    const connect = (i: number) => {
-      if (closed || i >= urls.length) return
+    const connect = async (i: number, feeds: ReturnType<typeof liveFeeds>) => {
+      if (closed || i >= feeds.length) return
+      const feed = feeds[i]
       try {
-        ws = new WebSocket(urls[i])
+        ws = new WebSocket(feed.url)
+        ws.onopen = () => {
+          if (feed.subscribe) ws?.send(feed.subscribe)
+        }
         ws.onmessage = (ev) => {
           try {
-            const msg = JSON.parse(String(ev.data)) as { p?: string; T?: number }
-            const price = Number(msg.p)
-            if (!Number.isFinite(price)) return
-            publishTick(asset, price, msg.T || Date.now())
+            const price = feed.parse(String(ev.data))
+            if (price == null) return
+            publishTick(asset, price, Date.now())
           } catch {
             /* ignore malformed ticks */
           }
         }
         ws.onerror = () => {
           ws?.close()
-          connect(i + 1)
+          void connect(i + 1, feeds)
+        }
+        ws.onclose = () => {
+          if (!closed) void connect(i + 1, feeds)
         }
       } catch {
-        connect(i + 1)
+        void connect(i + 1, feeds)
       }
     }
-    connect(0)
+    void resolveVenue(asset, kind).then((venue) => {
+      if (!closed) void connect(0, liveFeeds(venue))
+    })
     return () => {
       closed = true
       ws?.close()
     }
-  }, [asset, kind, snapshots[asset]?.symbol])
+  }, [asset, kind, snapshots[asset]?.symbol, snapshots[asset]?.sourceLabel])
 
   useEffect(() => {
     const id = window.setInterval(() => setAnalysisEpoch((n) => n + 1), 2500)
     return () => window.clearInterval(id)
   }, [])
 
-  const analysisKey = `${asset}|${timeframe}|${style}|${snapshots[asset]?.sourceHost}|${snapshots[asset]?.candles[timeframe]?.at(-1)?.time}|${news.length}|${analysisEpoch}`
+  const analysisKey = `${asset}|${timeframe}|${style}|${snapshots[asset]?.sourceHost}|${snapshots[asset]?.candles[timeframe]?.at(-1)?.time}|${news.length}|${analysisEpoch}|${lastBacktest?.id ?? ''}`
   const signal = useMemo(() => {
     const snap = snapshots[asset]
     if (!snap || !snap.lastPrice) return null
     const live = latestPrice(asset)
-    return runDebate({ snapshot: live ? { ...snap, lastPrice: live } : snap, timeframe, style, news, settings, weights })
-  }, [analysisKey, settings, weights])
+    return runDebate({ snapshot: live ? { ...snap, lastPrice: live } : snap, timeframe, style, news, settings, weights, backtest: lastBacktest })
+  }, [analysisKey, settings, weights, lastBacktest])
 
   const updateSettings = (patch: Partial<RiskSettings>) => {
     setSettings((prev) => {
@@ -372,6 +381,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     closePaper,
     recordSignal,
     liveError,
+    refreshMarkets: () => refreshMarkets(true),
   }
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>

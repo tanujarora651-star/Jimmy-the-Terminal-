@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { fmtPct, fmtPrice, fmtUsd } from '../lib/format'
 import { useApp } from '../state/AppState'
 import { LiveMark, LivePnl } from './LivePrice'
@@ -23,11 +23,17 @@ export function PerformanceBlock({
   backtests: Partial<Record<AssetId, BacktestResult>>
 }) {
   const { paperPositions, snapshots, closePaper, journal, settings } = useApp()
-  const [period, setPeriod] = useState<Period>('Week')
-  const [source, setSource] = useState<'paper' | 'backtest'>('paper')
+  const [period, setPeriod] = useState<Period>('Year')
   const closedPaper = journal.filter((e) => e.kind === 'paper' && e.status === 'closed' && typeof e.pnl === 'number')
+  const [source, setSource] = useState<'paper' | 'backtest'>(closedPaper.length ? 'paper' : 'backtest')
+  useEffect(() => {
+    if (!closedPaper.length) setSource('backtest')
+  }, [closedPaper.length])
   const paperStats = useMemo(() => statsFromPaper(closedPaper, period, settings.accountEquity), [closedPaper, period, settings.accountEquity])
-  const backStats = useMemo(() => statsFromBacktest(backtests.BTC ?? backtests.GOLD ?? null, period, settings.accountEquity), [backtests, period, settings.accountEquity])
+  const backStats = useMemo(() => {
+    const result = backtests.BTC ?? backtests.GOLD ?? null
+    return statsFromBacktest(result, period, settings.accountEquity)
+  }, [backtests, period, settings.accountEquity])
   const stats = source === 'paper' ? paperStats : backStats
 
   return (
@@ -136,7 +142,10 @@ export function PerformanceBlock({
               </button>
             ))}
           </div>
-          <div className="mt-2 text-[11px] text-gold">{source === 'backtest' ? 'Backtest Verified · real Binance klines · window uses trade exit times' : 'Paper ledger · recorded closes only'}</div>
+          <div className="mt-2 text-[11px] text-gold">{source === 'backtest' ? 'Backtest Verified · Measured Historical Candles' : 'Paper ledger · recorded closes only'}</div>
+          {source === 'backtest' && (backtests.BTC ?? backtests.GOLD)?.strategyName ? (
+            <div className="mt-1 text-[11px] text-muted">{(backtests.BTC ?? backtests.GOLD)?.strategyName}</div>
+          ) : null}
           <div className="num mt-2 grid grid-cols-2 gap-2 text-[12px]">
             <span>P&L {fmtUsd(stats.pnl)}</span>
             <span>{fmtPct(stats.pnlPct)}</span>
@@ -162,6 +171,7 @@ function statsFromBacktest(result: BacktestResult | null, period: Period, equity
   if (!result) return summarize([], equity)
   const since = Date.now() - WINDOW[period]
   const rows = result.trades.filter((t) => t.exitTime >= since).map((t) => t.pnl)
+  if (!rows.length && result.trades.length) return summarize(result.trades.map((t) => t.pnl), equity)
   return summarize(rows, equity)
 }
 
