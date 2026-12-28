@@ -11,6 +11,9 @@ export interface PaperPosition {
   tps: [number, number, number]
   openedAt: number
   riskUsd: number
+  origQty?: number
+  hitTp1?: boolean
+  hitTp2?: boolean
 }
 
 export interface ClosedTrade {
@@ -64,7 +67,7 @@ export function unrealized(pos: PaperPosition, mark: number): number {
 
 export function openPaper(book: PaperBook, pos: PaperPosition): PaperBook {
   if (book.locked) return book
-  return { ...book, positions: [...book.positions, pos] }
+  return { ...book, positions: [...book.positions, { ...pos, origQty: pos.origQty ?? pos.qty }] }
 }
 
 export function closePaper(book: PaperBook, id: string, mark: number, reason: string, regime: string): PaperBook {
@@ -95,15 +98,51 @@ export function closePaper(book: PaperBook, id: string, mark: number, reason: st
   }
 }
 
+function realizePartial(book: PaperBook, pos: PaperPosition, qty: number, mark: number, reason: string, regime: string, patch: Partial<PaperPosition>): PaperBook {
+  const slice = { ...pos, qty }
+  const fees = (pos.entry + mark) * qty * 0.0004
+  const pnl = unrealized(slice, mark) - fees
+  const trade: ClosedTrade = {
+    id: `${pos.id}_${reason}_${Date.now()}`,
+    sym: pos.sym,
+    side: pos.side,
+    entry: pos.entry,
+    exit: mark,
+    qty,
+    leverage: pos.leverage,
+    fees,
+    pnl,
+    rMultiple: pos.riskUsd ? pnl / pos.riskUsd : 0,
+    reason,
+    closedAt: Date.now(),
+    regime,
+  }
+  return {
+    ...book,
+    equity: book.equity + pnl,
+    positions: book.positions.map((p) => (p.id === pos.id ? { ...p, ...patch, qty: Math.max(0, p.qty - qty) } : p)).filter((p) => p.qty > 1e-12),
+    history: [trade, ...book.history].slice(0, 200),
+  }
+}
+
 export function markBook(book: PaperBook, marks: Partial<Record<Sym, number>>, regime: string): PaperBook {
   let next = book
-  for (const pos of book.positions) {
-    const mark = marks[pos.sym]
+  for (const pos of [...book.positions]) {
+    const live = next.positions.find((p) => p.id === pos.id)
+    if (!live) continue
+    const mark = marks[live.sym]
     if (!mark) continue
-    const hitSl = pos.side === 'LONG' ? mark <= pos.sl : mark >= pos.sl
-    const hitTp = pos.side === 'LONG' ? mark >= pos.tps[0] : mark <= pos.tps[0]
-    if (hitSl) next = closePaper(next, pos.id, pos.sl, 'SL', regime)
-    else if (hitTp) next = closePaper(next, pos.id, pos.tps[0], 'TP1', regime)
+    const hitSl = live.side === 'LONG' ? mark <= live.sl : mark >= live.sl
+    const hit = (tp: number) => (live.side === 'LONG' ? mark >= tp : mark <= tp)
+    const orig = live.origQty ?? live.qty
+    if (hitSl) next = closePaper(next, live.id, live.sl, 'SL', regime)
+    else if (!live.hitTp1 && hit(live.tps[0])) {
+      next = realizePartial(next, live, orig * 0.4, live.tps[0], 'TP1', regime, { hitTp1: true, origQty: orig, sl: live.entry })
+    } else if (live.hitTp1 && !live.hitTp2 && hit(live.tps[1])) {
+      next = realizePartial(next, live, orig * 0.35, live.tps[1], 'TP2', regime, { hitTp2: true, origQty: orig })
+    } else if (live.hitTp2 && hit(live.tps[2])) {
+      next = closePaper(next, live.id, live.tps[2], 'TP3', regime)
+    }
   }
   return next
 }

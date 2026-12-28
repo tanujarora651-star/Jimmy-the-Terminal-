@@ -3,6 +3,8 @@ import { atr, lastFinite } from './math.ts'
 import { buildLevels } from './levels.ts'
 import type { GateResult } from './gates'
 import type { GovernorResult } from './governor'
+import type { DualBrainResult } from './brains'
+import { sprintAllowsArm } from './sprint.ts'
 
 export type SetupState = 'FORMING' | 'ARMED' | 'TRIGGERED' | 'MANAGING' | 'CLOSED' | 'EXPIRED' | 'INVALIDATED'
 
@@ -26,6 +28,8 @@ export interface SetupRecord {
   netRR: number
   regime: string
   liq: number
+  brains: DualBrainResult | null
+  sprint: boolean
 }
 
 export function buildSetup(opts: {
@@ -40,6 +44,8 @@ export function buildSetup(opts: {
   gates: GateResult[]
   governor: GovernorResult | null
   regime: string
+  brains?: DualBrainResult | null
+  sprint?: boolean
 }): SetupRecord | null {
   const candles = opts.candles
   const last = candles.at(-1)
@@ -95,9 +101,16 @@ export function buildSetup(opts: {
   const hard = Boolean(gateBlock) || opts.governor?.action === 'VETO'
   const distant = Math.abs(entry - mark) > maxDist + 1e-9
   const governorReady = opts.governor?.action === 'APPROVE' || opts.governor?.action === 'RESIZE'
-  const armed = !hard && !distant && governorReady
+  const brains = opts.brains ?? null
+  const brainsAgree = !brains || (brains.aligned && brains.direction === opts.side)
+  const sprintOk = sprintAllowsArm(net, Boolean(opts.sprint))
+  const armed = !hard && !distant && governorReady && brainsAgree && sprintOk
   const blockReason = gateBlock?.reason ?? (opts.governor?.action === 'VETO' ? opts.governor.reasons[0] ?? 'Governor veto' : '')
-  const caution = distant
+  const caution = !brainsAgree
+    ? 'SPLIT / CONFLICT: Claude and Grok do not agree, so the setup stays on WAIT.'
+    : !sprintOk
+    ? 'Sprint Mode waits for Net R:R of at least 2.5R at a fresh zone, FVG, or post-sweep reversal.'
+    : distant
     ? 'Waiting for price to reach the entry level.'
     : shrink?.reason ?? (grossTp1 < 1 || net < 1.3 ? 'Net R:R is thin after costs.' : opts.governor?.action === 'RESIZE' ? opts.governor.reasons[0] ?? 'Governor resize' : '')
   return {
@@ -120,6 +133,8 @@ export function buildSetup(opts: {
     netRR: net,
     regime: opts.regime,
     liq: liquidationFor(opts.side, entry, sl, opts.governor?.leverage ?? 1),
+    brains,
+    sprint: Boolean(opts.sprint),
   }
 }
 
@@ -149,14 +164,16 @@ export function refreshLockedSetup(
   const hard = governor?.action === 'VETO' || Boolean(setup.blockReason)
   const distant = Math.abs(mark - setup.entry) > 0.35 * Math.max(atrValue, setup.entry * 0.0001)
   const ready = governor?.action === 'APPROVE' || governor?.action === 'RESIZE'
-  const armed = !hard && !distant && ready
+  const brainsAgree = !setup.brains || (setup.brains.aligned && setup.brains.direction === setup.side)
+  const sprintOk = sprintAllowsArm(setup.netRR, setup.sprint)
+  const armed = !hard && !distant && ready && brainsAgree && sprintOk
   return {
     ...setup,
     governor,
     liq: liquidationFor(setup.side, setup.entry, setup.sl, governor?.leverage ?? 1),
     status: hard ? 'VETO' : armed ? 'ARMED' : 'WATCH',
     state: armed ? 'ARMED' : 'FORMING',
-    caution: distant ? 'Waiting for price to reach the entry level.' : setup.caution,
+    caution: !brainsAgree ? 'SPLIT / CONFLICT: Claude and Grok do not agree, so the setup stays on WAIT.' : !sprintOk ? 'Sprint Mode waits for Net R:R of at least 2.5R at a fresh zone, FVG, or post-sweep reversal.' : distant ? 'Waiting for price to reach the entry level.' : setup.caution,
   }
 }
 

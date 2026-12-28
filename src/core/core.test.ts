@@ -149,6 +149,118 @@ test('compound path and bots stay finite', async () => {
   assert.ok(bots.every((b) => Number.isFinite(b.expectancy)))
 })
 
+test('overlay detectors find zones, gaps, and structure', async () => {
+  const { buildOverlayModel, detectGaps, detectZones, nearest } = await import('./overlays.ts')
+  const rows: Candle[] = []
+  let px = 100
+  for (let i = 0; i < 48; i++) {
+    const open = px
+    px += i === 20 ? 4 : Math.sin(i / 3)
+    rows.push({ time: i * 60_000, open, high: Math.max(open, px) + 0.4, low: Math.min(open, px) - 0.4, close: px, volume: 10 + (i % 5) })
+  }
+  rows[18] = { time: 18 * 60_000, open: 104, high: 104.2, low: 102.4, close: 102.6, volume: 12 }
+  rows[19] = { time: 19 * 60_000, open: 102.7, high: 108, low: 102.6, close: 107.5, volume: 30 }
+  rows[22] = { time: 22 * 60_000, open: 107, high: 107.2, low: 106.4, close: 106.8, volume: 11 }
+  rows[24] = { time: 24 * 60_000, open: 109, high: 110, low: 108.8, close: 109.6, volume: 11 }
+  const model = buildOverlayModel(rows)
+  assert.ok(detectZones(rows).some((z) => z.kind === 'buy'))
+  assert.ok(detectGaps(rows).some((g) => g.side === 'bull' && g.bottom > 0))
+  assert.ok(model.levels.length > 0)
+  assert.ok(model.vwap.length === rows.length)
+  assert.equal(nearest(model.levels, (l) => l.price, rows.at(-1)!.close, 3).length <= 3, true)
+  const { timeframeBias, biasGauge, detectTrendlines, detectStructure, detectLiquidity } = await import('./overlays.ts')
+  assert.ok(['Bull', 'Bear', 'Flat'].includes(timeframeBias(rows).bias))
+  assert.ok(biasGauge([0.4, -0.2, 0.1, 0]) >= 0 && biasGauge([0.4, -0.2, 0.1, 0]) <= 100)
+  assert.ok(Array.isArray(detectTrendlines(rows)))
+  assert.ok(Array.isArray(detectStructure(rows)))
+  assert.ok(Array.isArray(detectLiquidity(rows)))
+})
+
+test('dual brain stays honest when Claude and Grok split', async () => {
+  const { runDualBrain } = await import('./brains.ts')
+  const { buildSetup } = await import('./setup.ts')
+  const rows = trend(80, 0.35)
+  const aligned = runDualBrain({
+    candles: rows,
+    imbalance: 0.2,
+    cvd: 12,
+    funding: -0.0004,
+    oiChange: 10,
+    regime: 'Trend',
+    newsBias: 0.4,
+    highImpactNews: false,
+  })
+  assert.ok(aligned.claude.score >= 0 && aligned.claude.score <= 100)
+  assert.ok(aligned.grok.score >= 0 && aligned.grok.score <= 100)
+  const split = runDualBrain({
+    candles: rows,
+    imbalance: -0.25,
+    cvd: -20,
+    funding: 0.0006,
+    oiChange: 8,
+    regime: 'Trend',
+    newsBias: 0.5,
+    highImpactNews: false,
+  })
+  if (!split.aligned) {
+    assert.equal(split.label, 'SPLIT / CONFLICT')
+    assert.equal(split.direction, 'WAIT')
+    const setup = buildSetup({
+      sym: 'BTC',
+      candles: rows,
+      side: 'LONG',
+      spread: 0.05,
+      feeBps: 4,
+      slipBps: 2,
+      funding: 0.0001,
+      similarCount: 0,
+      gates: [],
+      governor: { action: 'APPROVE', leverage: 5, riskPct: 0.5, qty: 1, maxLossUsd: 50, reasons: ['ok'] },
+      regime: 'Trend',
+      brains: split,
+    })
+    assert.ok(setup)
+    assert.equal(setup.status, 'WATCH')
+  }
+  if (aligned.aligned) {
+    const setup = buildSetup({
+      sym: 'BTC',
+      candles: rows,
+      side: aligned.direction === 'SHORT' ? 'SHORT' : 'LONG',
+      spread: 0.05,
+      feeBps: 4,
+      slipBps: 2,
+      funding: 0.0001,
+      similarCount: 0,
+      gates: [],
+      governor: { action: 'APPROVE', leverage: 5, riskPct: 0.5, qty: 1, maxLossUsd: 50, reasons: ['ok'] },
+      regime: 'Trend',
+      brains: aligned,
+    })
+    assert.ok(setup)
+    assert.equal(setup.brains?.aligned, true)
+  }
+})
+
+test('sprint compounding math stays honest and scale-out protects the runner', async () => {
+  const { compoundingImpact, sprintAllowsArm, sprintProgress, winStreak } = await import('./sprint.ts')
+  const impact = compoundingImpact({ equity: 100, riskUsd: 12, entry: 100, sl: 99, tps: [101.5, 102.5, 104] })
+  assert.equal(impact.tp1.toFixed(0), '118')
+  assert.equal(impact.tp2.toFixed(0), '130')
+  assert.equal(impact.tp3.toFixed(0), '148')
+  assert.ok(impact.winsToTarget > 0)
+  assert.equal(sprintAllowsArm(2.4, true), false)
+  assert.equal(sprintAllowsArm(2.6, true), true)
+  assert.ok(sprintProgress(100).requiredDaily > 16)
+  assert.equal(winStreak([2, 1, -1]), 2)
+  const { markBook, emptyBook, openPaper } = await import('./paper.ts')
+  const opened = openPaper(emptyBook(), { id: 's1', sym: 'BTC', side: 'LONG', entry: 100, qty: 1, leverage: 5, sl: 99, tps: [101.5, 102.5, 104], openedAt: 1, riskUsd: 12 })
+  const afterTp1 = markBook(opened, { BTC: 101.5 }, 'Trend')
+  assert.equal(afterTp1.positions[0]?.hitTp1, true)
+  assert.ok((afterTp1.positions[0]?.qty ?? 0) < 1)
+  assert.equal(afterTp1.positions[0]?.sl, 100)
+})
+
 test('paper book opens and closes a stop', async () => {
   const { closePaper, emptyBook, openPaper } = await import('./paper.ts')
   const opened = openPaper(emptyBook(), {
