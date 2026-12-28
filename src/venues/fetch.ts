@@ -1,7 +1,9 @@
 import type { BookLevel, Candle, Sym, VenueCode } from '../core/events'
 import { SYMBOLS } from './symbols'
 
-export type Timeframe = '1m' | '5m' | '15m' | '1h' | '4h'
+export type { Timeframe } from './tfguard'
+export { TIMEFRAME_MS, candleStepMs, candlesMatchTimeframe } from './tfguard'
+import type { Timeframe } from './tfguard'
 
 const RACE_MS = 2500
 
@@ -39,6 +41,7 @@ export interface VenueSnapshot {
   liquidations: { price: number; qty: number; side: 'buy' | 'sell' }[]
   latencyMs: number
   ts: number
+  live?: boolean
 }
 
 export interface TickerQuote {

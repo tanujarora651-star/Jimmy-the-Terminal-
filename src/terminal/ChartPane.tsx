@@ -159,7 +159,9 @@ export function ChartPane({
     const chart = chartRef.current
     if (!series || !chart || !candles.length) return
     const bars = candles.map((c) => ({ time: Math.floor(c.time / 1000) as UTCTimestamp, open: c.open, high: c.high, low: c.low, close: c.close }))
-    const fresh = loadedKeyRef.current !== chartKey
+    const step = candles.length > 1 ? candles[1]!.time - candles[0]!.time : 0
+    const loadKey = `${chartKey}:${step}`
+    const fresh = loadedKeyRef.current !== loadKey
     if (fresh) {
       series.setData(bars)
       const times = candles.map((c) => Math.floor(c.time / 1000) as UTCTimestamp)
@@ -179,8 +181,20 @@ export function ChartPane({
         })),
       )
       chart.timeScale().fitContent()
-      loadedKeyRef.current = chartKey
+      loadedKeyRef.current = loadKey
+      if (wrap.current) {
+        wrap.current.dataset.barMs = String(step)
+        wrap.current.dataset.chartKey = chartKey
+        wrap.current.dataset.barCount = String(candles.length)
+        wrap.current.dataset.lastClose = String(candles.at(-1)?.close ?? '')
+      }
     } else {
+      if (wrap.current) {
+        wrap.current.dataset.barMs = String(step)
+        wrap.current.dataset.chartKey = chartKey
+        wrap.current.dataset.barCount = String(candles.length)
+        wrap.current.dataset.lastClose = String(candles.at(-1)?.close ?? '')
+      }
       const last = bars.at(-1)!
       series.update(last)
       const lastTime = last.time

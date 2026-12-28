@@ -78,7 +78,9 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
         const w = ctx.measureText(text).width + padX * 2
         const h = 16 * vpr
         const left = Math.min(width - w - 4 * hpr, Math.max(4 * hpr, x))
-        const top = Math.min(height - h - 2 * vpr, Math.max(2 * vpr, placed - h / 2))
+        const floor = height - 36 * vpr
+        let top = Math.min(height - h - 2 * vpr, Math.max(2 * vpr, placed - h / 2))
+        if (top + h > floor) top = Math.max(2 * vpr, floor - h)
         ctx.fillStyle = 'rgba(5,7,13,0.82)'
         ctx.strokeStyle = color
         ctx.lineWidth = Math.max(1, hpr)

@@ -18,7 +18,8 @@ import {
   type PaperBook,
 } from '../core/paper'
 import type { WalkForwardResult } from '../core/walkforward'
-import { enrichHistory, loadTickerStrip, loadVenue, type TickerQuote, type Timeframe, type VenueSnapshot } from '../venues/fetch'
+import { candlesMatchTimeframe, enrichHistory, loadTickerStrip, loadVenue, type TickerQuote, type Timeframe, type VenueSnapshot } from '../venues/fetch'
+import { formatPrice } from '../venues/tfguard'
 import { readCache, writeCache } from '../venues/cache'
 import { applyCandle, applyTrade, startStreams } from '../venues/stream'
 import { ChartPane, type OverlayFlags } from './ChartPane'
@@ -137,21 +138,42 @@ export default function TerminalApp() {
 
   useEffect(() => {
     const cached = readCache(sym, tf)
-    if (cached) setSnap(cached)
+    if (cached && cached.sym === sym && (!cached.tf || cached.tf === tf) && candlesMatchTimeframe(cached.candles, tf)) setSnap({ ...cached, tf })
+    else setSnap((prev) => (prev && prev.sym === sym && prev.tf === tf ? prev : prev ? { ...prev, tf, candles: [] } : null))
     let dead = false
+    let seq = 0
     let worker: Worker | null = null
     let fallbackTimer = 0
     const apply = (snapshot: VenueSnapshot) => {
-      if (dead || snapshot.sym !== sym || snapshot.tf !== tf) return
-      setSnap(snapshot)
+      if (dead || snapshot.sym !== sym || snapshot.tf !== tf || !candlesMatchTimeframe(snapshot.candles, tf)) return
+      setSnap((prev) => {
+        if (prev?.live && prev.sym === snapshot.sym && prev.tf === snapshot.tf && prev.candles.length) {
+          return {
+            ...snapshot,
+            last: prev.last,
+            candles: prev.candles,
+            bids: prev.bids.length ? prev.bids : snapshot.bids,
+            asks: prev.asks.length ? prev.asks : snapshot.asks,
+            trades: prev.trades.length ? prev.trades : snapshot.trades,
+            live: true,
+            latencyMs: prev.latencyMs,
+            ts: prev.ts,
+          }
+        }
+        return { ...snapshot, live: false }
+      })
       writeCache(snapshot, tf)
       setError('')
     }
     const mainLoad = () => {
+      const mine = ++seq
       void loadVenue(sym, tf)
         .then(async (snapshot) => {
+          if (mine !== seq) return
           apply(snapshot)
-          apply(await enrichHistory(snapshot))
+          const rich = await enrichHistory(snapshot)
+          if (mine !== seq) return
+          apply(rich)
         })
         .catch((err: unknown) => {
           if (!dead && !snapRef.current?.candles.length) setError(err instanceof Error ? err.message : 'Market feed unavailable')
@@ -184,12 +206,68 @@ export default function TerminalApp() {
   }, [sym, tf])
 
   useEffect(() => {
-    return startStreams(sym, tf, {
-      onTrade: (trade) => setSnap((prev) => (prev && prev.sym === sym ? applyTrade(prev, trade) : prev)),
-      onCandle: (candle) => setSnap((prev) => (prev && prev.sym === sym ? applyCandle(prev, candle) : prev)),
-      onBook: (bids, asks) => setSnap((prev) => (prev && prev.sym === sym ? { ...prev, bids, asks, ts: Date.now() } : prev)),
-      onLiquidation: (row) => setSnap((prev) => (prev && prev.sym === sym ? { ...prev, liquidations: [row, ...prev.liquidations].slice(0, 12) } : prev)),
+    let frame = 0
+    let pendingTrades: { price: number; qty: number; side: 'buy' | 'sell'; time: number; venue: 'BIN' | 'BYB' }[] = []
+    let pendingCandle: Parameters<typeof applyCandle>[1] | null = null
+    let pendingBook: { bids: { price: number; qty: number }[]; asks: { price: number; qty: number }[] } | null = null
+    const flush = () => {
+      frame = 0
+      const trades = pendingTrades
+      const candle = pendingCandle
+      const book = pendingBook
+      pendingTrades = []
+      pendingCandle = null
+      pendingBook = null
+      if (!trades.length && !candle && !book) return
+      setSnap((prev) => {
+        if (!prev || prev.sym !== sym || prev.tf !== tf) return prev
+        let next = prev
+        if (candle && next.candles.length) next = applyCandle(next, candle, tf)
+        for (const trade of trades) if (next.candles.length) next = applyTrade(next, trade)
+        if (book) next = { ...next, bids: book.bids, asks: book.asks, ts: Date.now() }
+        return next
+      })
+    }
+    const schedule = () => {
+      if (!frame) frame = window.requestAnimationFrame(flush)
+    }
+    const stop = startStreams(sym, tf, {
+      onTrade: (trade) => {
+        pendingTrades.push(trade)
+        if (pendingTrades.length > 80) pendingTrades = pendingTrades.slice(-80)
+        schedule()
+      },
+      onCandle: (candle) => {
+        pendingCandle = candle
+        schedule()
+      },
+      onBook: (bids, asks) => {
+        pendingBook = { bids, asks }
+        schedule()
+      },
+      onLiquidation: (row) => setSnap((prev) => (prev && prev.sym === sym && prev.tf === tf ? { ...prev, liquidations: [row, ...prev.liquidations].slice(0, 12) } : prev)),
     })
+    return () => {
+      stop()
+      if (frame) window.cancelAnimationFrame(frame)
+    }
+  }, [sym, tf])
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const current = snapRef.current
+      if (!current || current.live || current.sym !== sym || current.tf !== tf || !current.candles.length) return
+      const symbol = current.sym === 'XAU' ? 'PAXGUSDT' : `${current.sym}USDT`
+      void fetch(`https://data-api.binance.vision/api/v3/ticker/price?symbol=${symbol}`, { cache: 'no-store' })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((row: { price?: string } | null) => {
+          const price = Number(row?.price)
+          if (!Number.isFinite(price) || price <= 0) return
+          setSnap((prev) => (prev && !prev.live && prev.sym === sym && prev.tf === tf ? applyTrade(prev, { price, qty: 0, side: 'buy', time: Date.now(), venue: 'BIN' }) : prev))
+        })
+        .catch(() => undefined)
+    }, 400)
+    return () => window.clearInterval(id)
   }, [sym, tf])
 
   useEffect(() => {
@@ -610,7 +688,7 @@ export default function TerminalApp() {
   const signals = SYMS.map((id) => scanner.find((row) => row.sym === id)).filter((row): row is SetupRecord => Boolean(row))
   const chartBlock = (
     <div className={`glass relative min-w-0 overflow-hidden rounded-2xl ${chartExpanded ? 'fixed inset-x-3 top-16 z-30 h-[76vh]' : 'h-[46vh] min-h-[340px]'} lg:h-[calc(100dvh-280px)] lg:min-h-[420px]`}>
-      {snap?.candles.length ? (
+      {snap?.candles.length && snap.tf === tf && candlesMatchTimeframe(snap.candles, tf) ? (
         <ChartPane
           chartKey={`${sym}:${tf}`}
           showSubPanes={showSub}
@@ -636,14 +714,14 @@ export default function TerminalApp() {
         <div className="flex h-[52px] items-center gap-2 lg:hidden">
           <button className="glass flex min-w-0 items-center gap-2 rounded-xl px-3 py-2" onClick={() => setMarketOpen(true)}>
             <span className="text-sm font-semibold">{sym}/USDT</span>
-            <span className={`num text-sm ${priceFlash === 'up' ? 'flash-up' : priceFlash === 'down' ? 'flash-down' : ''}`}>{snap ? snap.last.toFixed(sym === 'XAU' ? 1 : 1) : '—'}</span>
+            <span data-live-price="1" className={`num text-sm ${priceFlash === 'up' ? 'flash-up' : priceFlash === 'down' ? 'flash-down' : ''}`}>{snap ? formatPrice(sym, snap.last) : '—'}</span>
             <span className={`num rounded-full px-2 py-0.5 text-[11px] ${(snap?.changePct ?? 0) >= 0 ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#FF3B6B]/12 text-[#FF3B6B]'}`}>
               {snap ? `${snap.changePct.toFixed(2)}%` : '—'}
             </span>
           </button>
           <span className="ml-auto flex items-center gap-1 text-[11px] text-[#8A94A6]">
-            <span className="pulse-dot h-2 w-2 rounded-full bg-[#00F5A0]" />
-            BIN {snap?.latencyMs ?? '—'}ms
+            <span className={`h-2 w-2 rounded-full ${snap?.live ? 'pulse-dot bg-[#00F5A0]' : 'bg-[#8A94A6]'}`} />
+            {snap?.live ? `LIVE ${snap.latencyMs}ms` : 'CACHED'}
           </span>
           <button className="h-9 w-9 rounded-xl bg-[#171E2B] text-[#8A94A6]" aria-label="Settings" onClick={() => setSettingsOpen(true)}>⚙</button>
         </div>
@@ -654,8 +732,9 @@ export default function TerminalApp() {
         ) : null}
         <div className="hidden items-center gap-3 lg:flex">
           <div className="flex items-center gap-2 pr-2">
-            <span className="h-2 w-2 rounded-full bg-[#00F5A0] shadow-[0_0_10px_#00F5A0]" />
+            <span className={`h-2 w-2 rounded-full ${snap?.live ? 'pulse-dot bg-[#00F5A0] shadow-[0_0_10px_#00F5A0]' : 'bg-[#8A94A6]'}`} />
             <span className="text-sm font-semibold tracking-[0.16em]">JIMMY</span>
+            <span className="text-[11px] text-[#8A94A6]">{snap?.live ? `LIVE ${snap.latencyMs}ms` : 'CACHED'}</span>
           </div>
           {SYMS.map((id) => {
             const q = quote(id)
@@ -663,7 +742,7 @@ export default function TerminalApp() {
               <button key={id} onClick={() => setSym(id)} className={`rounded-xl px-3 py-2 text-left ${sym === id ? 'bg-[#101826] shadow-[0_0_16px_rgba(0,217,255,0.18)]' : 'glass'}`}>
                 <div className="text-xs font-semibold">{id}</div>
                 <div className="num text-xs text-[#8A94A6]">
-                  {q.last ? q.last.toFixed(1) : '—'}{' '}
+                  <span data-live-price={id === sym ? '1' : undefined}>{q.last ? formatPrice(id, q.last) : '—'}</span>{' '}
                   <span className={(q.change ?? 0) >= 0 ? 'text-[#00F5A0]' : 'text-[#FF3B6B]'}>{q.change == null ? '' : `${q.change.toFixed(2)}%`}</span>
                 </div>
               </button>
@@ -686,13 +765,13 @@ export default function TerminalApp() {
             <div className="flex items-center gap-2">
               <div className="no-scrollbar flex gap-1 overflow-x-auto">
                 {TFS.map((item) => (
-                  <button key={item.id} onClick={() => setTf(item.id)} className={`rounded-full px-3 py-1.5 text-xs ${tf === item.id ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'glass text-[#8A94A6]'}`}>{item.label}</button>
+                  <button key={item.id} data-tf={item.id} onClick={() => setTf(item.id)} className={`rounded-full px-3 py-1.5 text-xs ${tf === item.id ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'glass text-[#8A94A6]'}`}>{item.label}</button>
                 ))}
               </div>
               <button className="ml-auto rounded-full glass px-3 py-1.5 text-xs" onClick={() => setIndicatorsOpen((v) => !v)}>Indicators</button>
             </div>
             <OverlayChips overlays={overlays} setOverlays={setOverlays} />
-            <MtfStrip rows={mtf} />
+            <MtfStrip rows={mtf} active={tf} onPick={setTf} />
             {indicatorsOpen ? <IndicatorSheet overlays={overlays} setOverlays={setOverlays} showSub={showSub} setShowSub={setShowSub} /> : null}
             {chartBlock}
             <PulseHud pulse={pulse} last={snap?.last} />
@@ -712,7 +791,7 @@ export default function TerminalApp() {
         {mobileTab === 'Trade' && (
           <div className="space-y-3">
             <ModeToggle sprint={settings.sprint} onChange={(sprint) => { setSettings((prev) => ({ ...prev, sprint })); setSetupEpoch((n) => n + 1) }} />
-            <TradeTicket side={ticketSide} setSide={setTicketSide} lev={ticketLev} setLev={setTicketLev} risk={ticketRisk} setRisk={setTicketRisk} entry={ticketEntry} setEntry={setTicketEntry} sl={ticketSl} setSl={setTicketSl} tp={ticketTp} setTp={setTicketTp} setup={setup} equity={book.equity} maxLev={settings.maxLev} riskGuard={settings.riskGuard} onOpen={openTicket} />
+            <TradeTicket side={ticketSide} setSide={setTicketSide} lev={ticketLev} setLev={setTicketLev} risk={ticketRisk} setRisk={setTicketRisk} entry={ticketEntry} setEntry={setTicketEntry} sl={ticketSl} setSl={setTicketSl} tp={ticketTp} setTp={setTicketTp} setup={setup} equity={book.equity} maxLev={settings.maxLev} riskGuard={settings.riskGuard} liveMark={snap ? formatPrice(sym, snap.last) : '—'} onOpen={openTicket} />
             {setup ? <SprintImpact setup={setup} equity={equity} /> : null}
             <BookPanel snap={snap} ladder={ladder} />
           </div>
@@ -741,13 +820,13 @@ export default function TerminalApp() {
         <div className="min-w-0 space-y-3">
           <div className="flex items-center gap-2">
             {TFS.map((item) => (
-              <button key={item.id} onClick={() => setTf(item.id)} className={`rounded-full px-3 py-1.5 text-xs ${tf === item.id ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'glass text-[#8A94A6]'}`}>{item.label}</button>
+              <button key={item.id} data-tf={item.id} onClick={() => setTf(item.id)} className={`rounded-full px-3 py-1.5 text-xs ${tf === item.id ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'glass text-[#8A94A6]'}`}>{item.label}</button>
             ))}
             <button className="rounded-full glass px-3 py-1.5 text-xs" onClick={() => setIndicatorsOpen((v) => !v)}>Indicators</button>
             <button className={`rounded-full px-3 py-1.5 text-xs ${showSub ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'glass text-[#8A94A6]'}`} onClick={() => setShowSub((v) => !v)}>Sub-panes</button>
           </div>
           <OverlayChips overlays={overlays} setOverlays={setOverlays} />
-          <MtfStrip rows={mtf} />
+          <MtfStrip rows={mtf} active={tf} onPick={setTf} />
           {indicatorsOpen ? <IndicatorSheet overlays={overlays} setOverlays={setOverlays} showSub={showSub} setShowSub={setShowSub} /> : null}
           {chartBlock}
           <PulseHud pulse={pulse} last={snap?.last} />
@@ -776,7 +855,7 @@ export default function TerminalApp() {
         <div className="space-y-3">
           <ModeToggle sprint={settings.sprint} onChange={(sprint) => { setSettings((prev) => ({ ...prev, sprint })); setSetupEpoch((n) => n + 1) }} />
           <SignalSummary setup={setup} snap={snap} equity={equity} sprint={settings.sprint} onRefresh={() => setSetupEpoch((n) => n + 1)} onTrade={() => setup && snap && openFromSetup(setup, snap.last)} />
-          <TradeTicket side={ticketSide} setSide={setTicketSide} lev={ticketLev} setLev={setTicketLev} risk={ticketRisk} setRisk={setTicketRisk} entry={ticketEntry} setEntry={setTicketEntry} sl={ticketSl} setSl={setTicketSl} tp={ticketTp} setTp={setTicketTp} setup={setup} equity={book.equity} maxLev={settings.maxLev} riskGuard={settings.riskGuard} onOpen={openTicket} />
+          <TradeTicket side={ticketSide} setSide={setTicketSide} lev={ticketLev} setLev={setTicketLev} risk={ticketRisk} setRisk={setTicketRisk} entry={ticketEntry} setEntry={setTicketEntry} sl={ticketSl} setSl={setTicketSl} tp={ticketTp} setTp={setTicketTp} setup={setup} equity={book.equity} maxLev={settings.maxLev} riskGuard={settings.riskGuard} liveMark={snap ? formatPrice(sym, snap.last) : '—'} onOpen={openTicket} />
         </div>
       </div> : null}
 
@@ -800,7 +879,7 @@ export default function TerminalApp() {
               return (
                 <button key={id} className="flex w-full items-center justify-between rounded-xl bg-[#171E2B] px-3 py-3" onClick={() => { setSym(id); setMarketOpen(false) }}>
                   <span className="font-semibold">{id}/USDT</span>
-                  <span className="num text-sm">{q.last ? q.last.toFixed(1) : '—'}</span>
+                  <span className="num text-sm">{q.last ? formatPrice(id, q.last) : '—'}</span>
                 </button>
               )
             })}
@@ -933,7 +1012,7 @@ function SignalCard({ row, quote, wf, equity, sprint, onChart, onTrade }: { row:
   )
 }
 
-function TradeTicket(props: { side: 'LONG' | 'SHORT'; setSide: (s: 'LONG' | 'SHORT') => void; lev: number; setLev: (n: number) => void; risk: number; setRisk: (n: number) => void; entry: string; setEntry: (s: string) => void; sl: string; setSl: (s: string) => void; tp: string; setTp: (s: string) => void; setup: SetupRecord | null; equity: number; maxLev: number; riskGuard: boolean; onOpen: () => void }) {
+function TradeTicket(props: { side: 'LONG' | 'SHORT'; setSide: (s: 'LONG' | 'SHORT') => void; lev: number; setLev: (n: number) => void; risk: number; setRisk: (n: number) => void; entry: string; setEntry: (s: string) => void; sl: string; setSl: (s: string) => void; tp: string; setTp: (s: string) => void; setup: SetupRecord | null; equity: number; maxLev: number; riskGuard: boolean; liveMark: string; onOpen: () => void }) {
   const entry = Number(props.entry) || 0
   const cap = props.riskGuard ? Math.min(props.maxLev, props.setup?.governor?.leverage ?? props.maxLev) : props.maxLev
   const lev = Math.min(props.lev, cap)
@@ -956,7 +1035,8 @@ function TradeTicket(props: { side: 'LONG' | 'SHORT'; setSide: (s: 'LONG' | 'SHO
         <input className="num h-10 rounded-xl bg-[#171E2B] px-2 text-xs" value={props.sl} onChange={(e) => props.setSl(e.target.value)} />
         <input className="num h-10 rounded-xl bg-[#171E2B] px-2 text-xs" value={props.tp} onChange={(e) => props.setTp(e.target.value)} />
       </div>
-      <p className="mt-2 text-xs text-[#8A94A6]">Governor {props.setup?.governor?.action ?? '—'}</p>
+      <p className="num mt-2 text-xs text-[#00D9FF]" data-ticket-mark="1">Live mark {props.liveMark}</p>
+      <p className="mt-1 text-xs text-[#8A94A6]">Governor {props.setup?.governor?.action ?? '—'}</p>
       <button onClick={props.onOpen} className={`mt-3 h-12 w-full rounded-xl text-sm font-semibold text-[#05070D] ${props.side === 'LONG' ? 'bg-[#00F5A0]' : 'bg-[#FF3B6B]'}`}>Open {props.side} (Paper)</button>
     </div>
   )
@@ -1140,14 +1220,14 @@ function OverlayChips({ overlays, setOverlays }: { overlays: OverlayFlags; setOv
   )
 }
 
-function MtfStrip({ rows }: { rows: { tf: Timeframe; bias: 'Bull' | 'Bear' | 'Flat'; score: number }[] }) {
+function MtfStrip({ rows, active, onPick }: { rows: { tf: Timeframe; bias: 'Bull' | 'Bear' | 'Flat'; score: number }[]; active: Timeframe; onPick: (tf: Timeframe) => void }) {
   return (
     <div className="no-scrollbar flex gap-1 overflow-x-auto" data-mtf="1">
       {(rows.length ? rows : TFS.map((item) => ({ tf: item.id, bias: 'Flat' as const, score: 50 }))).map((row) => (
-        <div key={row.tf} className="glass shrink-0 rounded-full px-3 py-1 text-[11px]">
+        <button key={row.tf} type="button" data-mtf-tf={row.tf} onClick={() => onPick(row.tf)} className={`glass shrink-0 rounded-full px-3 py-1 text-[11px] ${active === row.tf ? 'shadow-[0_0_12px_rgba(0,217,255,0.25)]' : ''}`}>
           <span className="text-[#8A94A6]">{row.tf === '1h' ? '1H' : row.tf === '4h' ? '4H' : row.tf}</span>
           <span className={`ml-2 ${row.bias === 'Bull' ? 'text-[#00F5A0]' : row.bias === 'Bear' ? 'text-[#FF3B6B]' : 'text-[#00D9FF]'}`}>{row.bias} {row.score}</span>
-        </div>
+        </button>
       ))}
     </div>
   )

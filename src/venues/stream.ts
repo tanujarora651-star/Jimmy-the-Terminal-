@@ -1,12 +1,14 @@
 import type { Candle, Sym } from '../core/events'
 import { SYMBOLS } from './symbols'
-import type { Timeframe, VenueSnapshot } from './fetch'
+import type { VenueSnapshot } from './fetch'
+import { candleFitsSeries, TIMEFRAME_MS, type Timeframe } from './tfguard'
 
 export interface StreamHandlers {
   onTrade: (trade: { price: number; qty: number; side: 'buy' | 'sell'; time: number; venue: 'BIN' | 'BYB' }) => void
   onCandle: (candle: Candle) => void
   onBook: (bids: { price: number; qty: number }[], asks: { price: number; qty: number }[]) => void
   onLiquidation: (row: { price: number; qty: number; side: 'buy' | 'sell' }) => void
+  onStatus?: (status: { live: boolean; latencyMs: number }) => void
 }
 
 function openSocket(url: string, onMessage: (data: unknown) => void): WebSocket | null {
@@ -32,50 +34,74 @@ function openSocket(url: string, onMessage: (data: unknown) => void): WebSocket 
   }
 }
 
+function handleBinanceFrame(raw: unknown, tf: Timeframe, live: () => boolean, handlers: StreamHandlers, markLive: (eventTime: number) => void) {
+  if (!live()) return
+  const msg = raw as { data?: Record<string, unknown> } & Record<string, unknown>
+  const data = (msg.data ?? msg) as Record<string, unknown>
+  if (data.e === 'aggTrade') {
+    const eventTime = Number(data.T) || Date.now()
+    markLive(eventTime)
+    handlers.onTrade({
+      price: Number(data.p),
+      qty: Number(data.q),
+      side: data.m ? 'sell' : 'buy',
+      time: eventTime,
+      venue: 'BIN',
+    })
+  }
+  if (data.e === 'kline') {
+    const k = data.k as { t: number; o: string; h: string; l: string; c: string; v: string; i?: string }
+    if (k.i && k.i !== tf) return
+    handlers.onCandle({ time: k.t, open: Number(k.o), high: Number(k.h), low: Number(k.l), close: Number(k.c), volume: Number(k.v) })
+  }
+  const bidRows = (Array.isArray(data.b) ? data.b : Array.isArray(data.bids) ? data.bids : null) as string[][] | null
+  const askRows = (Array.isArray(data.a) ? data.a : Array.isArray(data.asks) ? data.asks : null) as string[][] | null
+  if (bidRows && askRows) {
+    handlers.onBook(
+      bidRows.map((r) => ({ price: Number(r[0]), qty: Number(r[1]) })),
+      askRows.map((r) => ({ price: Number(r[0]), qty: Number(r[1]) })),
+    )
+  }
+}
+
 export function startStreams(sym: Sym, tf: Timeframe, handlers: StreamHandlers): () => void {
   const sockets: WebSocket[] = []
+  let live = true
+  let futLive = false
   const perp = SYMBOLS[sym].binance.toLowerCase()
   const spot = SYMBOLS[sym].spot.toLowerCase()
-  const fut = openSocket(`wss://fstream.binance.com/stream?streams=${perp}@aggTrade/${perp}@kline_${tf}/${perp}@depth20@100ms`, (raw) => {
-    const msg = raw as { stream?: string; data?: Record<string, unknown> } & Record<string, unknown>
-    const data = (msg.data ?? msg) as Record<string, unknown>
-    if (data.e === 'aggTrade') {
-      handlers.onTrade({
-        price: Number(data.p),
-        qty: Number(data.q),
-        side: data.m ? 'sell' : 'buy',
-        time: Number(data.T),
-        venue: 'BIN',
+  const markLive = (eventTime: number) => {
+    handlers.onStatus?.({ live: true, latencyMs: Math.max(0, Date.now() - eventTime) })
+  }
+  const futHosts = ['wss://fstream.binancefuture.com', 'wss://fstream.binance.com']
+  const openFutures = (index: number) => {
+    if (!live || futLive || index >= futHosts.length) return
+    const fut = openSocket(`${futHosts[index]}/stream?streams=${perp}@aggTrade/${perp}@kline_${tf}/${perp}@depth20@100ms`, (raw) => {
+      handleBinanceFrame(raw, tf, () => live, handlers, (eventTime) => {
+        futLive = true
+        markLive(eventTime)
       })
-    }
-    if (data.e === 'kline') {
-      const k = data.k as { t: number; o: string; h: string; l: string; c: string; v: string }
-      handlers.onCandle({ time: k.t, open: Number(k.o), high: Number(k.h), low: Number(k.l), close: Number(k.c), volume: Number(k.v) })
-    }
-    if (Array.isArray(data.b) && Array.isArray(data.a)) {
-      handlers.onBook(
-        (data.b as string[][]).map((r) => ({ price: Number(r[0]), qty: Number(r[1]) })),
-        (data.a as string[][]).map((r) => ({ price: Number(r[0]), qty: Number(r[1]) })),
-      )
-    }
-  })
-  if (fut) sockets.push(fut)
-  else {
-    const spotWs = openSocket(`wss://stream.binance.com:9443/stream?streams=${spot}@aggTrade/${spot}@kline_${tf}/${spot}@depth20@100ms`, (raw) => {
-      const msg = raw as { data?: Record<string, unknown> } & Record<string, unknown>
-      const data = (msg.data ?? msg) as Record<string, unknown>
-      if (data.e === 'aggTrade') {
-        handlers.onTrade({ price: Number(data.p), qty: Number(data.q), side: data.m ? 'sell' : 'buy', time: Number(data.T), venue: 'BIN' })
-      }
-      if (data.e === 'kline') {
-        const k = data.k as { t: number; o: string; h: string; l: string; c: string; v: string }
-        handlers.onCandle({ time: k.t, open: Number(k.o), high: Number(k.h), low: Number(k.l), close: Number(k.c), volume: Number(k.v) })
-      }
     })
-    if (spotWs) sockets.push(spotWs)
+    if (fut) sockets.push(fut)
+    window.setTimeout(() => {
+      if (!futLive) openFutures(index + 1)
+    }, 1600)
+  }
+  openFutures(0)
+
+  const openSpot = () => {
+    if (!live || futLive) return
+    const hosts = ['wss://data-stream.binance.vision', 'wss://stream.binance.com:9443']
+    for (const host of hosts) {
+      const spotWs = openSocket(`${host}/stream?streams=${spot}@aggTrade/${spot}@kline_${tf}/${spot}@depth20@100ms`, (raw) => {
+        handleBinanceFrame(raw, tf, () => live && !futLive, handlers, markLive)
+      })
+      if (spotWs) sockets.push(spotWs)
+    }
   }
 
   const bybit = openSocket('wss://stream.bybit.com/v5/public/linear', (raw) => {
+    if (!live) return
     const msg = raw as { topic?: string; data?: { p?: string; v?: string; S?: string; T?: number; price?: string; size?: string; side?: string }[] }
     if (msg.topic?.startsWith('publicTrade') && Array.isArray(msg.data)) {
       for (const t of msg.data) {
@@ -102,18 +128,11 @@ export function startStreams(sym: Sym, tf: Timeframe, handlers: StreamHandlers):
   }
 
   const fallback = window.setTimeout(() => {
-    if (fut && fut.readyState !== WebSocket.OPEN) {
-      const spotWs = openSocket(`wss://stream.binance.com:9443/ws/${spot}@aggTrade`, (raw) => {
-        const data = raw as Record<string, unknown>
-        if (data.e === 'aggTrade') {
-          handlers.onTrade({ price: Number(data.p), qty: Number(data.q), side: data.m ? 'sell' : 'buy', time: Number(data.T), venue: 'BIN' })
-        }
-      })
-      if (spotWs) sockets.push(spotWs)
-    }
-  }, 2500)
+    if (!futLive) openSpot()
+  }, 3400)
 
   return () => {
+    live = false
     window.clearTimeout(fallback)
     for (const ws of sockets) {
       try {
@@ -131,21 +150,48 @@ export function applyTrade(snap: VenueSnapshot, trade: { price: number; qty: num
   const cvdByVenue = { ...snap.cvdByVenue, [trade.venue]: (snap.cvdByVenue[trade.venue] ?? 0) + signed }
   const candles = snap.candles.slice()
   const last = candles.at(-1)
-  if (last) {
-    candles[candles.length - 1] = {
-      ...last,
-      close: trade.price,
-      high: Math.max(last.high, trade.price),
-      low: Math.min(last.low, trade.price),
+  const step = TIMEFRAME_MS[snap.tf]
+  const bucket = Math.floor(trade.time / step) * step
+  if (trade.venue === 'BIN') {
+    if (last && bucket > last.time) {
+      candles.push({ time: bucket, open: trade.price, high: trade.price, low: trade.price, close: trade.price, volume: trade.qty })
+    } else if (last) {
+      candles[candles.length - 1] = {
+        ...last,
+        close: trade.price,
+        high: Math.max(last.high, trade.price),
+        low: Math.min(last.low, trade.price),
+        volume: last.volume + trade.qty,
+      }
     }
   }
-  return { ...snap, last: trade.price, trades, candles, cvd: snap.cvd + signed, cvdByVenue, ts: Date.now() }
+  return {
+    ...snap,
+    last: trade.venue === 'BIN' ? trade.price : snap.last,
+    trades,
+    candles: candles.slice(-180),
+    cvd: snap.cvd + signed,
+    cvdByVenue,
+    live: trade.venue === 'BIN' && trade.qty > 0 ? true : snap.live,
+    latencyMs: trade.venue === 'BIN' ? Math.max(0, Date.now() - trade.time) : snap.latencyMs,
+    ts: Date.now(),
+  }
 }
 
-export function applyCandle(snap: VenueSnapshot, candle: Candle): VenueSnapshot {
+export function applyCandle(snap: VenueSnapshot, candle: Candle, tf: Timeframe = snap.tf): VenueSnapshot {
+  if (snap.tf !== tf) return snap
   const candles = snap.candles.slice()
   const last = candles.at(-1)
-  if (last && last.time === candle.time) candles[candles.length - 1] = candle
-  else if (!last || candle.time > last.time) candles.push(candle)
-  return { ...snap, candles: candles.slice(-180), last: candle.close, ts: Date.now() }
+  if (!candleFitsSeries(last?.time, candle.time, tf)) return snap
+  if (last && last.time === candle.time) {
+    const close = snap.live ? snap.last : candle.close
+    candles[candles.length - 1] = {
+      ...candle,
+      close,
+      high: Math.max(candle.high, close),
+      low: Math.min(candle.low, close),
+    }
+  } else if (!last || candle.time > last.time) candles.push(candle)
+  const close = candles.at(-1)?.close ?? candle.close
+  return { ...snap, candles: candles.slice(-180), last: snap.live ? snap.last : close, ts: Date.now() }
 }

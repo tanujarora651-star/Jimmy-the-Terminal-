@@ -261,6 +261,23 @@ test('sprint compounding math stays honest and scale-out protects the runner', a
   assert.equal(afterTp1.positions[0]?.sl, 100)
 })
 
+test('timeframe guard rejects a 15m series on a 5m chart', async () => {
+  const { candlesMatchTimeframe, candleStepMs, candleFitsSeries } = await import('../venues/tfguard.ts')
+  const five = Array.from({ length: 8 }, (_, i) => ({ time: i * 300_000 }))
+  const fifteen = Array.from({ length: 8 }, (_, i) => ({ time: i * 900_000 }))
+  assert.equal(candleStepMs(five), 300_000)
+  assert.equal(candlesMatchTimeframe(five, '5m'), true)
+  assert.equal(candlesMatchTimeframe(fifteen, '5m'), false)
+  assert.equal(candlesMatchTimeframe(fifteen, '15m'), true)
+  assert.equal(candleFitsSeries(7 * 300_000, 7 * 300_000, '5m'), true)
+  assert.equal(candleFitsSeries(7 * 300_000, 8 * 300_000, '5m'), true)
+  assert.equal(candleFitsSeries(7 * 300_000, 7 * 300_000 + 60_000, '5m'), false)
+  const { formatPrice } = await import('../venues/tfguard.ts')
+  assert.equal(formatPrice('BTC', 48181.6), '48181.6')
+  assert.equal(formatPrice('ETH', 1532.05), '1532.05')
+  assert.equal(formatPrice('SOL', 58.123), '58.123')
+})
+
 test('paper book opens and closes a stop', async () => {
   const { closePaper, emptyBook, openPaper } = await import('./paper.ts')
   const opened = openPaper(emptyBook(), {
