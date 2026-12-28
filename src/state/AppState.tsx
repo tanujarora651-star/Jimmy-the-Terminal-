@@ -32,6 +32,7 @@ import { loadSettings, loadWeights, saveSettings, saveWeights } from '../lib/set
 import { adaptWeights, listJournal, putJournal } from '../lib/journal'
 import { uid } from '../lib/format'
 import { positionSize } from '../lib/risk'
+import { applyFrozen, buildFrozenSetup, reconcileSetup, type FrozenSetup } from '../lib/frozenSetup'
 
 interface AppStateValue {
   view: ViewId
@@ -51,6 +52,8 @@ interface AppStateValue {
   calendar: CalendarEvent[]
   calendarSource: string
   signal: TradeSignal | null
+  frozenSetup: FrozenSetup | null
+  frozenSetups: Record<AssetId, FrozenSetup | null>
   settings: RiskSettings
   updateSettings: (patch: Partial<RiskSettings>) => void
   weights: AgentWeights
@@ -93,6 +96,8 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   const [liveError, setLiveError] = useState<string | null>(null)
   const [analysisEpoch, setAnalysisEpoch] = useState(0)
   const recorded = useRef<Set<string>>(new Set())
+  const frozenRef = useRef<Record<AssetId, FrozenSetup | null>>({ BTC: null, GOLD: null })
+  const [frozenSetups, setFrozenSetups] = useState<Record<AssetId, FrozenSetup | null>>({ BTC: null, GOLD: null })
 
   const refreshJournal = useCallback(async () => {
     const rows = await listJournal()
@@ -213,12 +218,49 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const analysisKey = `${asset}|${timeframe}|${style}|${snapshots[asset]?.sourceHost}|${snapshots[asset]?.candles[timeframe]?.at(-1)?.time}|${news.length}|${analysisEpoch}|${lastBacktest?.id ?? ''}`
-  const signal = useMemo(() => {
-    const snap = snapshots[asset]
-    if (!snap || !snap.lastPrice) return null
-    const live = latestPrice(asset)
-    return runDebate({ snapshot: live ? { ...snap, lastPrice: live } : snap, timeframe, style, news, settings, weights, backtest: lastBacktest })
-  }, [analysisKey, settings, weights, lastBacktest])
+  const rawSignals = useMemo(() => {
+    const out: Record<AssetId, TradeSignal | null> = { BTC: null, GOLD: null }
+    for (const id of ['BTC', 'GOLD'] as const) {
+      const snap = snapshots[id]
+      if (!snap?.lastPrice) continue
+      const live = id === asset ? latestPrice(id) : undefined
+      out[id] = runDebate({
+        snapshot: live ? { ...snap, lastPrice: live } : snap,
+        timeframe,
+        style,
+        news,
+        settings,
+        weights,
+        backtest: lastBacktest?.asset === id ? lastBacktest : null,
+      })
+    }
+    return out
+  }, [analysisKey, settings, weights, lastBacktest, snapshots, asset, timeframe, style, news])
+
+  useEffect(() => {
+    const now = Date.now()
+    const next: Record<AssetId, FrozenSetup | null> = { BTC: frozenRef.current.BTC, GOLD: frozenRef.current.GOLD }
+    let changed = false
+    for (const id of ['BTC', 'GOLD'] as const) {
+      const snap = snapshots[id]
+      const raw = rawSignals[id]
+      if (!snap || !raw) continue
+      const price = (id === asset ? latestPrice(id) : undefined) ?? snap.lastPrice
+      const candidate = buildFrozenSetup(raw, snap, settings)
+      const reconciled = reconcileSetup(frozenRef.current[id], candidate, price, now)
+      if (reconciled !== frozenRef.current[id]) {
+        next[id] = reconciled
+        changed = true
+      }
+    }
+    if (changed) {
+      frozenRef.current = next
+      setFrozenSetups(next)
+    }
+  }, [rawSignals, snapshots, settings, asset, analysisEpoch])
+
+  const frozenSetup = frozenSetups[asset]
+  const signal = rawSignals[asset] ? applyFrozen(rawSignals[asset]!, frozenSetup) : null
 
   const updateSettings = (patch: Partial<RiskSettings>) => {
     setSettings((prev) => {
@@ -366,6 +408,8 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     calendar,
     calendarSource,
     signal,
+    frozenSetup,
+    frozenSetups,
     settings,
     updateSettings,
     weights,

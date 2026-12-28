@@ -49,6 +49,7 @@ export const CandleChart = memo(function CandleChart({ candles, signal, show, as
   const levelRef = useRef<number[]>([])
   const [bands, setBands] = useState<Band[]>([])
   const [marks, setMarks] = useState<OverlayMark[]>([])
+  const [tpChips, setTpChips] = useState<{ label: string; edge: 'top' | 'bottom' }[]>([])
 
   useEffect(() => {
     if (!wrap.current) return
@@ -66,13 +67,13 @@ export const CandleChart = memo(function CandleChart({ candles, signal, show, as
       autoSize: true,
     })
     const candleSeries = chart.addSeries(CandlestickSeries, {
-      upColor: '#34d399',
-      downColor: '#fb7185',
-      wickUpColor: '#34d399',
-      wickDownColor: '#fb7185',
       borderVisible: false,
       lastValueVisible: false,
       priceLineVisible: false,
+      upColor: '#2EBD85',
+      downColor: '#F0525F',
+      wickUpColor: '#2EBD85',
+      wickDownColor: '#F0525F',
       autoscaleInfoProvider: (original: () => AutoscaleInfo | null) => {
         const res = original()
         if (!res?.priceRange || !levelRef.current.length) return res
@@ -87,8 +88,8 @@ export const CandleChart = memo(function CandleChart({ candles, signal, show, as
       priceScaleId: 'vol',
     })
     chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.86, bottom: 0 } })
-    const ema20 = chart.addSeries(LineSeries, { color: '#00F0FF', lineWidth: 2, priceLineVisible: false, lastValueVisible: false })
-    const ema50 = chart.addSeries(LineSeries, { color: '#FFB800', lineWidth: 2, priceLineVisible: false, lastValueVisible: false })
+    const ema20 = chart.addSeries(LineSeries, { color: '#7C8DA3', lineWidth: 1, priceLineVisible: false, lastValueVisible: false })
+    const ema50 = chart.addSeries(LineSeries, { color: '#4C7DFF', lineWidth: 1, priceLineVisible: false, lastValueVisible: false })
     chartRef.current = chart
     candleRef.current = candleSeries
     volRef.current = volume
@@ -123,7 +124,7 @@ export const CandleChart = memo(function CandleChart({ candles, signal, show, as
       candles.map((c) => ({
         time: Math.floor(c.time / 1000) as UTCTimestamp,
         value: c.volume,
-        color: c.close >= c.open ? 'rgba(16,185,129,0.28)' : 'rgba(244,63,94,0.28)',
+        color: c.close >= c.open ? 'rgba(46,189,133,0.25)' : 'rgba(240,82,95,0.25)',
       })),
     )
 
@@ -136,7 +137,7 @@ export const CandleChart = memo(function CandleChart({ candles, signal, show, as
     const overlays = overlayBundle(candles)
     const lines: { price: number; color: string; title: string; style: LineStyle; width: 1 | 2; axis: boolean }[] = []
     const hasPlan = Boolean(signal && signal.stopLoss !== signal.entry)
-    levelRef.current = show.levels && signal && hasPlan ? [signal.entry, signal.stopLoss, ...signal.takeProfits] : []
+    levelRef.current = show.levels && signal && hasPlan ? [signal.entry, signal.stopLoss] : []
     if (show.levels && signal && hasPlan) {
       lines.push({ price: signal.entry, color: '#e0f2fe', title: 'ENTRY', style: LineStyle.Solid, width: 2, axis: true })
       lines.push({ price: signal.stopLoss, color: '#fb7185', title: 'SL', style: LineStyle.Solid, width: 2, axis: true })
@@ -144,38 +145,21 @@ export const CandleChart = memo(function CandleChart({ candles, signal, show, as
         lines.push({ price: tp, color: '#34d399', title: `TP${i + 1}`, style: LineStyle.Dashed, width: 1, axis: true }),
       )
     }
-    if (show.eq) {
-      for (const eq of overlays.equals.slice(-2)) lines.push({ price: eq.price, color: '#f59e0b', title: eq.kind, style: LineStyle.Dotted, width: 1, axis: false })
+    const lastPx = candles.at(-1)?.close ?? 0
+    const atrPad = Math.max(lastPx * 0.0015, 1)
+    const extras: { price: number; color: string; title: string }[] = []
+    if (show.eq) for (const eq of overlays.equals) extras.push({ price: eq.price, color: '#E5A83B', title: eq.kind })
+    if (show.liq) for (const p of overlays.pools) extras.push({ price: p.price, color: p.kind === 'POOL_HIGH' ? '#F0525F' : '#2EBD85', title: p.kind === 'POOL_HIGH' ? 'BSL' : 'SSL' })
+    if (show.ob) for (const ob of overlays.orderBlocks.filter((b) => !b.mitigated)) extras.push({ price: (ob.top + ob.bottom) / 2, color: '#8593A3', title: 'OB' })
+    if (show.fvg) for (const g of overlays.fvgs.filter((x) => !x.filled)) extras.push({ price: (g.top + g.bottom) / 2, color: '#5CE1E6', title: 'FVG' })
+    extras.sort((a, b) => Math.abs(a.price - lastPx) - Math.abs(b.price - lastPx))
+    const kept: typeof extras = []
+    for (const row of extras) {
+      if (kept.some((k) => Math.abs(k.price - row.price) <= atrPad * 0.15 * 8)) continue
+      kept.push(row)
+      if (kept.length >= 3) break
     }
-    if (show.liq) {
-      for (const p of overlays.pools.slice(-3)) {
-        lines.push({
-          price: p.price,
-          color: p.kind === 'POOL_HIGH' ? '#f43f5e' : '#10b981',
-          title: p.kind === 'POOL_HIGH' ? 'BSL' : 'SSL',
-          style: LineStyle.Dotted,
-          width: 1,
-          axis: false,
-        })
-      }
-    }
-    if (show.ob) {
-      for (const ob of overlays.orderBlocks.filter((b) => !b.mitigated).slice(-2)) {
-        lines.push({
-          price: (ob.top + ob.bottom) / 2,
-          color: ob.side === 'bull' ? '#10b981' : '#f43f5e',
-          title: 'OB',
-          style: LineStyle.Dotted,
-          width: 1,
-          axis: false,
-        })
-      }
-    }
-    if (show.fvg) {
-      for (const g of overlays.fvgs.filter((x) => !x.filled).slice(-2)) {
-        lines.push({ price: (g.top + g.bottom) / 2, color: '#38bdf8', title: 'FVG', style: LineStyle.Dotted, width: 1, axis: false })
-      }
-    }
+    for (const row of kept) lines.push({ ...row, style: LineStyle.Dotted, width: 1, axis: false })
     const existing = series.priceLines?.() ?? []
     for (const line of existing) series.removePriceLine(line)
     for (const line of lines.slice(0, 12)) {
@@ -223,15 +207,21 @@ export const CandleChart = memo(function CandleChart({ candles, signal, show, as
       const y = (price: number) => series.priceToCoordinate(price)
       const entryY = y(signal.entry)
       const slY = y(signal.stopLoss)
-      const tpY = y(signal.takeProfits[2])
-      if (entryY == null || slY == null || tpY == null) {
+      const tpY = y(signal.takeProfits[0])
+      if (entryY == null || slY == null) {
         setBands([])
         return
       }
       setBands([
-        { top: Math.min(entryY, slY), height: Math.max(2, Math.abs(slY - entryY)), color: 'rgba(244, 63, 94, 0.10)' },
-        { top: Math.min(entryY, tpY), height: Math.max(2, Math.abs(tpY - entryY)), color: 'rgba(16, 185, 129, 0.10)' },
+        { top: Math.min(entryY, slY), height: Math.max(2, Math.abs(slY - entryY)), color: 'rgba(240, 82, 95, 0.10)' },
+        ...(tpY == null ? [] : [{ top: Math.min(entryY, tpY), height: Math.max(2, Math.abs(tpY - entryY)), color: 'rgba(46, 189, 133, 0.10)' }]),
       ])
+      const chips: { label: string; edge: 'top' | 'bottom' }[] = []
+      signal.takeProfits.forEach((tp, i) => {
+        const yTp = series.priceToCoordinate(tp)
+        if (yTp == null) chips.push({ label: `TP${i + 1} ${tp.toFixed(0)}`, edge: tp > signal.entry ? 'top' : 'bottom' })
+      })
+      setTpChips(chips)
     }
     paint()
     const raf = window.requestAnimationFrame(() => window.requestAnimationFrame(paint))
@@ -277,8 +267,8 @@ export const CandleChart = memo(function CandleChart({ candles, signal, show, as
     <div className="relative h-full min-h-[320px] w-full overflow-hidden lg:min-h-0">
       <div ref={wrap} className="absolute inset-0" />
       <div className="pointer-events-none absolute top-2 left-2 z-20 flex max-w-[calc(100%-84px)] gap-2 overflow-hidden text-[10px] tracking-[0.12em] md:max-w-[calc(100%-96px)]">
-        <span className="shrink-0 border border-cyan-300/30 bg-black/40 px-2 py-1 text-[#00F0FF]">EMA 20</span>
-        <span className="shrink-0 border border-amber-300/30 bg-black/40 px-2 py-1 text-[#FFB800]">EMA 50</span>
+        <span className="shrink-0 border border-[#1B232D] bg-[#0C1015] px-2 py-1 text-[#7C8DA3]">EMA 20</span>
+        <span className="shrink-0 border border-[#1B232D] bg-[#0C1015] px-2 py-1 text-[#4C7DFF]">EMA 50</span>
         {signal && signal.stopLoss !== signal.entry ? (
           <span className="min-w-0 truncate border border-white/10 bg-black/40 px-2 py-1 text-white">
             <span className="md:hidden">{signal.strategyName}</span>
@@ -291,6 +281,11 @@ export const CandleChart = memo(function CandleChart({ candles, signal, show, as
       <div className="pointer-events-none absolute inset-0 z-10">
         {bands.map((band, i) => (
           <div key={i} className="absolute right-16 left-0" style={{ top: band.top, height: band.height, background: band.color }} />
+        ))}
+        {tpChips.map((chip) => (
+          <span key={chip.label} className={`absolute right-20 border border-[#1B232D] bg-[#0C1015] px-1 py-0.5 text-[10px] text-[#2EBD85] ${chip.edge === 'top' ? 'top-8' : 'bottom-8'}`}>
+            {chip.label} {chip.edge === 'top' ? '↑' : '↓'}
+          </span>
         ))}
         {marks.map((mark, i) => (
           <span

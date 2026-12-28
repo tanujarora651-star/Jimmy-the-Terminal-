@@ -1,12 +1,13 @@
 import { lazy, memo, Suspense, useEffect, useMemo, useState } from 'react'
 import { PerformanceBlock } from '../components/PerformanceBlock'
 import { runDebate } from '../lib/agents'
+import { applyFrozen } from '../lib/frozenSetup'
 import { fetchHistoricalKlines, SYMBOLS } from '../lib/market'
 import { runBacktest } from '../lib/backtest'
 import { CandleChart } from '../components/CandleChart'
 import { TradeSetupCard } from '../components/TradeSetupCard'
+import { BookTape } from '../components/BookTape'
 const BrainsView = lazy(() => import('./BrainsView').then((m) => ({ default: m.BrainsView })))
-const LiquidityView = lazy(() => import('./LiquidityView').then((m) => ({ default: m.LiquidityView })))
 import { useApp } from '../state/AppState'
 import type { AssetId, BacktestResult, Timeframe } from '../types'
 
@@ -19,18 +20,21 @@ const TFS: { id: Timeframe; label: string }[] = [
   { id: '1d', label: '1D' },
 ]
 
-const MOBILE_TABS = ['Setup', 'Trades & P&L', 'AI Council', 'Order Flow'] as const
+const MOBILE_TABS = ['Setup', 'Trades & P&L', 'Book & Tape', 'AI Council'] as const
 
 export const MarketsView = memo(function MarketsView() {
-  const { asset, setAsset, kind, setKind, timeframe, setTimeframe, style, snapshots, signal, news, settings, weights, lastBacktest, setLastBacktest, refreshMarkets } = useApp()
+  const { asset, setAsset, kind, setKind, timeframe, setTimeframe, style, snapshots, signal, news, settings, weights, lastBacktest, setLastBacktest, refreshMarkets, frozenSetups } = useApp()
   const [backtests, setBacktests] = useState<Partial<Record<AssetId, BacktestResult>>>({})
   const setups = useMemo(
     () =>
       (['BTC', 'GOLD'] as const).map((id) => {
         const snap = snapshots[id]
-        return { asset: id, signal: snap?.lastPrice ? runDebate({ snapshot: snap, timeframe, style, news, settings, weights, backtest: backtests[id] ?? (lastBacktest?.asset === id ? lastBacktest : null) }) : null }
+        const frozen = frozenSetups[id]
+        if (!frozen) return { asset: id, signal: null }
+        const base = snap?.lastPrice ? runDebate({ snapshot: snap, timeframe, style, news, settings, weights, backtest: backtests[id] ?? (lastBacktest?.asset === id ? lastBacktest : null) }) : null
+        return { asset: id, signal: base ? applyFrozen(base, frozen) : null }
       }),
-    [snapshots.BTC?.candles[timeframe]?.at(-1)?.time, snapshots.GOLD?.candles[timeframe]?.at(-1)?.time, snapshots.BTC?.sourceHost, snapshots.GOLD?.sourceHost, timeframe, style, news, settings, weights, backtests, lastBacktest],
+    [snapshots.BTC?.candles[timeframe]?.at(-1)?.time, snapshots.GOLD?.candles[timeframe]?.at(-1)?.time, snapshots.BTC?.sourceHost, snapshots.GOLD?.sourceHost, timeframe, style, news, settings, weights, backtests, lastBacktest, frozenSetups],
   )
   const snap = snapshots[asset]
   const compact = typeof window !== 'undefined' && window.innerWidth < 768
@@ -163,20 +167,27 @@ export const MarketsView = memo(function MarketsView() {
         ) : null}
       </div>
 
-      <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(0,1fr)_360px]">
+      <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(0,1fr)_240px_340px]">
         <div className="flex min-h-0 min-w-0 flex-col">
-          <div className="h-[45vh] min-h-[320px] lg:h-[62%] lg:min-h-0">
+          <div className="h-[54vh] min-h-[320px] lg:h-[68%] lg:min-h-0">
             {candles.length ? <CandleChart candles={candles} signal={signal} show={show} asset={asset} /> : <div className="flex h-[45vh] items-center justify-center text-sm text-muted">Fetching live candles…</div>}
           </div>
-          <div className="hidden min-h-0 lg:block lg:h-[38%] lg:overflow-auto">
+          <div className="hidden min-h-0 lg:block lg:h-[32%] lg:overflow-auto">
             <PerformanceBlock setups={setups} onLoad={setAsset} backtests={backtests} />
           </div>
         </div>
-        <div className="hidden min-h-0 w-[360px] lg:flex lg:flex-col">
+        <div className="hidden min-h-0 lg:block">
+          <BookTape />
+        </div>
+        <div className="hidden min-h-0 w-[340px] lg:flex lg:flex-col">
           <TradeSetupCard />
         </div>
       </div>
 
+      <button className="flex h-8 items-center justify-between border-t border-[#1B232D] bg-[#0C1015] px-3 text-[11px] lg:hidden" onClick={() => setMobileTab('Setup')}>
+        <span>{signal ? `${signal.watchSide} · ${frozenSetups[asset]?.state ?? 'FORMING'} · ${frozenSetups[asset]?.rulesMet ?? 0}/6 gates` : 'Waiting for setup'}</span>
+        <span className="text-[#5CE1E6]">Setup</span>
+      </button>
       <div className="pb-4 lg:hidden">
         <div className="grid grid-cols-4 border-y border-white/8">
           {MOBILE_TABS.map((tab) => (
@@ -194,11 +205,9 @@ export const MarketsView = memo(function MarketsView() {
           {mobileTab === 'Trades & P&L' && (
             <PerformanceBlock setups={setups} onLoad={setAsset} backtests={backtests} />
           )}
-          {mobileTab === 'Order Flow' && (
-            <div className="p-3">
-              <Suspense fallback={<div className="text-sm text-muted">Loading flow…</div>}>
-                <LiquidityView />
-              </Suspense>
+          {mobileTab === 'Book & Tape' && (
+            <div className="h-[42vh]">
+              <BookTape />
             </div>
           )}
           {mobileTab === 'AI Council' && (

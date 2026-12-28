@@ -8,7 +8,7 @@ import {
   Settings,
   TrendingUp,
 } from 'lucide-react'
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { useApp } from './state/AppState'
 import { MarketsView } from './views/MarketsView'
 
@@ -58,10 +58,7 @@ export default function App() {
           <RibbonStat label="Low" value={fmtPrice(snap?.ticker?.lowPrice)} />
           <RibbonStat label="Funding" value={snap?.funding ? `${(snap.funding.lastFundingRate * 100).toFixed(4)}%` : '—'} />
           <RibbonStat label="OI" value={fmtQty(snap?.openInterest, 1)} />
-          <span className="border border-white/10 px-2 py-1 text-[10px] tracking-[0.08em] text-cyan-200">{snap?.sourceLabel ?? 'Connecting'}</span>
-          <button className="min-h-8 border border-white/10 px-2 text-[11px] text-muted hover:text-white" onClick={() => void refreshMarkets()}>
-            Refresh
-          </button>
+          <LatencyPills onRefresh={() => void refreshMarkets()} />
           <div className="ml-auto flex items-center gap-2 text-[11px] text-muted">
             <span className="inline-flex items-center gap-1.5 text-long">
               <span className="h-1.5 w-1.5 rounded-full bg-long" />
@@ -84,7 +81,7 @@ export default function App() {
       </header>
 
       <div className="flex min-h-0 flex-1">
-        <aside className="glass hidden w-[72px] shrink-0 flex-col rounded-none border-y-0 border-l-0 lg:flex">
+        <aside className="hidden w-[48px] shrink-0 flex-col border-r border-[#1B232D] bg-[#0C1015] lg:flex">
           {NAV.map((item) => {
             const Icon = item.icon
             const active = view === item.id
@@ -138,6 +135,37 @@ export default function App() {
         </div>
       </nav>
     </div>
+  )
+}
+
+function LatencyPills({ onRefresh }: { onRefresh: () => void }) {
+  const [lat, setLat] = useState({ bin: 0, byb: 0, okx: 0 })
+  useEffect(() => {
+    const ping = async (url: string) => {
+      const t0 = performance.now()
+      try {
+        await fetch(url, { cache: 'no-store' })
+      } catch {
+        /* blocked hosts still report elapsed time */
+      }
+      return Math.round(performance.now() - t0)
+    }
+    const run = async () => {
+      const [bin, byb, okx] = await Promise.all([
+        ping('https://www.binance.com/fapi/v1/ping'),
+        ping('https://api.bybit.com/v5/market/time'),
+        ping('https://www.okx.com/api/v5/public/time'),
+      ])
+      setLat({ bin, byb, okx })
+    }
+    void run()
+    const id = window.setInterval(() => void run(), 15000)
+    return () => window.clearInterval(id)
+  }, [])
+  return (
+    <button className="num border border-[#1B232D] px-2 py-1 text-[10px] text-[#5CE1E6]" onClick={onRefresh}>
+      BIN {lat.bin || '—'}ms · BYB {lat.byb || '—'}ms · OKX {lat.okx || '—'}ms
+    </button>
   )
 }
 

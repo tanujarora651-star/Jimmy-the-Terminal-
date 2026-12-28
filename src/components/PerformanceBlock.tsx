@@ -22,7 +22,7 @@ export function PerformanceBlock({
   onLoad: (asset: AssetId) => void
   backtests: Partial<Record<AssetId, BacktestResult>>
 }) {
-  const { paperPositions, snapshots, closePaper, journal, settings } = useApp()
+  const { paperPositions, snapshots, closePaper, journal, settings, frozenSetups } = useApp()
   const [period, setPeriod] = useState<Period>('Year')
   const closedPaper = journal.filter((e) => e.kind === 'paper' && e.status === 'closed' && typeof e.pnl === 'number')
   const [source, setSource] = useState<'paper' | 'backtest'>(closedPaper.length ? 'paper' : 'backtest')
@@ -45,7 +45,7 @@ export function PerformanceBlock({
             Paper ledger
           </button>
           <button className={`min-h-9 px-2 text-[11px] ${source === 'backtest' ? 'bg-white/10 text-gold' : 'text-muted'}`} onClick={() => setSource('backtest')}>
-            Backtest Verified
+            Backtest
           </button>
         </div>
       </div>
@@ -84,11 +84,13 @@ export function PerformanceBlock({
                     <span className="text-muted">{signal.strategyName}</span>
                   </div>
                   <div className="num mt-1 text-muted">
-                    Entry {fmtPrice(signal.entry)} · SL {fmtPrice(signal.stopLoss)} · TP {signal.takeProfits.map((tp) => fmtPrice(tp)).join(' / ')}
+                    Entry {fmtPrice(frozenSetups[asset]?.entry ?? signal.entry)} · SL {fmtPrice(frozenSetups[asset]?.sl ?? signal.stopLoss)} · TP {(frozenSetups[asset]?.tps ?? signal.takeProfits).map((tp) => fmtPrice(tp)).join(' / ')}
                   </div>
                   <div className="mt-1 text-muted">
                     {backtests[asset]
-                      ? `Backtest measured win rate ${(backtests[asset]!.winRate * 100).toFixed(1)}% · ${backtests[asset]!.trades.length} trades · not a forecast`
+                      ? backtests[asset]!.trades.length < 100
+                        ? `Backtest · ${backtests[asset]!.trades.length} trades · low sample`
+                        : `Backtest · ${backtests[asset]!.trades.length} trades · not a forecast`
                       : 'Measured win rate pending a real backtest'}
                   </div>
                   <button className="mt-2 min-h-9 w-full border border-white/10 text-[11px]" onClick={() => onLoad(asset)}>
@@ -142,7 +144,7 @@ export function PerformanceBlock({
               </button>
             ))}
           </div>
-          <div className="mt-2 text-[11px] text-gold">{source === 'backtest' ? 'Backtest Verified · Measured Historical Candles' : 'Paper ledger · recorded closes only'}</div>
+          <div className="mt-2 text-[11px] text-[#E5A83B]">{source === 'backtest' ? `Backtest · ${(backtests.BTC ?? backtests.GOLD)?.trades.length ?? 0} trades · ${((backtests.BTC ?? backtests.GOLD)?.trades.length ?? 0) < 100 ? 'low sample' : 'measured historical candles'}` : 'Paper ledger · recorded closes only'}</div>
           {source === 'backtest' && (backtests.BTC ?? backtests.GOLD)?.strategyName ? (
             <div className="mt-1 text-[11px] text-muted">{(backtests.BTC ?? backtests.GOLD)?.strategyName}</div>
           ) : null}

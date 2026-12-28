@@ -220,18 +220,20 @@ export function analyzeCritic(ctx: AnalysisContext, others: AgentVote[], draft?:
     veto = true
     reasons.push('No live last price.')
   }
-  const direction: Direction = veto ? 'NO-TRADE' : longs > shorts ? 'LONG' : shorts > longs ? 'SHORT' : 'NO-TRADE'
+  const riskAction = veto ? 'VETO' : aligned < 3 || spread > 0.001 ? 'RESIZE' : 'APPROVE'
+  const direction: Direction = 'NO-TRADE'
   return {
     agentId: 'critic',
     agentName: "Devil's Advocate / Risk Critic",
     direction,
+    riskAction,
     confidence: veto ? 80 : 55,
     thesis: reasons.join(' ') || 'No hard veto. Setup still requires confirmation and paper-mode discipline.',
     evidence: [
       { label: 'Aligned agents', value: `${aligned} of ${others.length}`, weight: 0.3 },
       { label: 'Spread', value: `${(spread * 100).toFixed(4)}%`, weight: 0.2 },
       { label: 'Funding abs', value: `${(funding * 100).toFixed(4)}%`, weight: 0.2 },
-      { label: 'Veto', value: veto ? 'YES' : 'NO', weight: 0.3 },
+      { label: 'Risk action', value: riskAction, weight: 0.3 },
     ],
     veto,
   }

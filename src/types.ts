@@ -164,6 +164,7 @@ export interface AgentVote {
   thesis: string
   evidence: { label: string; value: string; weight: number }[]
   veto?: boolean
+  riskAction?: 'APPROVE' | 'RESIZE' | 'VETO'
 }
 
 export interface DebateTurn {

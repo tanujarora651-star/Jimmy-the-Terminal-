@@ -15,7 +15,7 @@ const COUNCIL: { id: string; label: string }[] = [
 ]
 
 export function TradeSetupCard() {
-  const { signal, snapshots, asset, timeframe, paperCash, settings, updateSettings, openPaperFromSignal, paperPositions, lastBacktest } = useApp()
+  const { signal, snapshots, asset, timeframe, paperCash, settings, updateSettings, openPaperFromSignal, paperPositions, lastBacktest, frozenSetup } = useApp()
   const snap = snapshots[asset]
   const magnets = useMemo(() => {
     if (!snap) return []
@@ -68,11 +68,13 @@ export function TradeSetupCard() {
             {signal.edgeLabel
               ? signal.edgeLabel
               : lastBacktest && lastBacktest.asset === signal.asset
-                ? `Backtest measured win rate ${(lastBacktest.winRate * 100).toFixed(1)}% · PF ${lastBacktest.profitFactor.toFixed(2)} · ${lastBacktest.trades.length} trades · not a forecast`
+                ? lastBacktest.trades.length < 100
+                  ? `Backtest · ${lastBacktest.trades.length} trades · low sample`
+                  : `Backtest · ${lastBacktest.trades.length} trades · not a forecast`
                 : 'Measured win rate pending real backtest'}
           </div>
         </div>
-        <ConfidenceArc score={signal.confidence} />
+        <div className="num shrink-0 text-right text-[12px] text-[#5CE1E6]">Rules met {frozenSetup?.rulesMet ?? 0}/6</div>
       </div>
 
       <div className="flex items-end justify-between px-3 pt-2">
@@ -83,7 +85,13 @@ export function TradeSetupCard() {
         <div className="text-[10px] uppercase tracking-[0.16em] text-muted">AI Council</div>
       </div>
       <CouncilStrip votes={signal.votes} />
-      {hasPlan && <RewardBar signal={signal} />}
+      <MtfGrid snapshot={snap} />
+      {hasPlan && <RiskLadder signal={signal} live={live} liq={liq} />}
+      {hasPlan ? (
+        <div className="num px-3 pb-2 text-[11px] text-[#8593A3]">
+          SL {(frozenSetup?.pathSlR ?? -1.08).toFixed(2)}R · TP1→BE +{(frozenSetup?.pathTp1BeR ?? 0.5).toFixed(2)}R · All TPs +{(frozenSetup?.pathAllR ?? signal.netRR).toFixed(2)}R
+        </div>
+      ) : null}
 
       <div className="grid grid-cols-1 gap-1 px-3 py-1.5">
         {hasPlan ? (
@@ -122,7 +130,7 @@ export function TradeSetupCard() {
         <label className="mt-2 block text-[11px] text-muted">
           Leverage {settings.maxLeverage}x
           <input
-            className="mt-1 w-full"
+            className="lev-slider mt-1 w-full"
             type="range"
             min={1}
             max={50}
@@ -136,6 +144,7 @@ export function TradeSetupCard() {
           <span>Risk {fmtUsd(riskUsd)}</span>
           <span>Fees+slip {fmtUsd(fees)}</span>
           <span className="col-span-2 text-gold">Liq {fmtPrice(liq)} · {settings.maxLeverage >= 20 ? 'high leverage warning' : 'isolated estimate'}</span>
+          {qty > 0 && qty < (signal.asset === 'GOLD' ? 0.001 : 0.001) ? <span className="col-span-2 text-[#E5A83B]">Size {qty.toFixed(4)} is below the exchange minimum lot.</span> : null}
         </div>
       </div>
 
@@ -170,7 +179,7 @@ export function TradeSetupCard() {
             long ? 'bg-long text-[#041016] shadow-[0_0_24px_rgba(52,211,153,0.45)]' : 'bg-short text-white shadow-[0_0_24px_rgba(251,113,133,0.45)]'
           }`}
         >
-          {alreadyOpen ? 'Paper trade already open' : active ? (long ? 'Execute Paper Long' : 'Execute Paper Short') : 'Paper Test Setup'}
+          {alreadyOpen ? 'Paper trade already open' : active ? 'Arm paper trade' : 'Waiting for retest'}
         </button>
       </div>
     </div>
@@ -189,20 +198,28 @@ function Matrix({ label, price, dist, extra, tone }: { label: string; price: num
   )
 }
 
-function ConfidenceArc({ score }: { score: number }) {
-  const r = 22
-  const c = 2 * Math.PI * r
-  const pct = Math.max(0, Math.min(100, score))
+function MtfGrid({ snapshot }: { snapshot: { candles: Record<string, { close: number; high: number; low: number; open: number; time: number; volume: number }[]> } | null }) {
+  const rows = ['4h', '1h', '15m', '5m'] as const
   return (
-    <div className="relative h-16 w-16 shrink-0">
-      <svg viewBox="0 0 56 56" className="h-16 w-16 -rotate-90">
-        <circle cx="28" cy="28" r={r} fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="4" />
-        <circle cx="28" cy="28" r={r} fill="none" stroke="#00F0FF" strokeWidth="4" strokeLinecap="round" strokeDasharray={`${(pct / 100) * c} ${c}`} />
-      </svg>
-      <div className="absolute inset-0 flex flex-col items-center justify-center">
-        <span className="num text-sm font-semibold text-white">{pct}</span>
-        <span className="text-[8px] tracking-[0.14em] text-muted">CONF</span>
+    <div className="mx-3 mb-2 border border-[#1B232D] text-[11px]">
+      <div className="grid grid-cols-5 border-b border-[#1B232D] px-2 py-1 text-[#8593A3]">
+        <span>TF</span><span>Trend</span><span>Structure</span><span>Momentum</span><span>Location</span>
       </div>
+      {rows.map((tf) => {
+        const candles = snapshot?.candles[tf] ?? []
+        const last = candles.at(-1)
+        const prev = candles.at(-6)
+        const trend = last && prev ? (last.close > prev.close ? 'UP' : last.close < prev.close ? 'DOWN' : 'FLAT') : '—'
+        return (
+          <div key={tf} className="grid h-7 grid-cols-5 items-center px-2">
+            <span>{tf.toUpperCase()}</span>
+            <span>{trend}</span>
+            <span>{candles.length > 20 ? 'mapped' : '—'}</span>
+            <span>{last && prev ? (Math.abs(last.close - prev.close) / prev.close > 0.004 ? 'firm' : 'mid') : '—'}</span>
+            <span>{last && prev ? (last.close >= prev.close ? 'bid' : 'offer') : '—'}</span>
+          </div>
+        )
+      })}
     </div>
   )
 }
@@ -217,7 +234,7 @@ function CouncilStrip({ votes }: { votes: AgentVote[] }) {
         return (
           <div key={agent.id} className={`border px-1 py-1.5 text-center ${tone}`}>
             <div className="text-[10px] tracking-[0.06em]">{agent.label}</div>
-            <div className="num mt-0.5 text-[11px] font-semibold">{dir}</div>
+            <div className="num mt-0.5 text-[11px] font-semibold">{agent.id === 'critic' ? vote?.riskAction ?? 'APPROVE' : dir}</div>
           </div>
         )
       })}
@@ -225,21 +242,28 @@ function CouncilStrip({ votes }: { votes: AgentVote[] }) {
   )
 }
 
-function RewardBar({ signal }: { signal: { entry: number; stopLoss: number; takeProfits: [number, number, number] } }) {
-  const points = [signal.stopLoss, signal.entry, ...signal.takeProfits]
-  const min = Math.min(...points)
-  const max = Math.max(...points)
-  const span = max - min || 1
-  const x = (price: number) => ((price - min) / span) * 100
+function RiskLadder({ signal, live, liq }: { signal: { entry: number; stopLoss: number; takeProfits: [number, number, number] }; live: number; liq: number }) {
+  const rows = [
+    { label: 'TP3', price: signal.takeProfits[2], tone: 'text-[#2EBD85]' },
+    { label: 'TP2', price: signal.takeProfits[1], tone: 'text-[#2EBD85]' },
+    { label: 'TP1', price: signal.takeProfits[0], tone: 'text-[#2EBD85]' },
+    { label: 'ENTRY', price: signal.entry, tone: 'text-[#E8EDF2]' },
+    { label: 'SL', price: signal.stopLoss, tone: 'text-[#F0525F]' },
+    { label: 'LIQ', price: liq, tone: 'text-[#E5A83B]' },
+  ].sort((a, b) => b.price - a.price)
   return (
-    <div className="px-4 pt-2 pb-1">
-      <div className="relative h-2 overflow-hidden bg-white/6">
-        <div className="absolute top-0 h-2 bg-short/80" style={{ left: `${Math.min(x(signal.entry), x(signal.stopLoss))}%`, width: `${Math.abs(x(signal.entry) - x(signal.stopLoss))}%` }} />
-        <div className="absolute top-0 h-2 bg-long/80" style={{ left: `${Math.min(x(signal.entry), x(signal.takeProfits[2]))}%`, width: `${Math.abs(x(signal.takeProfits[2]) - x(signal.entry))}%` }} />
-      </div>
-      <div className="mt-2 flex justify-between text-[9px] tracking-[0.12em] text-muted">
-        <span>SL</span><span>ENTRY</span><span>TP1</span><span>TP2</span><span>TP3</span>
+    <div className="mx-3 my-2 border border-[#1B232D]">
+      {rows.map((row) => (
+        <div key={row.label} className="flex h-7 items-center justify-between border-b border-[#1B232D] px-2 text-[11px] last:border-b-0">
+          <span className={row.tone}>{row.label}</span>
+          <span className="num">{fmtPrice(row.price)}</span>
+        </div>
+      ))}
+      <div className="num flex h-7 items-center justify-between bg-[#121820] px-2 text-[11px] text-[#5CE1E6]">
+        <span>LIVE</span>
+        <span>{fmtPrice(live)}</span>
       </div>
     </div>
   )
 }
+
