@@ -32,7 +32,7 @@ const NAV: { id: ViewId; label: string; short: string; icon: typeof Activity }[]
   { id: 'settings', label: 'Settings', short: 'Settings', icon: Settings },
 ]
 
-const MOBILE_NAV = NAV.filter((item) => ['markets', 'brains', 'bots', 'compound', 'journal'].includes(item.id))
+const MOBILE_NAV = NAV.filter((item) => ['markets', 'brains', 'liquidity', 'bots', 'journal'].includes(item.id))
 
 export default function App() {
   const { view, setView, snapshots, liveError, asset, setAsset, kind } = useApp()
@@ -54,7 +54,7 @@ export default function App() {
 
   return (
     <div className="cockpit flex min-h-dvh w-full flex-col text-[#f8fafc]" data-asset={asset}>
-      <header className="glass sticky top-0 z-30 rounded-none border-x-0 border-t-0">
+      <header className="sticky top-0 z-30 border-b border-white/8 bg-[#04060a]/95 backdrop-blur-xl">
         <div className="hidden h-12 items-center gap-4 px-3 lg:flex">
           <div className="shrink-0 text-[11px] font-semibold tracking-[0.18em] text-gold">JIMMY</div>
           <div className="flex items-center gap-1">

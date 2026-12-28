@@ -201,6 +201,9 @@ export interface TradeSignal {
   createdAt: number
   source: string
   lastPrice: number
+  setupState: 'ACTIVE' | 'CONDITIONAL'
+  watchSide: 'LONG' | 'SHORT'
+  strategyName: string
 }
 
 export interface BacktestTrade {

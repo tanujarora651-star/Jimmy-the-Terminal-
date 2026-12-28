@@ -214,14 +214,15 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   }
 
   const openPaperFromSignal = async () => {
-    if (!signal || signal.direction === 'NO-TRADE') return
+    if (!signal || !signal.lastPrice) return
+    const side = signal.direction === 'NO-TRADE' ? signal.watchSide : signal.direction
     const qty = positionSize(paperCash, settings.riskPerTradePct, signal.entry, signal.stopLoss, settings.maxLeverage)
     if (qty <= 0) return
     const pos: PaperPosition = {
       id: uid('paper'),
       asset: signal.asset,
       symbol: signal.symbol,
-      direction: signal.direction,
+      direction: side,
       qty,
       entry: signal.entry,
       stopLoss: signal.stopLoss,
@@ -242,9 +243,9 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       stopLoss: pos.stopLoss,
       takeProfits: pos.takeProfits,
       confidence: signal.confidence,
-      regime: style,
+      regime: signal.strategyName,
       mistakeTags: [],
-      notes: 'Paper fill from consensus signal',
+      notes: signal.setupState === 'CONDITIONAL' ? 'Paper test of conditional watch setup' : 'Paper fill from consensus signal',
       openedAt: pos.openedAt,
       signalId: signal.id,
     })

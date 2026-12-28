@@ -57,18 +57,22 @@ body {
 }
 
 .cockpit[data-asset='BTC'] {
-  --aura: rgba(34, 211, 238, 0.16);
+  --aura: rgba(0, 240, 255, 0.18);
 }
 
 .cockpit[data-asset='GOLD'] {
-  --aura: rgba(245, 196, 81, 0.18);
+  --aura: rgba(255, 184, 0, 0.2);
 }
 
 .glass {
-  background: rgba(12, 16, 24, 0.78);
-  backdrop-filter: blur(16px);
+  background: rgba(255, 255, 255, 0.03);
+  backdrop-filter: blur(20px);
   border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+body {
+  font-size: 14px;
 }
 
 .tick-up {

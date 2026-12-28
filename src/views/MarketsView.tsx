@@ -1,11 +1,15 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { PerformanceBlock } from '../components/PerformanceBlock'
+import { runDebate } from '../lib/agents'
+import { fetchHistoricalKlines, SYMBOLS } from '../lib/market'
+import { runBacktest } from '../lib/backtest'
 import { CandleChart } from '../components/CandleChart'
 import { OpenPaperTrades } from '../components/OpenPaperTrades'
 import { TradeSetupCard } from '../components/TradeSetupCard'
 import { BrainsView } from './BrainsView'
 import { LiquidityView } from './LiquidityView'
 import { useApp } from '../state/AppState'
-import type { Timeframe } from '../types'
+import type { AssetId, BacktestResult, Timeframe } from '../types'
 
 const TFS: { id: Timeframe; label: string }[] = [
   { id: '1m', label: '1m' },
@@ -19,11 +23,74 @@ const TFS: { id: Timeframe; label: string }[] = [
 const MOBILE_TABS = ['Setup', 'Positions', 'AI Council', 'Order Flow'] as const
 
 export function MarketsView() {
-  const { asset, kind, setKind, timeframe, setTimeframe, snapshots, signal } = useApp()
+  const { asset, setAsset, kind, setKind, timeframe, setTimeframe, style, snapshots, signal, news, settings, weights, lastBacktest, setLastBacktest } = useApp()
+  const setups = useMemo(
+    () =>
+      (['BTC', 'GOLD'] as const).map((id) => {
+        const snap = snapshots[id]
+        return { asset: id, signal: snap?.lastPrice ? runDebate({ snapshot: snap, timeframe, style, news, settings, weights }) : null }
+      }),
+    [snapshots, timeframe, style, news, settings, weights],
+  )
   const snap = snapshots[asset]
-  const [show, setShow] = useState({ ob: false, fvg: false, liq: false, eq: false, levels: true })
+  const compact = typeof window !== 'undefined' && window.innerWidth < 768
+  const [show, setShow] = useState({ ob: !compact, fvg: !compact, liq: !compact, eq: !compact, levels: true })
   const [mobileTab, setMobileTab] = useState<(typeof MOBILE_TABS)[number]>('Setup')
+  const [backtests, setBacktests] = useState<Partial<Record<AssetId, BacktestResult>>>({})
   const candles = snap?.candles[timeframe] ?? []
+
+  useEffect(() => {
+    const snap = snapshots[asset]
+    if (!snap?.lastPrice) return
+    if (lastBacktest && lastBacktest.asset === asset && lastBacktest.style === style) return
+    let cancelled = false
+    const tf = style === 'scalp' ? '5m' : style === 'intraday' ? '15m' : '4h'
+    void fetchHistoricalKlines(SYMBOLS[asset][kind === 'perp' ? 'perp' : 'spot'], tf, kind, 2000)
+      .then((hist) => {
+        if (cancelled) return
+        const result = runBacktest({
+          candles: hist.candles,
+          asset,
+          style,
+          timeframe: tf,
+          settings,
+          source: `${hist.host} ${SYMBOLS[asset].spot} ${tf}`,
+          fundingRate: snap.funding?.lastFundingRate ?? 0,
+        })
+        setLastBacktest(result)
+        setBacktests((prev) => ({ ...prev, [asset]: result }))
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [asset, kind, style, snapshots, lastBacktest, setLastBacktest, settings])
+
+  useEffect(() => {
+    const other: AssetId = asset === 'BTC' ? 'GOLD' : 'BTC'
+    const snap = snapshots[other]
+    if (!snap?.lastPrice || backtests[other]) return
+    let cancelled = false
+    const tf = style === 'scalp' ? '5m' : style === 'intraday' ? '15m' : '4h'
+    void fetchHistoricalKlines(SYMBOLS[other][kind === 'perp' ? 'perp' : 'spot'], tf, kind, 2000)
+      .then((hist) => {
+        if (cancelled) return
+        const result = runBacktest({
+          candles: hist.candles,
+          asset: other,
+          style,
+          timeframe: tf,
+          settings,
+          source: `${hist.host} ${SYMBOLS[other].spot} ${tf}`,
+          fundingRate: snap.funding?.lastFundingRate ?? 0,
+        })
+        setBacktests((prev) => ({ ...prev, [other]: result }))
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [asset, kind, style, snapshots, backtests, settings])
 
   return (
     <div className="flex min-h-[calc(100dvh-48px)] flex-col">
@@ -67,13 +134,17 @@ export function MarketsView() {
         ) : null}
       </div>
 
-      <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(0,1fr)_372px]">
-        <div className="h-[380px] lg:h-[calc(100dvh-84px)]">
-          {candles.length ? <CandleChart candles={candles} signal={signal} show={show} /> : <div className="flex h-[380px] items-center justify-center text-sm text-muted">Fetching live candles…</div>}
+      <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(0,1fr)_360px]">
+        <div className="h-[45vh] min-h-[320px] lg:h-[calc(100dvh-84px)]">
+          {candles.length ? <CandleChart candles={candles} signal={signal} show={show} /> : <div className="flex h-[45vh] items-center justify-center text-sm text-muted">Fetching live candles…</div>}
         </div>
-        <div className="hidden lg:block">
+        <div className="hidden w-[360px] lg:block lg:h-[calc(100dvh-84px)]">
           <TradeSetupCard />
         </div>
+      </div>
+
+      <div className="hidden lg:block">
+        <PerformanceBlock setups={setups} onLoad={setAsset} backtests={backtests} />
       </div>
 
       <div className="pb-4 lg:hidden">
@@ -106,6 +177,7 @@ export function MarketsView() {
             </div>
           )}
         </div>
+        <PerformanceBlock setups={setups} onLoad={setAsset} backtests={backtests} />
       </div>
     </div>
   )

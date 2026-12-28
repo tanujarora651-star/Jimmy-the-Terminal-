@@ -4,6 +4,7 @@ import {
   ColorType,
   CrosshairMode,
   HistogramSeries,
+  LineSeries,
   LineStyle,
   createChart,
   createSeriesMarkers,
@@ -14,6 +15,7 @@ import {
 } from 'lightweight-charts'
 import type { Candle, TradeSignal } from '../types'
 import { overlayBundle } from '../lib/agents'
+import { closes, ema } from '../lib/indicators'
 
 interface Props {
   candles: Candle[]
@@ -32,6 +34,8 @@ export function CandleChart({ candles, signal, show }: Props) {
   const chartRef = useRef<IChartApi | null>(null)
   const candleRef = useRef<ISeriesApi<'Candlestick'> | null>(null)
   const volRef = useRef<ISeriesApi<'Histogram'> | null>(null)
+  const ema20Ref = useRef<ISeriesApi<'Line'> | null>(null)
+  const ema50Ref = useRef<ISeriesApi<'Line'> | null>(null)
   const framed = useRef('')
   const levelRef = useRef<number[]>([])
   const [bands, setBands] = useState<Band[]>([])
@@ -47,7 +51,7 @@ export function CandleChart({ candles, signal, show }: Props) {
       },
       grid: { vertLines: { color: 'rgba(255,255,255,0.04)' }, horzLines: { color: 'rgba(255,255,255,0.04)' } },
       rightPriceScale: { borderColor: 'rgba(255,255,255,0.08)', scaleMargins: { top: 0.08, bottom: 0.16 } },
-      timeScale: { borderColor: 'rgba(255,255,255,0.08)', timeVisible: true, rightOffset: 4 },
+      timeScale: { borderColor: 'rgba(255,255,255,0.08)', timeVisible: true, rightOffset: 8 },
       crosshair: { mode: CrosshairMode.Normal },
       autoSize: true,
     })
@@ -73,9 +77,13 @@ export function CandleChart({ candles, signal, show }: Props) {
       priceScaleId: 'vol',
     })
     chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.86, bottom: 0 } })
+    const ema20 = chart.addSeries(LineSeries, { color: '#00F0FF', lineWidth: 2, priceLineVisible: false, lastValueVisible: false })
+    const ema50 = chart.addSeries(LineSeries, { color: '#FFB800', lineWidth: 2, priceLineVisible: false, lastValueVisible: false })
     chartRef.current = chart
     candleRef.current = candleSeries
     volRef.current = volume
+    ema20Ref.current = ema20
+    ema50Ref.current = ema50
     return () => {
       chart.remove()
       chartRef.current = null
@@ -86,7 +94,9 @@ export function CandleChart({ candles, signal, show }: Props) {
     const series = candleRef.current
     const volume = volRef.current
     const chart = chartRef.current
-    if (!series || !volume || !chart || !candles.length) return
+    const ema20 = ema20Ref.current
+    const ema50 = ema50Ref.current
+    if (!series || !volume || !chart || !ema20 || !ema50 || !candles.length) return
     series.setData(
       candles.map((c) => ({
         time: Math.floor(c.time / 1000) as UTCTimestamp,
@@ -104,11 +114,17 @@ export function CandleChart({ candles, signal, show }: Props) {
       })),
     )
 
+    const c = closes(candles)
+    const e20 = ema(c, 20)
+    const e50 = ema(c, 50)
+    ema20.setData(candles.map((bar, i) => ({ time: Math.floor(bar.time / 1000) as UTCTimestamp, value: e20[i] })))
+    ema50.setData(candles.map((bar, i) => ({ time: Math.floor(bar.time / 1000) as UTCTimestamp, value: e50[i] })))
+
     const overlays = overlayBundle(candles)
     const lines: { price: number; color: string; title: string; style: LineStyle; width: 1 | 2 }[] = []
-    levelRef.current =
-      show.levels && signal && signal.direction !== 'NO-TRADE' ? [signal.entry, signal.stopLoss, ...signal.takeProfits] : []
-    if (show.levels && signal && signal.direction !== 'NO-TRADE') {
+    const hasPlan = Boolean(signal && signal.stopLoss !== signal.entry)
+    levelRef.current = show.levels && signal && hasPlan ? [signal.entry, signal.stopLoss, ...signal.takeProfits] : []
+    if (show.levels && signal && hasPlan) {
       lines.push({ price: signal.entry, color: '#e0f2fe', title: 'ENTRY', style: LineStyle.Solid, width: 2 })
       lines.push({ price: signal.stopLoss, color: '#fb7185', title: 'SL', style: LineStyle.Solid, width: 2 })
       signal.takeProfits.forEach((tp, i) =>
@@ -172,12 +188,12 @@ export function CandleChart({ candles, signal, show }: Props) {
     const frameKey = `${candles[0]?.time}-${candles.length}-${signal?.id ?? ''}-${show.levels}`
     if (framed.current !== frameKey) {
       const last = candles.length - 1
-      chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, last - 72), to: last + 4 })
+      chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, last - 74), to: last + 8 })
       framed.current = frameKey
     }
 
     const paint = () => {
-      if (!show.levels || !signal || signal.direction === 'NO-TRADE') {
+      if (!show.levels || !signal || signal.stopLoss === signal.entry) {
         setBands([])
         return
       }
@@ -208,8 +224,17 @@ export function CandleChart({ candles, signal, show }: Props) {
   }, [candles, signal, show])
 
   return (
-    <div className="relative h-[380px] w-full overflow-hidden lg:h-full lg:min-h-[520px]">
+    <div className="relative h-[45vh] min-h-[320px] w-full overflow-hidden lg:h-full lg:min-h-[520px]">
       <div ref={wrap} className="absolute inset-0" />
+      <div className="pointer-events-none absolute top-2 left-2 z-20 flex gap-2 text-[10px] tracking-[0.12em]">
+        <span className="border border-cyan-300/30 bg-black/40 px-2 py-1 text-[#00F0FF]">EMA 20</span>
+        <span className="border border-amber-300/30 bg-black/40 px-2 py-1 text-[#FFB800]">EMA 50</span>
+        {signal && signal.stopLoss !== signal.entry ? (
+          <span className="border border-white/10 bg-black/40 px-2 py-1 text-white">
+            {signal.strategyName} · E {signal.entry.toFixed(1)} SL {signal.stopLoss.toFixed(1)} TP {signal.takeProfits.map((tp) => tp.toFixed(1)).join('/')}
+          </span>
+        ) : null}
+      </div>
       <div className="pointer-events-none absolute inset-0 z-10">
         {bands.map((band, i) => (
           <div key={i} className="absolute right-16 left-0" style={{ top: band.top, height: band.height, background: band.color }} />

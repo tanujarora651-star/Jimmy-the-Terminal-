@@ -5,7 +5,30 @@ import { fetchHistoricalKlines, SYMBOLS } from '../lib/market'
 import { runBacktest } from '../lib/backtest'
 import { fmtUsd } from '../lib/format'
 import { useApp } from '../state/AppState'
-import type { BotStyle, Timeframe } from '../types'
+import type { BacktestTrade, BotStyle, Timeframe } from '../types'
+
+function equityCurve(trades: BacktestTrade[], start: number): number[] {
+  const out = [start]
+  let equity = start
+  for (const trade of trades) {
+    equity += trade.pnl
+    out.push(equity)
+  }
+  return out
+}
+
+function EquitySpark({ values }: { values: number[] }) {
+  if (values.length < 2) return null
+  const min = Math.min(...values)
+  const max = Math.max(...values)
+  const span = max - min || 1
+  const pts = values.map((v, i) => `${(i / (values.length - 1)) * 320},${80 - ((v - min) / span) * 70}`).join(' ')
+  return (
+    <svg viewBox="0 0 320 88" className="mt-3 h-24 w-full">
+      <polyline points={pts} fill="none" stroke="#00F0FF" strokeWidth="2" />
+    </svg>
+  )
+}
 
 export function BotsView() {
   const {
@@ -73,7 +96,10 @@ export function BotsView() {
           </Btn>
           <Btn onClick={() => setBotRunning(false)}>Reset bot flag</Btn>
         </div>
-        {!lastBacktest?.passed && <p className="mt-2 text-xs text-gold">Validation gate: paper bot stays locked until a real backtest passes fee-aware criteria.</p>}
+        {!lastBacktest && (
+          <p className="mt-3 text-sm text-slate-200">No backtest yet. Run one on live Binance history to unlock the paper bot and draw the equity curve.</p>
+        )}
+        {!lastBacktest?.passed && lastBacktest && <p className="mt-2 text-xs text-gold">Validation gate: paper bot stays locked until a real backtest passes fee-aware criteria.</p>}
         {error ? <p className="mt-2 text-sm text-short">{error}</p> : null}
       </Panel>
 
@@ -89,6 +115,7 @@ export function BotsView() {
             <Stat label="Fees / funding" value={`${fmtUsd(lastBacktest.feesPaid)} / ${fmtUsd(lastBacktest.fundingPaid)}`} />
             <Stat label="Liquidations" value={String(lastBacktest.liquidations)} />
           </div>
+          <EquitySpark values={equityCurve(lastBacktest.trades, settings.accountEquity)} />
           <ul className="mt-3 list-disc pl-4 text-xs text-muted">
             {lastBacktest.gateNotes.map((n) => (
               <li key={n}>{n}</li>
