@@ -2,6 +2,7 @@ import { Btn, Panel, Pill } from './ui'
 import { fmtPrice, fmtUsd } from '../lib/format'
 import { progressToTarget } from '../lib/setupMath'
 import { useApp } from '../state/AppState'
+import { LiveMark, LivePnl } from './LivePrice'
 
 export function OpenPaperTrades() {
   const { paperPositions, snapshots, closePaper, paperCash } = useApp()
@@ -10,7 +11,6 @@ export function OpenPaperTrades() {
       <div className="space-y-2">
         {paperPositions.map((p) => {
           const px = snapshots[p.asset]?.lastPrice ?? p.entry
-          const upnl = p.direction === 'LONG' ? (px - p.entry) * p.qty : (p.entry - px) * p.qty
           const toSl = progressToTarget(p.direction === 'LONG' ? 'SHORT' : 'LONG', p.entry, p.stopLoss, px)
           const toTp = progressToTarget(p.direction, p.entry, p.takeProfits[2], px)
           return (
@@ -20,13 +20,13 @@ export function OpenPaperTrades() {
                   <span className="text-sm font-medium">{p.symbol}</span>
                   <Pill tone={p.direction === 'LONG' ? 'long' : 'short'}>{p.direction}</Pill>
                 </div>
-                <span className={`num font-mono text-sm ${upnl >= 0 ? 'text-long' : 'text-short'}`}>{fmtUsd(upnl)}</span>
+                <LivePnl asset={p.asset} entry={p.entry} qty={p.qty} direction={p.direction} fallback={px} />
               </div>
               <div className="num mt-2 grid grid-cols-2 gap-1 font-mono text-[11px] text-muted sm:grid-cols-4">
                 <span>Entry {fmtPrice(p.entry)}</span>
                 <span>SL {fmtPrice(p.stopLoss)}</span>
                 <span>TP1 {fmtPrice(p.takeProfits[0])}</span>
-                <span>Last {fmtPrice(px)}</span>
+                <span>Last <LiveMark asset={p.asset} fallback={px} /></span>
               </div>
               <div className="mt-2 space-y-1">
                 <Meter label="Toward SL" value={toSl} tone="short" />

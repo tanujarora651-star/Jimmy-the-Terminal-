@@ -282,6 +282,38 @@ export function perpWsUrl(symbol: string): string[] {
   ]
 }
 
+export async function loadChartBootstrap(asset: AssetId, kind: MarketKind = 'perp', timeframe: Timeframe = '15m'): Promise<MarketSnapshot> {
+  const symbol = kind === 'perp' ? SYMBOLS[asset].perp : SYMBOLS[asset].spot
+  const candles = {} as Record<Timeframe, Candle[]>
+  for (const tf of TIMEFRAMES) candles[tf] = []
+  const [tickerR, klineR] = await Promise.allSettled([
+    fetchTicker(symbol, kind),
+    fetchKlines(symbol, timeframe, kind, timeframe === '1m' ? 240 : 300),
+  ])
+  const ticker = tickerR.status === 'fulfilled' ? tickerR.value.ticker : null
+  if (klineR.status === 'fulfilled') candles[timeframe] = klineR.value.candles
+  const lastPrice = ticker?.lastPrice || candles[timeframe].at(-1)?.close || 0
+  return {
+    asset,
+    symbol,
+    kind,
+    source: 'Binance bootstrap',
+    sourceHost: tickerR.status === 'fulfilled' ? tickerR.value.host : klineR.status === 'fulfilled' ? klineR.value.host : 'unresolved',
+    ts: Date.now(),
+    lastPrice,
+    ticker,
+    candles,
+    book: null,
+    trades: [],
+    funding: null,
+    openInterest: null,
+    openInterestHist: [],
+    goldSpot: null,
+    sources: [],
+    errors: [],
+  }
+}
+
 export async function loadMarketSnapshot(asset: AssetId, kind: MarketKind = 'perp'): Promise<MarketSnapshot> {
   const symbol = kind === 'perp' ? SYMBOLS[asset].perp : SYMBOLS[asset].spot
   const sources: SourceStatus[] = []

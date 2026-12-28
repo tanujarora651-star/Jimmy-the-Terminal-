@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { lazy, memo, Suspense, useEffect, useMemo, useState } from 'react'
 import { PerformanceBlock } from '../components/PerformanceBlock'
 import { runDebate } from '../lib/agents'
 import { fetchHistoricalKlines, SYMBOLS } from '../lib/market'
@@ -6,8 +6,8 @@ import { runBacktest } from '../lib/backtest'
 import { CandleChart } from '../components/CandleChart'
 import { OpenPaperTrades } from '../components/OpenPaperTrades'
 import { TradeSetupCard } from '../components/TradeSetupCard'
-import { BrainsView } from './BrainsView'
-import { LiquidityView } from './LiquidityView'
+const BrainsView = lazy(() => import('./BrainsView').then((m) => ({ default: m.BrainsView })))
+const LiquidityView = lazy(() => import('./LiquidityView').then((m) => ({ default: m.LiquidityView })))
 import { useApp } from '../state/AppState'
 import type { AssetId, BacktestResult, Timeframe } from '../types'
 
@@ -22,7 +22,7 @@ const TFS: { id: Timeframe; label: string }[] = [
 
 const MOBILE_TABS = ['Setup', 'Positions', 'AI Council', 'Order Flow'] as const
 
-export function MarketsView() {
+export const MarketsView = memo(function MarketsView() {
   const { asset, setAsset, kind, setKind, timeframe, setTimeframe, style, snapshots, signal, news, settings, weights, lastBacktest, setLastBacktest } = useApp()
   const setups = useMemo(
     () =>
@@ -30,7 +30,7 @@ export function MarketsView() {
         const snap = snapshots[id]
         return { asset: id, signal: snap?.lastPrice ? runDebate({ snapshot: snap, timeframe, style, news, settings, weights }) : null }
       }),
-    [snapshots, timeframe, style, news, settings, weights],
+    [snapshots.BTC?.candles[timeframe]?.at(-1)?.time, snapshots.GOLD?.candles[timeframe]?.at(-1)?.time, snapshots.BTC?.sourceHost, snapshots.GOLD?.sourceHost, timeframe, style, news, settings, weights],
   )
   const snap = snapshots[asset]
   const compact = typeof window !== 'undefined' && window.innerWidth < 768
@@ -45,6 +45,8 @@ export function MarketsView() {
     if (lastBacktest && lastBacktest.asset === asset && lastBacktest.style === style) return
     let cancelled = false
     const tf = style === 'scalp' ? '5m' : style === 'intraday' ? '15m' : '4h'
+    const cacheId = `jimmy.bt.${asset}.${tf}.${style}`
+    const run = () => {
     void fetchHistoricalKlines(SYMBOLS[asset][kind === 'perp' ? 'perp' : 'spot'], tf, kind, 2000)
       .then((hist) => {
         if (cancelled) return
@@ -59,12 +61,31 @@ export function MarketsView() {
         })
         setLastBacktest(result)
         setBacktests((prev) => ({ ...prev, [asset]: result }))
+        try {
+          localStorage.setItem(cacheId, JSON.stringify({ candle: hist.candles.at(-1)?.time, result }))
+        } catch {
+          /* quota */
+        }
       })
       .catch(() => undefined)
+    }
+    try {
+      const cached = JSON.parse(localStorage.getItem(cacheId) || 'null') as { candle?: number; result?: BacktestResult } | null
+      if (cached?.result && cached.candle === snap.candles[tf]?.at(-1)?.time) {
+        setLastBacktest(cached.result)
+        setBacktests((prev) => ({ ...prev, [asset]: cached.result! }))
+        return
+      }
+    } catch {
+      /* ignore bad cache */
+    }
+    const idle = typeof window.requestIdleCallback === 'function' ? window.requestIdleCallback(run, { timeout: 1500 }) : window.setTimeout(run, 300)
     return () => {
       cancelled = true
+      if (typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(idle as number)
+      else window.clearTimeout(idle as number)
     }
-  }, [asset, kind, style, snapshots, lastBacktest, setLastBacktest, settings])
+  }, [asset, kind, style, snapshots[asset]?.candles[style === 'scalp' ? '5m' : style === 'intraday' ? '15m' : '4h']?.at(-1)?.time, lastBacktest, setLastBacktest, settings])
 
   useEffect(() => {
     const other: AssetId = asset === 'BTC' ? 'GOLD' : 'BTC'
@@ -72,6 +93,7 @@ export function MarketsView() {
     if (!snap?.lastPrice || backtests[other]) return
     let cancelled = false
     const tf = style === 'scalp' ? '5m' : style === 'intraday' ? '15m' : '4h'
+    const start = () => {
     void fetchHistoricalKlines(SYMBOLS[other][kind === 'perp' ? 'perp' : 'spot'], tf, kind, 2000)
       .then((hist) => {
         if (cancelled) return
@@ -87,10 +109,14 @@ export function MarketsView() {
         setBacktests((prev) => ({ ...prev, [other]: result }))
       })
       .catch(() => undefined)
+    }
+    const idle = typeof window.requestIdleCallback === 'function' ? window.requestIdleCallback(start, { timeout: 2500 }) : window.setTimeout(start, 800)
     return () => {
       cancelled = true
+      if (typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(idle as number)
+      else window.clearTimeout(idle as number)
     }
-  }, [asset, kind, style, snapshots, backtests, settings])
+  }, [asset, kind, style, snapshots.BTC?.lastPrice ? 1 : 0, snapshots.GOLD?.lastPrice ? 1 : 0, backtests, settings])
 
   return (
     <div className="flex min-h-[calc(100dvh-48px)] flex-col">
@@ -136,7 +162,7 @@ export function MarketsView() {
 
       <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(0,1fr)_360px]">
         <div className="h-[45vh] min-h-[320px] lg:h-[calc(100dvh-84px)]">
-          {candles.length ? <CandleChart candles={candles} signal={signal} show={show} /> : <div className="flex h-[45vh] items-center justify-center text-sm text-muted">Fetching live candles…</div>}
+          {candles.length ? <CandleChart candles={candles} signal={signal} show={show} asset={asset} /> : <div className="flex h-[45vh] items-center justify-center text-sm text-muted">Fetching live candles…</div>}
         </div>
         <div className="hidden w-[360px] lg:block lg:h-[calc(100dvh-84px)]">
           <TradeSetupCard />
@@ -168,12 +194,16 @@ export function MarketsView() {
           )}
           {mobileTab === 'Order Flow' && (
             <div className="p-3">
-              <LiquidityView />
+              <Suspense fallback={<div className="text-sm text-muted">Loading flow…</div>}>
+                <LiquidityView />
+              </Suspense>
             </div>
           )}
           {mobileTab === 'AI Council' && (
             <div className="p-3">
-              <BrainsView />
+              <Suspense fallback={<div className="text-sm text-muted">Loading council…</div>}>
+                <BrainsView />
+              </Suspense>
             </div>
           )}
         </div>
@@ -181,4 +211,4 @@ export function MarketsView() {
       </div>
     </div>
   )
-}
+})

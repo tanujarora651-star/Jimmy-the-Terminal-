@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import {
   CandlestickSeries,
   ColorType,
@@ -13,14 +13,16 @@ import {
   type ISeriesApi,
   type UTCTimestamp,
 } from 'lightweight-charts'
-import type { Candle, TradeSignal } from '../types'
+import type { AssetId, Candle, TradeSignal } from '../types'
 import { overlayBundle } from '../lib/agents'
 import { closes, ema } from '../lib/indicators'
+import { subscribeTicks } from '../lib/liveBus'
 
 interface Props {
   candles: Candle[]
   signal: TradeSignal | null
   show: { ob: boolean; fvg: boolean; liq: boolean; eq: boolean; levels: boolean }
+  asset: AssetId
 }
 
 interface Band {
@@ -29,7 +31,7 @@ interface Band {
   color: string
 }
 
-export function CandleChart({ candles, signal, show }: Props) {
+export const CandleChart = memo(function CandleChart({ candles, signal, show, asset }: Props) {
   const wrap = useRef<HTMLDivElement>(null)
   const chartRef = useRef<IChartApi | null>(null)
   const candleRef = useRef<ISeriesApi<'Candlestick'> | null>(null)
@@ -37,6 +39,7 @@ export function CandleChart({ candles, signal, show }: Props) {
   const ema20Ref = useRef<ISeriesApi<'Line'> | null>(null)
   const ema50Ref = useRef<ISeriesApi<'Line'> | null>(null)
   const framed = useRef('')
+  const dataKey = useRef('')
   const levelRef = useRef<number[]>([])
   const [bands, setBands] = useState<Band[]>([])
 
@@ -97,6 +100,9 @@ export function CandleChart({ candles, signal, show }: Props) {
     const ema20 = ema20Ref.current
     const ema50 = ema50Ref.current
     if (!series || !volume || !chart || !ema20 || !ema50 || !candles.length) return
+    const nextKey = `${candles[0]?.time}:${candles.length}:${candles.at(-1)?.time}:${candles.at(-1)?.close}:${signal?.id ?? ''}:${show.levels}:${show.ob}:${show.fvg}:${show.liq}:${show.eq}`
+    if (dataKey.current === nextKey) return
+    dataKey.current = nextKey
     series.setData(
       candles.map((c) => ({
         time: Math.floor(c.time / 1000) as UTCTimestamp,
@@ -223,6 +229,33 @@ export function CandleChart({ candles, signal, show }: Props) {
     }
   }, [candles, signal, show])
 
+  useEffect(() => {
+    let frame = 0
+    let pending: number | null = null
+    const unsub = subscribeTicks((id, price) => {
+      if (id !== asset) return
+      pending = price
+      if (frame) return
+      frame = window.requestAnimationFrame(() => {
+        frame = 0
+        const series = candleRef.current
+        const last = candles.at(-1)
+        if (!series || !last || pending == null) return
+        series.update({
+          time: Math.floor(last.time / 1000) as UTCTimestamp,
+          open: last.open,
+          high: Math.max(last.high, pending),
+          low: Math.min(last.low, pending),
+          close: pending,
+        })
+      })
+    })
+    return () => {
+      unsub()
+      if (frame) window.cancelAnimationFrame(frame)
+    }
+  }, [candles, asset])
+
   return (
     <div className="relative h-[45vh] min-h-[320px] w-full overflow-hidden lg:h-full lg:min-h-[520px]">
       <div ref={wrap} className="absolute inset-0" />
@@ -242,4 +275,12 @@ export function CandleChart({ candles, signal, show }: Props) {
       </div>
     </div>
   )
-}
+}, (prev, next) =>
+  prev.candles === next.candles &&
+  prev.asset === next.asset &&
+  prev.show === next.show &&
+  prev.signal?.entry === next.signal?.entry &&
+  prev.signal?.stopLoss === next.signal?.stopLoss &&
+  prev.signal?.takeProfits.join() === next.signal?.takeProfits.join() &&
+  prev.signal?.strategyName === next.signal?.strategyName,
+)

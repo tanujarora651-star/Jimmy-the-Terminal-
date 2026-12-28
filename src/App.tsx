@@ -8,17 +8,19 @@ import {
   Settings,
   TrendingUp,
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense } from 'react'
 import { useApp } from './state/AppState'
 import { MarketsView } from './views/MarketsView'
-import { BrainsView } from './views/BrainsView'
-import { LiquidityView } from './views/LiquidityView'
-import { NewsView } from './views/NewsView'
-import { BotsView } from './views/BotsView'
-import { CompoundView } from './views/CompoundView'
-import { JournalView } from './views/JournalView'
-import { SettingsView } from './views/SettingsView'
+
+const BrainsView = lazy(() => import('./views/BrainsView').then((m) => ({ default: m.BrainsView })))
+const LiquidityView = lazy(() => import('./views/LiquidityView').then((m) => ({ default: m.LiquidityView })))
+const NewsView = lazy(() => import('./views/NewsView').then((m) => ({ default: m.NewsView })))
+const BotsView = lazy(() => import('./views/BotsView').then((m) => ({ default: m.BotsView })))
+const CompoundView = lazy(() => import('./views/CompoundView').then((m) => ({ default: m.CompoundView })))
+const JournalView = lazy(() => import('./views/JournalView').then((m) => ({ default: m.JournalView })))
+const SettingsView = lazy(() => import('./views/SettingsView').then((m) => ({ default: m.SettingsView })))
 import { clsChange, fmtPct, fmtPrice, fmtQty } from './lib/format'
+import { LiveLast } from './components/LivePrice'
 import type { AssetId, ViewId } from './types'
 
 const NAV: { id: ViewId; label: string; short: string; icon: typeof Activity }[] = [
@@ -37,31 +39,20 @@ const MOBILE_NAV = NAV.filter((item) => ['markets', 'brains', 'liquidity', 'bots
 export default function App() {
   const { view, setView, snapshots, liveError, asset, setAsset, kind } = useApp()
   const snap = snapshots[asset]
-  const prev = useRef<number | undefined>(undefined)
-  const [flash, setFlash] = useState('')
-
-  useEffect(() => {
-    const price = snap?.lastPrice
-    if (price == null) return
-    if (prev.current != null && price !== prev.current) {
-      setFlash(price > prev.current ? 'tick-up' : 'tick-down')
-      const id = window.setTimeout(() => setFlash(''), 700)
-      prev.current = price
-      return () => window.clearTimeout(id)
-    }
-    prev.current = price
-  }, [snap?.lastPrice])
 
   return (
     <div className="cockpit flex min-h-dvh w-full flex-col text-[#f8fafc]" data-asset={asset}>
-      <header className="sticky top-0 z-30 border-b border-white/8 bg-[#04060a]/95 backdrop-blur-xl">
+      <header className="sticky top-0 z-30 border-b border-white/8 bg-[#04060a]">
         <div className="hidden h-12 items-center gap-4 px-3 lg:flex">
           <div className="shrink-0 text-[11px] font-semibold tracking-[0.18em] text-gold">JIMMY</div>
           <div className="flex items-center gap-1">
             <AssetPill id="BTC" active={asset === 'BTC'} kind={kind} onClick={() => setAsset('BTC')} />
             <AssetPill id="GOLD" active={asset === 'GOLD'} kind={kind} onClick={() => setAsset('GOLD')} />
           </div>
-          <RibbonStat label="Last" value={fmtPrice(snap?.lastPrice)} flash={flash} />
+          <div className="min-w-0">
+            <div className="text-[9px] uppercase tracking-[0.14em] text-muted">Last</div>
+            <LiveLast asset={asset} fallback={snap?.lastPrice} className="text-[12px] text-white" />
+          </div>
           <RibbonStat label="24h" value={fmtPct(snap?.ticker?.priceChangePercent)} tone={snap?.ticker?.priceChangePercent} />
           <RibbonStat label="High" value={fmtPrice(snap?.ticker?.highPrice)} />
           <RibbonStat label="Low" value={fmtPrice(snap?.ticker?.lowPrice)} />
@@ -108,13 +99,17 @@ export default function App() {
         <main className={`safe-bottom min-w-0 flex-1 ${view === 'markets' ? '' : 'p-3 lg:p-4'}`}>
           {liveError ? <div className="border-b border-short/30 bg-short/10 px-3 py-2 text-xs text-short">{liveError}</div> : null}
           {view === 'markets' && <MarketsView />}
-          {view === 'brains' && <BrainsView />}
-          {view === 'liquidity' && <LiquidityView />}
-          {view === 'news' && <NewsView />}
-          {view === 'bots' && <BotsView />}
-          {view === 'compound' && <CompoundView />}
-          {view === 'journal' && <JournalView />}
-          {view === 'settings' && <SettingsView />}
+          {view !== 'markets' && (
+            <Suspense fallback={<div className="p-4 text-sm text-muted">Loading panel…</div>}>
+              {view === 'brains' && <BrainsView />}
+              {view === 'liquidity' && <LiquidityView />}
+              {view === 'news' && <NewsView />}
+              {view === 'bots' && <BotsView />}
+              {view === 'compound' && <CompoundView />}
+              {view === 'journal' && <JournalView />}
+              {view === 'settings' && <SettingsView />}
+            </Suspense>
+          )}
         </main>
       </div>
 
@@ -177,7 +172,7 @@ function MobileAsset({
   return (
     <button onClick={onClick} className={`flex min-h-11 min-w-0 flex-1 items-center justify-between gap-2 px-2 ${active ? 'bg-white/6' : ''}`}>
       <span className="text-[11px] font-semibold text-muted">{id}</span>
-      <span className="num text-[12px] text-white">{fmtPrice(price)}</span>
+      <LiveLast asset={id} fallback={price} className="text-[12px] text-white" />
       <span className={`num text-[11px] ${clsChange(change ?? 0)}`}>{fmtPct(change)}</span>
     </button>
   )

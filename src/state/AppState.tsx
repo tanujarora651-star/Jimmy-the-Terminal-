@@ -24,7 +24,8 @@ import type {
   ViewId,
   CalendarEvent,
 } from '../types'
-import { loadMarketSnapshot, perpWsUrl, spotWsUrl, SYMBOLS } from '../lib/market'
+import { loadChartBootstrap, loadMarketSnapshot, perpWsUrl, spotWsUrl, SYMBOLS } from '../lib/market'
+import { latestPrice, publishTick } from '../lib/liveBus'
 import { calendarFromNews, loadCalendar, loadNews } from '../lib/news'
 import { runDebate } from '../lib/agents'
 import { loadSettings, loadWeights, saveSettings, saveWeights } from '../lib/settings'
@@ -89,6 +90,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   const [botRunning, setBotRunning] = useState(false)
   const [lastBacktest, setLastBacktest] = useState<BacktestResult | null>(null)
   const [liveError, setLiveError] = useState<string | null>(null)
+  const [analysisEpoch, setAnalysisEpoch] = useState(0)
   const recorded = useRef<Set<string>>(new Set())
 
   const refreshJournal = useCallback(async () => {
@@ -99,38 +101,62 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
 
   const refreshMarkets = useCallback(async () => {
     try {
-      const [btc, gold] = await Promise.all([loadMarketSnapshot('BTC', kind), loadMarketSnapshot('GOLD', kind)])
-      setSnapshots({ BTC: btc, GOLD: gold })
-      setLiveError(btc.errors[0] || gold.errors[0] || null)
+      const cached = readSnapshotCache(kind)
+      if (cached) {
+        setSnapshots(cached)
+        setLoading(false)
+      } else {
+        const boot = await loadChartBootstrap(asset, kind, '15m')
+        if (boot.lastPrice) {
+          setSnapshots((prev) => ({ ...prev, [asset]: boot }))
+          setLoading(false)
+        }
+      }
+      const primary = await loadMarketSnapshot(asset, kind)
+      setSnapshots((prev) => ({ ...prev, [asset]: primary }))
+      setLiveError(primary.errors[0] || null)
+      const other: AssetId = asset === 'BTC' ? 'GOLD' : 'BTC'
+      const secondary = await loadMarketSnapshot(other, kind)
+      const next = { BTC: asset === 'BTC' ? primary : secondary, GOLD: asset === 'GOLD' ? primary : secondary }
+      setSnapshots(next)
+      writeSnapshotCache(kind, next)
+      setLiveError(primary.errors[0] || secondary.errors[0] || null)
     } catch (err) {
       setLiveError(err instanceof Error ? err.message : String(err))
     } finally {
       setLoading(false)
     }
-  }, [kind])
+  }, [kind, asset])
 
   useEffect(() => {
     void refreshMarkets()
-    const id = window.setInterval(() => void refreshMarkets(), 8000)
+    const id = window.setInterval(() => void refreshMarkets(), 15000)
     return () => window.clearInterval(id)
   }, [refreshMarkets])
 
   useEffect(() => {
-    void (async () => {
-      const n = await loadNews()
-      setNews(n.items)
-      setNewsSources(n.sources)
-      const c = await loadCalendar()
-      setCalendar(c.events.length ? c.events : calendarFromNews(n.items))
-      setCalendarSource(c.events.length ? c.source : 'Macro watch derived from live headlines')
-    })()
+    const start = () => {
+      void (async () => {
+        const n = await loadNews()
+        setNews(n.items)
+        setNewsSources(n.sources)
+        const c = await loadCalendar()
+        setCalendar(c.events.length ? c.events : calendarFromNews(n.items))
+        setCalendarSource(c.events.length ? c.source : 'Macro watch derived from live headlines')
+      })()
+    }
+    const idle = typeof window.requestIdleCallback === 'function' ? window.requestIdleCallback(start, { timeout: 1200 }) : window.setTimeout(start, 400)
     const id = window.setInterval(() => {
       void loadNews().then((n) => {
         setNews(n.items)
         setNewsSources(n.sources)
       })
     }, 180000)
-    return () => window.clearInterval(id)
+    return () => {
+      window.clearInterval(id)
+      if (typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(idle as number)
+      else window.clearTimeout(idle as number)
+    }
   }, [])
 
   useEffect(() => {
@@ -152,11 +178,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
             const msg = JSON.parse(String(ev.data)) as { p?: string; T?: number }
             const price = Number(msg.p)
             if (!Number.isFinite(price)) return
-            setSnapshots((prev) => {
-              const cur = prev[asset]
-              if (!cur) return prev
-              return { ...prev, [asset]: { ...cur, lastPrice: price, ts: msg.T || Date.now() } }
-            })
+            publishTick(asset, price, msg.T || Date.now())
           } catch {
             /* ignore malformed ticks */
           }
@@ -176,11 +198,17 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     }
   }, [asset, kind, snapshots[asset]?.symbol])
 
-  const analysisKey = `${asset}|${timeframe}|${style}|${snapshots[asset]?.sourceHost}|${snapshots[asset]?.candles[timeframe]?.at(-1)?.time}|${snapshots[asset]?.book?.lastUpdateId}|${news.length}`
+  useEffect(() => {
+    const id = window.setInterval(() => setAnalysisEpoch((n) => n + 1), 2500)
+    return () => window.clearInterval(id)
+  }, [])
+
+  const analysisKey = `${asset}|${timeframe}|${style}|${snapshots[asset]?.sourceHost}|${snapshots[asset]?.candles[timeframe]?.at(-1)?.time}|${news.length}|${analysisEpoch}`
   const signal = useMemo(() => {
     const snap = snapshots[asset]
     if (!snap || !snap.lastPrice) return null
-    return runDebate({ snapshot: snap, timeframe, style, news, settings, weights })
+    const live = latestPrice(asset)
+    return runDebate({ snapshot: live ? { ...snap, lastPrice: live } : snap, timeframe, style, news, settings, weights })
   }, [analysisKey, settings, weights])
 
   const updateSettings = (patch: Partial<RiskSettings>) => {
@@ -256,7 +284,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     const pos = paperPositions.find((p) => p.id === id)
     const snap = pos ? snapshots[pos.asset] : null
     if (!pos || !snap) return
-    const exit = snap.lastPrice
+    const exit = latestPrice(pos.asset) ?? snap.lastPrice
     const pnlRaw = pos.direction === 'LONG' ? (exit - pos.entry) * pos.qty : (pos.entry - exit) * pos.qty
     const fees = (pos.entry + exit) * pos.qty * (settings.takerFeeBps / 10000)
     const pnl = pnlRaw - fees
@@ -288,7 +316,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!paperPositions.length) return
     for (const pos of paperPositions) {
-      const px = snapshots[pos.asset]?.lastPrice
+      const px = latestPrice(pos.asset) ?? snapshots[pos.asset]?.lastPrice
       if (!px) continue
       if (pos.direction === 'LONG') {
         if (px <= pos.stopLoss) void closePaper(pos.id, 'Paper stop hit')
@@ -298,7 +326,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
         else if (px <= pos.takeProfits[2]) void closePaper(pos.id, 'Paper TP3 hit')
       }
     }
-  }, [snapshots, paperPositions])
+  }, [snapshots, paperPositions, analysisEpoch])
 
   useEffect(() => {
     if (!botRunning || !signal || signal.direction === 'NO-TRADE') return
@@ -353,6 +381,30 @@ export function useApp(): AppStateValue {
   const ctx = useContext(Ctx)
   if (!ctx) throw new Error('useApp must be used within AppStateProvider')
   return ctx
+}
+
+function cacheKey(kind: MarketKind): string {
+  return `jimmy.snap.${kind}`
+}
+
+function readSnapshotCache(kind: MarketKind): Record<AssetId, MarketSnapshot | null> | null {
+  try {
+    const raw = localStorage.getItem(cacheKey(kind))
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { savedAt: number; snapshots: Record<AssetId, MarketSnapshot | null> }
+    if (Date.now() - parsed.savedAt > 15 * 60 * 1000) return null
+    return parsed.snapshots
+  } catch {
+    return null
+  }
+}
+
+function writeSnapshotCache(kind: MarketKind, snapshots: Record<AssetId, MarketSnapshot | null>): void {
+  try {
+    localStorage.setItem(cacheKey(kind), JSON.stringify({ savedAt: Date.now(), snapshots }))
+  } catch {
+    /* quota */
+  }
 }
 
 export { SYMBOLS }

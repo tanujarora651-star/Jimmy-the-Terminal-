@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { fmtPct, fmtPrice, fmtUsd } from '../lib/format'
 import { useApp } from '../state/AppState'
+import { LiveMark, LivePnl } from './LivePrice'
 import type { AssetId, BacktestResult, JournalEntry, TradeSignal } from '../types'
 
 type Period = 'Day' | 'Week' | 'Month' | 'Year'
@@ -49,16 +50,14 @@ export function PerformanceBlock({
           <div className="mt-2 space-y-2">
             {paperPositions.map((p) => {
               const mark = snapshots[p.asset]?.lastPrice ?? p.entry
-              const pnl = p.direction === 'LONG' ? (mark - p.entry) * p.qty : (p.entry - mark) * p.qty
-              const pct = p.entry ? ((p.direction === 'LONG' ? mark - p.entry : p.entry - mark) / p.entry) * 100 : 0
               return (
                 <div key={p.id} className="border border-white/8 p-2 text-[11px]">
                   <div className="flex justify-between">
                     <span>{p.symbol} {p.direction} · {p.style}</span>
-                    <span className={pnl >= 0 ? 'text-long' : 'text-short'}>{fmtUsd(pnl)} · {fmtPct(pct)}</span>
+                    <LivePnl asset={p.asset} entry={p.entry} qty={p.qty} direction={p.direction} fallback={mark} />
                   </div>
                   <div className="num mt-1 text-muted">
-                    Entry {fmtPrice(p.entry)} · Mark {fmtPrice(mark)} · SL {fmtPrice(p.stopLoss)} · {p.leverage}x
+                    Entry {fmtPrice(p.entry)} · Mark <LiveMark asset={p.asset} fallback={mark} /> · SL {fmtPrice(p.stopLoss)} · {p.leverage}x
                   </div>
                   <div className="num text-muted">TP {p.takeProfits.map((tp) => fmtPrice(tp)).join(' / ')}</div>
                   <button className="mt-2 min-h-9 w-full border border-white/10 text-[11px]" onClick={() => void closePaper(p.id, 'Manual paper close')}>
