@@ -16,18 +16,18 @@ const TFS: { id: Timeframe; label: string }[] = [
   { id: '1d', label: '1D' },
 ]
 
-const MOBILE_TABS = ['Trade Setup', 'Positions', 'Order Flow', 'AI Debate'] as const
+const MOBILE_TABS = ['Setup', 'Positions', 'AI Council', 'Order Flow'] as const
 
 export function MarketsView() {
   const { asset, kind, setKind, timeframe, setTimeframe, snapshots, signal } = useApp()
   const snap = snapshots[asset]
   const [show, setShow] = useState({ ob: false, fvg: false, liq: false, eq: false, levels: true })
-  const [mobileTab, setMobileTab] = useState<(typeof MOBILE_TABS)[number]>('Trade Setup')
+  const [mobileTab, setMobileTab] = useState<(typeof MOBILE_TABS)[number]>('Setup')
   const candles = snap?.candles[timeframe] ?? []
 
   return (
     <div className="flex min-h-[calc(100dvh-48px)] flex-col">
-      <div className="flex min-h-9 flex-wrap items-center gap-1 border-b border-white/8 px-2 py-1">
+      <div className="flex h-9 items-center gap-1 overflow-x-auto border-b border-white/8 px-2">
         <button className={`h-7 px-2 text-[11px] ${kind === 'perp' ? 'bg-white/8 text-white' : 'text-muted'}`} onClick={() => setKind('perp')}>
           Perp
         </button>
@@ -76,7 +76,7 @@ export function MarketsView() {
         </div>
       </div>
 
-      <div className="lg:hidden">
+      <div className="pb-4 lg:hidden">
         <div className="grid grid-cols-4 border-y border-white/8">
           {MOBILE_TABS.map((tab) => (
             <button
@@ -89,7 +89,7 @@ export function MarketsView() {
           ))}
         </div>
         <div className="p-0">
-          {mobileTab === 'Trade Setup' && <TradeSetupCard />}
+          {mobileTab === 'Setup' && <TradeSetupCard />}
           {mobileTab === 'Positions' && (
             <div className="p-3">
               <OpenPaperTrades />
@@ -100,7 +100,7 @@ export function MarketsView() {
               <LiquidityView />
             </div>
           )}
-          {mobileTab === 'AI Debate' && (
+          {mobileTab === 'AI Council' && (
             <div className="p-3">
               <BrainsView />
             </div>

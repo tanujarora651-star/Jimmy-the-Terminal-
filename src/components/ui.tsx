@@ -2,7 +2,7 @@ import type { ButtonHTMLAttributes, ReactNode } from 'react'
 
 export function Panel({ title, action, children, className = '' }: { title?: string; action?: ReactNode; children: ReactNode; className?: string }) {
   return (
-    <section className={`border border-white/8 bg-panel p-4 ${className}`}>
+    <section className={`glass p-4 ${className}`}>
       {(title || action) && (
         <div className="mb-3 flex items-center justify-between gap-3">
           {title ? <h2 className="text-[11px] font-semibold tracking-[0.16em] text-slate-300 uppercase">{title}</h2> : <span />}

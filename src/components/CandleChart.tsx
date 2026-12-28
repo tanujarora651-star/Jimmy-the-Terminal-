@@ -40,9 +40,9 @@ export function CandleChart({ candles, signal, show }: Props) {
     if (!wrap.current) return
     const chart = createChart(wrap.current, {
       layout: {
-        background: { type: ColorType.Solid, color: '#090b10' },
-        textColor: '#94a3b8',
-        fontFamily: 'IBM Plex Sans, sans-serif',
+        background: { type: ColorType.Solid, color: '#04060a' },
+        textColor: '#93a4bb',
+        fontFamily: 'JetBrains Mono, sans-serif',
         fontSize: 11,
       },
       grid: { vertLines: { color: 'rgba(255,255,255,0.04)' }, horzLines: { color: 'rgba(255,255,255,0.04)' } },
@@ -52,10 +52,10 @@ export function CandleChart({ candles, signal, show }: Props) {
       autoSize: true,
     })
     const candleSeries = chart.addSeries(CandlestickSeries, {
-      upColor: '#10b981',
-      downColor: '#f43f5e',
-      wickUpColor: '#10b981',
-      wickDownColor: '#f43f5e',
+      upColor: '#34d399',
+      downColor: '#fb7185',
+      wickUpColor: '#34d399',
+      wickDownColor: '#fb7185',
       borderVisible: false,
       lastValueVisible: false,
       priceLineVisible: false,
@@ -109,10 +109,10 @@ export function CandleChart({ candles, signal, show }: Props) {
     levelRef.current =
       show.levels && signal && signal.direction !== 'NO-TRADE' ? [signal.entry, signal.stopLoss, ...signal.takeProfits] : []
     if (show.levels && signal && signal.direction !== 'NO-TRADE') {
-      lines.push({ price: signal.entry, color: '#f8fafc', title: 'ENTRY', style: LineStyle.Solid, width: 2 })
-      lines.push({ price: signal.stopLoss, color: '#f43f5e', title: 'SL', style: LineStyle.Solid, width: 2 })
+      lines.push({ price: signal.entry, color: '#e0f2fe', title: 'ENTRY', style: LineStyle.Solid, width: 2 })
+      lines.push({ price: signal.stopLoss, color: '#fb7185', title: 'SL', style: LineStyle.Solid, width: 2 })
       signal.takeProfits.forEach((tp, i) =>
-        lines.push({ price: tp, color: '#10b981', title: `TP${i + 1}`, style: LineStyle.Dashed, width: 1 }),
+        lines.push({ price: tp, color: '#34d399', title: `TP${i + 1}`, style: LineStyle.Dashed, width: 1 }),
       )
     }
     if (show.eq) {
