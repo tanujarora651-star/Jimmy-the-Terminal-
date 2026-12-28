@@ -1,9 +1,9 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { CandleChart } from '../components/CandleChart'
 import { OpenPaperTrades } from '../components/OpenPaperTrades'
 import { TradeSetupCard } from '../components/TradeSetupCard'
-import { Btn, Panel, Pill, Stat } from '../components/ui'
-import { clsChange, fmtClock, fmtPct, fmtPrice, fmtQty } from '../lib/format'
+import { BrainsView } from './BrainsView'
+import { LiquidityView } from './LiquidityView'
 import { useApp } from '../state/AppState'
 import type { Timeframe } from '../types'
 
@@ -16,106 +16,96 @@ const TFS: { id: Timeframe; label: string }[] = [
   { id: '1d', label: '1D' },
 ]
 
+const MOBILE_TABS = ['Trade Setup', 'Positions', 'Order Flow', 'AI Debate'] as const
+
 export function MarketsView() {
-  const { asset, kind, setKind, timeframe, setTimeframe, snapshots, signal, loading } = useApp()
+  const { asset, kind, setKind, timeframe, setTimeframe, snapshots, signal } = useApp()
   const snap = snapshots[asset]
   const [show, setShow] = useState({ ob: false, fvg: false, liq: false, eq: false, levels: true })
+  const [mobileTab, setMobileTab] = useState<(typeof MOBILE_TABS)[number]>('Trade Setup')
   const candles = snap?.candles[timeframe] ?? []
-  const change = snap?.ticker?.priceChangePercent ?? 0
-  const toggles = useMemo(
-    () =>
-      [
-        ['levels', 'Setup levels'],
-        ['liq', 'Liquidity'],
-        ['ob', 'Order blocks'],
-        ['fvg', 'FVGs'],
-        ['eq', 'EQH/EQL'],
-      ] as const,
-    [],
-  )
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap gap-2">
-        <Btn className={kind === 'perp' ? 'border-info text-info' : ''} onClick={() => setKind('perp')}>
+    <div className="flex min-h-[calc(100dvh-48px)] flex-col">
+      <div className="flex min-h-9 flex-wrap items-center gap-1 border-b border-white/8 px-2 py-1">
+        <button className={`h-7 px-2 text-[11px] ${kind === 'perp' ? 'bg-white/8 text-white' : 'text-muted'}`} onClick={() => setKind('perp')}>
           Perp
-        </Btn>
-        <Btn className={kind === 'spot' ? 'border-info text-info' : ''} onClick={() => setKind('spot')}>
+        </button>
+        <button className={`h-7 px-2 text-[11px] ${kind === 'spot' ? 'bg-white/8 text-white' : 'text-muted'}`} onClick={() => setKind('spot')}>
           Spot
-        </Btn>
+        </button>
+        <span className="mx-1 h-4 w-px bg-white/10" />
+        {TFS.map((tf) => (
+          <button
+            key={tf.id}
+            onClick={() => setTimeframe(tf.id)}
+            className={`h-7 px-2 text-[11px] ${timeframe === tf.id ? 'bg-white/10 text-white' : 'text-muted'}`}
+          >
+            {tf.label}
+          </button>
+        ))}
+        <span className="mx-1 h-4 w-px bg-white/10" />
+        {(
+          [
+            ['levels', 'Levels'],
+            ['liq', 'Liq'],
+            ['ob', 'OB'],
+            ['fvg', 'FVG'],
+            ['eq', 'EQ'],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            onClick={() => setShow((s) => ({ ...s, [key]: !s[key] }))}
+            className={`h-7 px-2 text-[11px] ${show[key] ? 'text-gold' : 'text-muted'}`}
+          >
+            {label}
+          </button>
+        ))}
+        {asset === 'GOLD' && snap?.goldSpot ? (
+          <span className="num ml-auto hidden shrink-0 font-mono text-[11px] text-muted lg:inline">XAU {snap.goldSpot.price.toFixed(2)}</span>
+        ) : null}
       </div>
 
-      <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
-        <Stat label="Last" value={fmtPrice(snap?.lastPrice)} hint={snap ? `${snap.symbol} · ${fmtClock(snap.ts)}` : loading ? 'Loading live tape…' : 'No print'} />
-        <Stat label="24h change" value={<span className={clsChange(change)}>{fmtPct(change)}</span>} />
-        <Stat label="24h range" value={`${fmtPrice(snap?.ticker?.lowPrice)} – ${fmtPrice(snap?.ticker?.highPrice)}`} />
-        <Stat label="Active source" value={snap?.sourceHost ?? '—'} hint={snap ? `${snap.kind.toUpperCase()} · ${snap.source}` : 'Waiting for Binance'} />
-      </div>
-
-      {asset === 'GOLD' && (
-        <Panel title="Gold overlay">
-          <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
-            <Stat label="PAXG last" value={fmtPrice(snap?.lastPrice)} hint="Binance gold-backed token, 24/7" />
-            <Stat
-              label="XAU spot"
-              value={fmtPrice(snap?.goldSpot?.price)}
-              hint={snap?.goldSpot ? `${snap.goldSpot.source} · ${snap.goldSpot.symbol} · ${fmtClock(snap.goldSpot.ts)}` : 'XAU feed unavailable'}
-            />
-            <Stat label="Mark" value={fmtPrice(snap?.funding?.markPrice)} />
-            <Stat label="Basis vs XAU" value={snap?.goldSpot && snap.lastPrice ? fmtPct(((snap.lastPrice - snap.goldSpot.price) / snap.goldSpot.price) * 100) : '—'} />
-          </div>
-        </Panel>
-      )}
-
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(320px,0.8fr)]">
-        <Panel title={`${snap?.symbol ?? ''} ${timeframe.toUpperCase()} live chart`} action={<Pill tone="info">{snap?.kind ?? '—'}</Pill>}>
-          <div className="mb-3 grid grid-cols-6 gap-1">
-            {TFS.map((tf) => (
-              <Btn key={tf.id} className={`px-1 text-xs ${timeframe === tf.id ? 'border-gold text-gold' : ''}`} onClick={() => setTimeframe(tf.id)}>
-                {tf.label}
-              </Btn>
-            ))}
-          </div>
-          <div className="mb-3 flex flex-wrap gap-1">
-            {toggles.map(([key, label]) => (
-              <Btn
-                key={key}
-                className={`shrink-0 px-3 text-xs ${show[key] ? 'border-info text-info' : ''}`}
-                onClick={() => setShow((s) => ({ ...s, [key]: !s[key] }))}
-              >
-                {label}
-              </Btn>
-            ))}
-          </div>
-          {candles.length ? <CandleChart candles={candles} signal={signal} show={show} /> : <div className="py-16 text-center text-muted">Fetching live candles…</div>}
-        </Panel>
-        <div className="space-y-4">
+      <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(0,1fr)_372px]">
+        <div className="h-[380px] lg:h-[calc(100dvh-84px)]">
+          {candles.length ? <CandleChart candles={candles} signal={signal} show={show} /> : <div className="flex h-[380px] items-center justify-center text-sm text-muted">Fetching live candles…</div>}
+        </div>
+        <div className="hidden lg:block">
           <TradeSetupCard />
-          <OpenPaperTrades />
         </div>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Panel title="Funding, OI, volume">
-          <div className="grid grid-cols-2 gap-2">
-            <Stat label="Funding" value={snap?.funding ? `${(snap.funding.lastFundingRate * 100).toFixed(4)}%` : 'n/a'} hint={snap?.funding ? `next ${fmtClock(snap.funding.nextFundingTime)}` : 'Perp endpoint fallback'} />
-            <Stat label="Open interest" value={fmtQty(snap?.openInterest, 2)} />
-            <Stat label="24h volume" value={fmtQty(snap?.ticker?.volume, 2)} />
-            <Stat label="Quote volume" value={fmtQty(snap?.ticker?.quoteVolume, 0)} />
-          </div>
-        </Panel>
-        <Panel title="Recent trades">
-          <div className="max-h-56 space-y-1 overflow-auto font-mono text-xs">
-            {(snap?.trades ?? []).slice(0, 16).map((t) => (
-              <div key={t.id} className="flex justify-between gap-2">
-                <span className={t.isBuyerMaker ? 'text-short' : 'text-long'}>{fmtPrice(t.price)}</span>
-                <span className="text-muted">{fmtQty(t.qty, 4)}</span>
-                <span className="text-muted">{fmtClock(t.time)}</span>
-              </div>
-            ))}
-            {!snap?.trades.length && <div className="text-muted">No trades yet.</div>}
-          </div>
-        </Panel>
+      <div className="lg:hidden">
+        <div className="grid grid-cols-4 border-y border-white/8">
+          {MOBILE_TABS.map((tab) => (
+            <button
+              key={tab}
+              onClick={() => setMobileTab(tab)}
+              className={`min-h-11 px-1 text-[11px] ${mobileTab === tab ? 'bg-white/6 text-white' : 'text-muted'}`}
+            >
+              {tab}
+            </button>
+          ))}
+        </div>
+        <div className="p-0">
+          {mobileTab === 'Trade Setup' && <TradeSetupCard />}
+          {mobileTab === 'Positions' && (
+            <div className="p-3">
+              <OpenPaperTrades />
+            </div>
+          )}
+          {mobileTab === 'Order Flow' && (
+            <div className="p-3">
+              <LiquidityView />
+            </div>
+          )}
+          {mobileTab === 'AI Debate' && (
+            <div className="p-3">
+              <BrainsView />
+            </div>
+          )}
+        </div>
       </div>
     </div>
   )

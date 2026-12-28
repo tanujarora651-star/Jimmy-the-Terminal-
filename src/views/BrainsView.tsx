@@ -29,7 +29,9 @@ export function BrainsView() {
         ))}
       </div>
 
-      <TradeSetupCard />
+      <div className="hidden lg:block">
+        <TradeSetupCard />
+      </div>
 
       <Panel title="Evidence breakdown">
         <div className="space-y-2">

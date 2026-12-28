@@ -3,24 +3,24 @@
 @theme {
   --font-sans: "IBM Plex Sans", "Segoe UI", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-  --color-bg: #06080c;
-  --color-panel: #0c1118;
-  --color-panel-2: #121925;
-  --color-line: #243044;
-  --color-muted: #8ea0b8;
-  --color-gold: #d4a017;
-  --color-btc: #f7931a;
-  --color-long: #16c784;
-  --color-short: #ea3943;
-  --color-info: #4ea1ff;
+  --color-bg: #090b10;
+  --color-panel: #10131a;
+  --color-panel-2: #141821;
+  --color-line: rgba(255, 255, 255, 0.08);
+  --color-muted: #94a3b8;
+  --color-gold: #f59e0b;
+  --color-btc: #f59e0b;
+  --color-long: #10b981;
+  --color-short: #f43f5e;
+  --color-info: #38bdf8;
 }
 
 html,
 body,
 #root {
   min-height: 100%;
-  background: #06080c;
-  color: #e8eef7;
+  background: #090b10;
+  color: #f8fafc;
 }
 
 html {
@@ -28,12 +28,9 @@ html {
 }
 
 body {
+  margin: 0;
   overflow-x: clip;
   overflow-y: visible;
-}
-
-body {
-  margin: 0;
   font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
   -webkit-tap-highlight-color: transparent;
@@ -54,16 +51,20 @@ body {
   height: 8px;
 }
 ::-webkit-scrollbar-thumb {
-  background: #2a3a50;
+  background: #2a3140;
   border-radius: 99px;
 }
 
+.hairline {
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
 .safe-bottom {
-  padding-bottom: calc(5.75rem + env(safe-area-inset-bottom));
+  padding-bottom: calc(4.5rem + env(safe-area-inset-bottom));
 }
 
 @media (min-width: 1024px) {
   .safe-bottom {
-    padding-bottom: 1.5rem;
+    padding-bottom: 0;
   }
 }
