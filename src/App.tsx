@@ -76,7 +76,7 @@ export default function App() {
         <div className="flex h-12 items-center gap-2 px-2 lg:hidden">
           <MobileAsset id="BTC" active={asset === 'BTC'} price={snapshots.BTC?.lastPrice} change={snapshots.BTC?.ticker?.priceChangePercent} onClick={() => setAsset('BTC')} />
           <MobileAsset id="GOLD" active={asset === 'GOLD'} price={snapshots.GOLD?.lastPrice} change={snapshots.GOLD?.ticker?.priceChangePercent} onClick={() => setAsset('GOLD')} />
-          <span className="max-w-[72px] shrink-0 truncate text-[9px] text-cyan-200">{snap?.sourceLabel ?? '…'}</span>
+          <span className="shrink-0 text-[9px] text-cyan-200">{snap?.sourceLabel ?? '…'}</span>
           <button className="ml-auto flex h-11 w-11 items-center justify-center text-muted" onClick={() => setView('settings')} aria-label="Settings">
             <Settings size={18} />
           </button>
@@ -178,7 +178,7 @@ function MobileAsset({
     <button onClick={onClick} className={`flex min-h-11 min-w-0 flex-1 items-center justify-between gap-2 px-2 ${active ? 'bg-white/6' : ''}`}>
       <span className="text-[11px] font-semibold text-muted">{id}</span>
       <LiveLast asset={id} fallback={price} className="text-[12px] text-white" />
-      <span className={`num text-[11px] ${clsChange(change ?? 0)}`}>{fmtPct(change)}</span>
+      <span className={`num hidden text-[11px] min-[420px]:inline ${clsChange(change ?? 0)}`}>{fmtPct(change)}</span>
     </button>
   )
 }
