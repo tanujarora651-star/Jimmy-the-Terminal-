@@ -225,7 +225,14 @@ export function advanceSetup(prev: FrozenSetup, price: number, now: number): Fro
 }
 
 export function reconcileSetup(prev: FrozenSetup | null, candidate: FrozenSetup | null, price: number, now: number): FrozenSetup | null {
-  if (prev && !TERMINAL.includes(prev.state)) return advanceSetup(prev, price, now)
+  if (prev && !TERMINAL.includes(prev.state)) {
+    const advanced = advanceSetup(prev, price, now)
+    const nextName = candidate?.strategyName
+    if (nextName && nextName !== 'Measuring historical edge' && nextName !== advanced.strategyName) {
+      return { ...advanced, strategyName: nextName }
+    }
+    return advanced
+  }
   return candidate
 }
 
@@ -250,7 +257,10 @@ export function applyFrozen(signal: TradeSignal, frozen: FrozenSetup | null): Tr
     takeProfits: frozen.tps,
     netRR: frozen.netRR,
     setupState: frozen.state === 'TRIGGERED' && frozen.riskAction !== 'VETO' ? 'ACTIVE' : 'CONDITIONAL',
-    strategyName: frozen.strategyName,
+    strategyName:
+      frozen.strategyName === 'Measuring historical edge' && signal.strategyName !== 'Measuring historical edge'
+        ? signal.strategyName
+        : frozen.strategyName,
     lastPrice: signal.lastPrice,
   }
 }
