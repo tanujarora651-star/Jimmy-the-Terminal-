@@ -155,7 +155,7 @@ function LatencyPills({ onRefresh }: { onRefresh: () => void }) {
         ping('https://www.binance.com/fapi/v1/ping'),
         ping('https://www.okx.com/api/v5/public/time'),
       ])
-      setLat({ bin, byb: okx, okx })
+      setLat({ bin, byb: 0, okx })
     }
     void run()
     const id = window.setInterval(() => void run(), 15000)
@@ -163,7 +163,7 @@ function LatencyPills({ onRefresh }: { onRefresh: () => void }) {
   }, [])
   return (
     <button className="num border border-[#1B232D] px-2 py-1 text-[10px] text-[#5CE1E6]" onClick={onRefresh}>
-      BIN {lat.bin || '—'}ms · BYB {lat.byb || '—'}ms · OKX {lat.okx || '—'}ms
+      BIN {lat.bin || '—'}ms · BYB — · OKX {lat.okx || '—'}ms
     </button>
   )
 }
