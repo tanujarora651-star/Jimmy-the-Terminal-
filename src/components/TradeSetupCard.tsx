@@ -49,8 +49,9 @@ export function TradeSetupCard() {
   const hasPlan = signal.stopLoss !== signal.entry
 
   return (
-    <div className="glass flex h-full flex-col overflow-y-auto lg:rounded-none lg:border-y-0 lg:border-r-0">
-      <div className="flex items-start justify-between gap-3 border-b border-white/8 px-4 py-3">
+    <div className="glass flex h-full min-h-0 flex-col lg:rounded-none lg:border-y-0 lg:border-r-0">
+      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="flex items-start justify-between gap-3 border-b border-white/8 px-3 py-2 lg:px-3 lg:py-2">
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <span className={`px-2 py-1 text-[11px] font-bold tracking-[0.14em] ${active ? (long ? 'bg-long/15 text-long' : 'bg-short/15 text-short') : 'bg-gold/15 text-gold'}`}>
@@ -59,7 +60,7 @@ export function TradeSetupCard() {
             <span className="text-sm font-semibold text-white">{signal.asset}</span>
             <span className="text-[11px] text-muted">{signal.timeframe.toUpperCase()}</span>
           </div>
-          <div className="mt-2 text-[12px] text-muted">
+          <div className="mt-1 text-[12px] text-muted">
             {active ? 'ACTIVE SIGNAL' : `Watching ${side}`} · {signal.symbol}
           </div>
           <div className="mt-1 text-[12px] text-white">{signal.strategyName}</div>
@@ -72,7 +73,7 @@ export function TradeSetupCard() {
         <ConfidenceArc score={signal.confidence} />
       </div>
 
-      <div className="flex items-end justify-between px-4 pt-3">
+      <div className="flex items-end justify-between px-3 pt-2">
         <div>
           <div className="text-[10px] uppercase tracking-[0.16em] text-muted">Net R:R</div>
           <div className="num text-xl text-white">{hasPlan ? `${signal.netRR.toFixed(2)}R` : '—'}</div>
@@ -82,7 +83,7 @@ export function TradeSetupCard() {
       <CouncilStrip votes={signal.votes} />
       {hasPlan && <RewardBar signal={signal} />}
 
-      <div className="grid grid-cols-1 gap-2 px-3 py-2">
+      <div className="grid grid-cols-1 gap-1 px-3 py-1.5">
         {hasPlan ? (
           <>
             <Matrix label="ENTRY" price={signal.entry} dist={pctFrom(signal.entry, live)} extra={`${fmtPrice(signal.entryZone[0])} – ${fmtPrice(signal.entryZone[1])}`} tone="text-white" />
@@ -103,7 +104,7 @@ export function TradeSetupCard() {
         )}
       </div>
 
-      <div className="border-t border-white/8 px-4 py-3">
+      <div className="border-t border-white/8 px-3 py-2">
         <div className="text-[10px] uppercase tracking-[0.16em] text-muted">Risk and sizing</div>
         <div className="mt-2 flex gap-1">
           {[0.5, 1, 2, 5].map((pct) => (
@@ -136,7 +137,7 @@ export function TradeSetupCard() {
         </div>
       </div>
 
-      <div className="border-t border-white/8 px-4 py-3">
+      <div className="border-t border-white/8 px-3 py-2">
         <div className="text-[10px] uppercase tracking-[0.16em] text-muted">Key liquidity magnets</div>
         <div className="mt-2 grid grid-cols-2 gap-2">
           {magnets.map((m) => (
@@ -150,17 +151,20 @@ export function TradeSetupCard() {
         </div>
       </div>
 
-      <div className="mt-auto border-t border-white/8 px-4 py-3">
+      <div className="border-t border-white/8 px-3 py-2">
         <div className="grid grid-cols-[88px_1fr] gap-x-2 gap-y-1 text-[12px]">
           <span className="text-muted">Trigger</span>
           <span className="text-slate-100">{signal.confirmation[0]}</span>
           <span className="text-muted">Invalidation</span>
           <span className="text-slate-100">{signal.invalidation[0]}</span>
         </div>
+      </div>
+      </div>
+      <div className="shrink-0 border-t border-white/8 bg-[#060910] px-3 py-2">
         <button
           disabled={!hasPlan || alreadyOpen}
           onClick={() => void openPaperFromSignal()}
-          className={`mt-3 flex min-h-12 w-full items-center justify-center text-sm font-bold tracking-wide disabled:opacity-40 ${
+          className={`flex min-h-11 w-full items-center justify-center text-sm font-bold tracking-wide disabled:opacity-40 ${
             long ? 'bg-long text-[#041016] shadow-[0_0_24px_rgba(52,211,153,0.45)]' : 'bg-short text-white shadow-[0_0_24px_rgba(251,113,133,0.45)]'
           }`}
         >
@@ -173,7 +177,7 @@ export function TradeSetupCard() {
 
 function Matrix({ label, price, dist, extra, tone }: { label: string; price: number; dist: number; extra: string; tone: string }) {
   return (
-    <div className="grid grid-cols-[1fr_auto] items-center border border-white/8 bg-white/[0.03] px-3 py-2">
+    <div className="grid grid-cols-[1fr_auto] items-center border border-white/8 bg-white/[0.03] px-2 py-1.5">
       <div>
         <div className="text-[10px] font-semibold tracking-[0.14em] text-muted">{label}</div>
         <div className="text-[11px] text-muted">{fmtPct(dist)} · {extra}</div>

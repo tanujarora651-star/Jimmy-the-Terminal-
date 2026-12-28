@@ -96,7 +96,7 @@ export default function App() {
           })}
         </aside>
 
-        <main className={`safe-bottom min-w-0 flex-1 ${view === 'markets' ? '' : 'p-3 lg:p-4'}`}>
+        <main className={`min-w-0 flex-1 pb-24 lg:pb-0 ${view === 'markets' ? '' : 'p-3 lg:p-4'}`}>
           {liveError ? <div className="border-b border-short/30 bg-short/10 px-3 py-2 text-xs text-short">{liveError}</div> : null}
           {view === 'markets' && <MarketsView />}
           {view !== 'markets' && (
@@ -113,8 +113,8 @@ export default function App() {
         </main>
       </div>
 
-      <nav className="pointer-events-none fixed inset-x-0 bottom-0 z-30 px-3 pb-[calc(0.6rem+env(safe-area-inset-bottom))] lg:hidden">
-        <div className="glass pointer-events-auto grid grid-cols-5 rounded-2xl">
+      <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-white/10 bg-[#060910] shadow-[0_-8px_24px_rgba(0,0,0,0.85)] lg:hidden" style={{ height: 'calc(60px + env(safe-area-inset-bottom))', paddingBottom: 'env(safe-area-inset-bottom)' }}>
+        <div className="grid h-[60px] grid-cols-5">
           {MOBILE_NAV.map((item) => {
             const Icon = item.icon
             const active = view === item.id
@@ -122,9 +122,9 @@ export default function App() {
               <button
                 key={item.id}
                 onClick={() => setView(item.id)}
-                className={`relative flex min-h-12 flex-col items-center justify-center gap-0.5 text-[10px] ${active ? 'text-cyan-200' : 'text-muted'}`}
+                className={`relative flex h-[60px] flex-col items-center justify-center gap-0.5 text-[10px] ${active ? 'text-cyan-200' : 'text-muted'}`}
               >
-                {active ? <span className="absolute top-1 h-1 w-6 rounded-full bg-cyan-300 shadow-[0_0_10px_#67e8f9]" /> : null}
+                {active ? <span className="absolute top-1 h-1 w-6 rounded-full bg-cyan-300" /> : null}
                 <Icon size={18} />
                 {item.short}
               </button>

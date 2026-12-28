@@ -31,8 +31,8 @@ export function PerformanceBlock({
   const stats = source === 'paper' ? paperStats : backStats
 
   return (
-    <section className="border-t border-white/8 bg-[#04060a] p-3">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+    <section className="h-full border-t border-white/8 bg-[#04060a] p-2 lg:overflow-auto">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-[12px] font-semibold tracking-[0.16em] text-white uppercase">Trades, setups and P&L</h2>
         <div className="flex gap-1">
           <button className={`min-h-9 px-2 text-[11px] ${source === 'paper' ? 'bg-white/10 text-white' : 'text-muted'}`} onClick={() => setSource('paper')}>
@@ -44,7 +44,7 @@ export function PerformanceBlock({
         </div>
       </div>
 
-      <div className="grid gap-3 xl:grid-cols-3">
+      <div className="grid gap-2 lg:grid-cols-3">
         <div className="glass p-3">
           <div className="text-[10px] uppercase tracking-[0.14em] text-muted">Open trades</div>
           <div className="mt-2 space-y-2">

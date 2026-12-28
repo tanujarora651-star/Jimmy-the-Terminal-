@@ -119,7 +119,7 @@ export const MarketsView = memo(function MarketsView() {
   }, [asset, kind, style, snapshots.BTC?.lastPrice ? 1 : 0, snapshots.GOLD?.lastPrice ? 1 : 0, backtests, settings])
 
   return (
-    <div className="flex min-h-[calc(100dvh-48px)] flex-col">
+    <div className="flex min-h-[calc(100dvh-48px)] flex-col lg:h-[calc(100vh-48px)] lg:overflow-hidden">
       <div className="flex h-9 items-center gap-1 overflow-x-auto border-b border-white/8 px-2">
         <button className={`h-7 px-2 text-[11px] ${kind === 'perp' ? 'bg-white/8 text-white' : 'text-muted'}`} onClick={() => setKind('perp')}>
           Perp
@@ -161,16 +161,17 @@ export const MarketsView = memo(function MarketsView() {
       </div>
 
       <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(0,1fr)_360px]">
-        <div className="h-[45vh] min-h-[320px] lg:h-[calc(100dvh-84px)]">
-          {candles.length ? <CandleChart candles={candles} signal={signal} show={show} asset={asset} /> : <div className="flex h-[45vh] items-center justify-center text-sm text-muted">Fetching live candles…</div>}
+        <div className="flex min-h-0 min-w-0 flex-col">
+          <div className="h-[45vh] min-h-[320px] lg:h-[62%] lg:min-h-0">
+            {candles.length ? <CandleChart candles={candles} signal={signal} show={show} asset={asset} /> : <div className="flex h-[45vh] items-center justify-center text-sm text-muted">Fetching live candles…</div>}
+          </div>
+          <div className="hidden min-h-0 lg:block lg:h-[38%] lg:overflow-auto">
+            <PerformanceBlock setups={setups} onLoad={setAsset} backtests={backtests} />
+          </div>
         </div>
-        <div className="hidden w-[360px] lg:block lg:h-[calc(100dvh-84px)]">
+        <div className="hidden min-h-0 w-[360px] lg:flex lg:flex-col">
           <TradeSetupCard />
         </div>
-      </div>
-
-      <div className="hidden lg:block">
-        <PerformanceBlock setups={setups} onLoad={setAsset} backtests={backtests} />
       </div>
 
       <div className="pb-4 lg:hidden">
