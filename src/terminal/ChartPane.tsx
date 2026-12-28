@@ -77,10 +77,10 @@ export function ChartPane({
   useEffect(() => {
     if (!wrap.current) return
     const chart = createChart(wrap.current, {
-      layout: { background: { type: ColorType.Solid, color: '#0D1014' }, textColor: '#C5CDD4', fontFamily: 'IBM Plex Mono, monospace', fontSize: window.innerWidth < 768 ? 10 : 11 },
-      grid: { vertLines: { color: '#232A33' }, horzLines: { color: '#232A33' } },
-      rightPriceScale: { borderColor: '#232A33', autoScale: true, scaleMargins: { top: 0.08, bottom: 0.08 } },
-      timeScale: { borderColor: '#232A33', timeVisible: true },
+      layout: { background: { type: ColorType.Solid, color: '#080B10' }, textColor: '#8A94A6', fontFamily: 'JetBrains Mono, monospace', fontSize: window.innerWidth < 768 ? 10 : 11 },
+      grid: { vertLines: { color: 'rgba(255,255,255,0.04)' }, horzLines: { color: 'rgba(255,255,255,0.04)' } },
+      rightPriceScale: { borderColor: 'rgba(255,255,255,0.07)', autoScale: true, scaleMargins: { top: 0.08, bottom: 0.08 } },
+      timeScale: { borderColor: 'rgba(255,255,255,0.07)', timeVisible: true },
       handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true },
       handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: { time: true, price: true }, axisDoubleClickReset: { time: true, price: true } },
       autoSize: false,
@@ -95,10 +95,10 @@ export function ChartPane({
     })
     observer.observe(wrap.current)
     const candlesSeries = chart.addSeries(CandlestickSeries, {
-      upColor: '#2EE6A6',
-      downColor: '#FF5A5F',
-      wickUpColor: '#2EE6A6',
-      wickDownColor: '#FF5A5F',
+      upColor: '#00D084',
+      downColor: '#FF4D6A',
+      wickUpColor: '#00D084',
+      wickDownColor: '#FF4D6A',
       borderVisible: false,
       autoscaleInfoProvider: (original: () => { priceRange: { minValue: number; maxValue: number } } | null) => {
         const res = original()
@@ -124,7 +124,7 @@ export function ChartPane({
       chart.panes()[0]?.setStretchFactor(0.68)
       cvdPane.setStretchFactor(0.16)
       oiPane.setStretchFactor(0.16)
-      const cvdSeries = cvdPane.addSeries(LineSeries, { color: '#2EE6A6', lineWidth: 1, priceLineVisible: false })
+      const cvdSeries = cvdPane.addSeries(LineSeries, { color: '#00D084', lineWidth: 1, priceLineVisible: false })
       cvdSeries.createPriceLine({ price: 0, color: '#8B949E', lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: '' })
       const oiSeries = oiPane.addSeries(LineSeries, { color: '#8B949E', lineWidth: 2, priceLineVisible: false, lastValueVisible: false })
       const fundSeries = oiPane.addSeries(HistogramSeries, { priceLineVisible: false, priceScaleId: 'fund', base: 0 })
@@ -179,7 +179,7 @@ export function ChartPane({
       fundRef.current?.setData(
         (fundLine.length ? fundLine : uniqueSeries([{ time: candles.at(-1)!.time, value: funding.at(-1)?.value ?? 0 }])).map((p) => ({
           ...p,
-          color: p.value >= 0 ? '#2EE6A6' : '#FF5A5F',
+          color: p.value >= 0 ? '#00D084' : '#FF4D6A',
         })),
       )
       chart.timeScale().fitContent()
@@ -208,7 +208,7 @@ export function ChartPane({
           fundRef.current?.update({
             time: Math.floor((lastFund.time < 1e12 ? lastFund.time * 1000 : lastFund.time) / 1000) as UTCTimestamp,
             value: lastFund.value,
-            color: lastFund.value >= 0 ? '#2EE6A6' : '#FF5A5F',
+            color: lastFund.value >= 0 ? '#00D084' : '#FF4D6A',
           })
         } catch {
           /* older history point */
@@ -228,11 +228,11 @@ export function ChartPane({
     for (const line of series.priceLines()) series.removePriceLine(line)
     if (overlays.setup && setup) {
       zonesRef.current?.setSpec({ createdAt: setup.createdAt, entry: setup.entry, sl: setup.sl, tp1: setup.tps[0], tp2: setup.tps[1], tp3: setup.tps[2] })
-      series.createPriceLine({ price: setup.entry, color: '#C5CDD4', lineWidth: 1, axisLabelVisible: true, title: 'ENTRY' })
-      series.createPriceLine({ price: setup.sl, color: '#FF5A5F', lineWidth: 1, axisLabelVisible: true, title: 'SL' })
-      series.createPriceLine({ price: setup.tps[0], color: '#2EE6A6', lineWidth: 1, axisLabelVisible: true, title: 'TP1' })
-      series.createPriceLine({ price: setup.tps[1], color: '#2EE6A6', lineWidth: 1, axisLabelVisible: true, title: 'TP2' })
-      series.createPriceLine({ price: setup.tps[2], color: '#1AAE7A', lineWidth: 1, axisLabelVisible: true, title: 'TP3' })
+      series.createPriceLine({ price: setup.entry, color: '#F3F6FA', lineWidth: 1, axisLabelVisible: true, title: 'ENTRY' })
+      series.createPriceLine({ price: setup.sl, color: '#FF4D6A', lineWidth: 1, axisLabelVisible: true, title: 'SL' })
+      series.createPriceLine({ price: setup.tps[0], color: '#00D084', lineWidth: 1, axisLabelVisible: true, title: 'TP1' })
+      series.createPriceLine({ price: setup.tps[1], color: '#00D084', lineWidth: 1, axisLabelVisible: true, title: 'TP2' })
+      series.createPriceLine({ price: setup.tps[2], color: '#00B874', lineWidth: 1, axisLabelVisible: true, title: 'TP3' })
     } else zonesRef.current?.setSpec(null)
     if (overlays.poc && profile) {
       series.createPriceLine({ price: profile.poc, color: '#F5B041', lineWidth: 1, axisLabelVisible: true, title: 'POC' })
@@ -263,10 +263,10 @@ export function ChartPane({
     <div className="relative h-full w-full min-w-0 max-w-full overflow-hidden" style={{ touchAction: 'none' }}>
       <div ref={wrap} data-chart-pane="1" className="h-full w-full min-w-0 max-w-full overflow-hidden" style={{ touchAction: 'none' }} />
       <div className="absolute left-2 top-2 z-10 flex gap-1" data-chart-toolbar="1">
-        <button className="h-7 w-7 border border-[#232A33] bg-[#13171D]/90 text-[13px] text-[#E6E8EA]" onClick={() => zoomChart(chartRef.current, 1.25)} aria-label="Zoom out">−</button>
-        <button className="h-7 w-7 border border-[#232A33] bg-[#13171D]/90 text-[13px] text-[#E6E8EA]" onClick={() => zoomChart(chartRef.current, 0.75)} aria-label="Zoom in">+</button>
-        <button className="h-7 border border-[#232A33] bg-[#13171D]/90 px-2 text-[11px] text-[#9AA3AB]" onClick={() => setResetTick((n) => n + 1)}>Reset</button>
-        <button className="h-7 border border-[#232A33] bg-[#13171D]/90 px-2 text-[11px] text-[#9AA3AB] lg:hidden" onClick={onExpand}>{expanded ? 'Close' : 'Expand'}</button>
+        <button className="h-8 w-8 rounded-full border border-white/10 bg-[#111620]/80 text-[14px] text-[#F3F6FA] backdrop-blur" onClick={() => zoomChart(chartRef.current, 1.25)} aria-label="Zoom out">−</button>
+        <button className="h-8 w-8 rounded-full border border-white/10 bg-[#111620]/80 text-[14px] text-[#F3F6FA] backdrop-blur" onClick={() => zoomChart(chartRef.current, 0.75)} aria-label="Zoom in">+</button>
+        <button className="h-8 rounded-full border border-white/10 bg-[#111620]/80 px-3 text-[11px] text-[#8A94A6] backdrop-blur" onClick={() => setResetTick((n) => n + 1)}>Reset</button>
+        <button className="h-8 rounded-full border border-white/10 bg-[#111620]/80 px-3 text-[11px] text-[#8A94A6] backdrop-blur lg:hidden" onClick={onExpand}>{expanded ? 'Close' : 'Expand'}</button>
       </div>
     </div>
   )

@@ -1,41 +1,38 @@
 @import "tailwindcss";
 
 :root {
-  --bg: #0D1014;
-  --panel: #13171D;
-  --line: #232A33;
-  --text: #E6E8EA;
-  --muted: #9AA3AB;
-  --long: #2EE6A6;
-  --short: #FF5A5F;
-  --warn: #F5B041;
+  --bg: #080B10;
+  --card: #111620;
+  --input: #171E2B;
+  --line: rgba(255, 255, 255, 0.07);
+  --text: #F3F6FA;
+  --muted: #8A94A6;
+  --long: #00D084;
+  --short: #FF4D6A;
+  --warn: #F5A623;
 }
 
 html, body, #root {
   width: 100%;
   max-width: 100vw;
   min-height: 100%;
-  background: #0D1014;
-  color: #E6E8EA;
+  background: #080B10;
+  color: #F3F6FA;
   overflow-x: hidden;
-}
-
-.no-scrollbar {
-  scrollbar-width: none;
-}
-.no-scrollbar::-webkit-scrollbar {
-  display: none;
 }
 
 body {
   margin: 0;
-  font-family: "IBM Plex Sans Condensed", sans-serif;
+  font-family: Inter, sans-serif;
   font-variant-numeric: tabular-nums;
 }
 
 .num, .font-mono {
-  font-family: "IBM Plex Mono", monospace;
+  font-family: "JetBrains Mono", monospace;
   font-variant-numeric: tabular-nums;
 }
+
+.no-scrollbar { scrollbar-width: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }
 
 * { box-sizing: border-box; }

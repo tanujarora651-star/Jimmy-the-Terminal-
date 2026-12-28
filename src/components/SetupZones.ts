@@ -46,10 +46,10 @@ class ZoneRenderer implements IPrimitivePaneRenderer {
         ctx.fillStyle = color
         ctx.fillRect(left, top, Math.max(0, right - left), height)
       }
-      paint(entryY, slY, 'rgba(255,90,95,0.12)')
-      if (tpY != null) paint(entryY, tpY, 'rgba(46,230,166,0.10)')
-      if (tpY != null && tp2Y != null) paint(tpY, tp2Y, 'rgba(46,230,166,0.07)')
-      if (tp2Y != null && tp3Y != null) paint(tp2Y, tp3Y, 'rgba(46,230,166,0.05)')
+      paint(entryY, slY, 'rgba(255,77,106,0.12)')
+      if (tpY != null) paint(entryY, tpY, 'rgba(0,208,132,0.12)')
+      if (tpY != null && tp2Y != null) paint(tpY, tp2Y, 'rgba(0,208,132,0.08)')
+      if (tp2Y != null && tp3Y != null) paint(tp2Y, tp3Y, 'rgba(0,208,132,0.05)')
     })
   }
 }

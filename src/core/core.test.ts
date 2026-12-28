@@ -138,6 +138,17 @@ test('near-mark setup arms when the governor approves', async () => {
   assert.equal(frozen.status, 'ARMED')
 })
 
+test('compound path and bots stay finite', async () => {
+  const { compoundPlan, requiredDailyReturn, runBots } = await import('./intel.ts')
+  assert.ok(requiredDailyReturn(100, 10000, 30) > 16)
+  const plan = compoundPlan({ start: 100, target: 10000, days: 30, riskPct: 0.5, leverage: 5, winRate: 0.45, payoff: 1.8 })
+  assert.ok(plan.survival >= 0 && plan.survival <= 1)
+  assert.ok(plan.warnings.length >= 2)
+  const bots = runBots(trend(80, 0.3), 0.0001)
+  assert.equal(bots.length, 3)
+  assert.ok(bots.every((b) => Number.isFinite(b.expectancy)))
+})
+
 test('paper book opens and closes a stop', async () => {
   const { closePaper, emptyBook, openPaper } = await import('./paper.ts')
   const opened = openPaper(emptyBook(), {

@@ -3,7 +3,7 @@ import type { Sym } from '../core/events'
 import { classifyRegime } from '../core/regime'
 import { buildLevels, estimatedLiquidationLadder } from '../core/levels'
 import { evaluateGates, type GateResult } from '../core/gates'
-import { runCouncil } from '../core/council'
+import { runCouncil, type AgentVerdict } from '../core/council'
 import { govern, liquidationPrice } from '../core/governor'
 import { buildSetup, refreshLockedSetup, type SetupRecord } from '../core/setup'
 import {
@@ -22,6 +22,7 @@ import { enrichHistory, loadTickerStrip, loadVenue, type TickerQuote, type Timef
 import { readCache, writeCache } from '../venues/cache'
 import { applyCandle, applyTrade, startStreams } from '../venues/stream'
 import { ChartPane, type OverlayFlags } from './ChartPane'
+import { compoundPlan, loadHeadlines, macroRadar, runBots, type BotReport, type NewsHeadline } from '../core/intel'
 
 const SYMS: Sym[] = ['BTC', 'ETH', 'SOL', 'XAU']
 const TFS: { id: Timeframe; label: string }[] = [
@@ -31,7 +32,8 @@ const TFS: { id: Timeframe; label: string }[] = [
   { id: '1h', label: '1H' },
   { id: '4h', label: '4H' },
 ]
-const DOCK = ['Positions', 'Setups', 'Backtest', 'History', 'Performance', 'Kill Switch'] as const
+const MOBILE_TABS = ['Chart', 'Signals', 'Trade', 'Positions', 'AI Brain'] as const
+const DESK_TABS = ['Positions', 'Signals Scanner', 'Backtest Lab', 'History', 'AI Council'] as const
 
 interface Settings {
   riskPct: number
@@ -39,9 +41,11 @@ interface Settings {
   dailyLock: number
   alerts: boolean
   gateway: string
+  riskGuard: boolean
+  challenge: boolean
 }
 
-const DEFAULT_SETTINGS: Settings = { riskPct: 0.5, maxLev: 50, dailyLock: -2, alerts: true, gateway: '' }
+const DEFAULT_SETTINGS: Settings = { riskPct: 0.5, maxLev: 50, dailyLock: -2, alerts: true, gateway: '', riskGuard: true, challenge: false }
 
 function loadSettings(): Settings {
   try {
@@ -59,28 +63,50 @@ export default function TerminalApp() {
   const [scanner, setScanner] = useState<SetupRecord[]>([])
   const [error, setError] = useState('')
   const [setup, setSetup] = useState<SetupRecord | null>(null)
-  const [dock, setDock] = useState<(typeof DOCK)[number]>('Setups')
-  const [mobileTab, setMobileTab] = useState<'Setup' | 'Scanner' | 'Book' | 'Positions' | 'Backtest' | 'Kill'>('Setup')
+  const [mobileTab, setMobileTab] = useState<(typeof MOBILE_TABS)[number]>('Chart')
+  const [deskTab, setDeskTab] = useState<(typeof DESK_TABS)[number]>('Signals Scanner')
+  const [posView, setPosView] = useState<'Open' | 'History' | 'Performance'>('Open')
   const [wf, setWf] = useState<WalkForwardResult | null>(null)
   const [book, setBook] = useState<PaperBook>(() => loadBook())
   const [settings, setSettings] = useState<Settings>(() => loadSettings())
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [gatewayHealth, setGatewayHealth] = useState('Not checked')
-  const [overlays, setOverlays] = useState<OverlayFlags>({ poc: true, fvg: true, ob: true, setup: true, liq: true })
-  const [showSub, setShowSub] = useState(() => window.innerWidth >= 768)
-  const [layersOpen, setLayersOpen] = useState(false)
+  const [overlays, setOverlays] = useState<OverlayFlags>({ poc: false, fvg: false, ob: false, setup: true, liq: false })
+  const [showSub, setShowSub] = useState(false)
+  const [indicatorsOpen, setIndicatorsOpen] = useState(false)
+  const [marketOpen, setMarketOpen] = useState(false)
   const [chartExpanded, setChartExpanded] = useState(false)
   const [setupEpoch, setSetupEpoch] = useState(0)
+  const [toast, setToast] = useState('')
+  const [ticketSide, setTicketSide] = useState<'LONG' | 'SHORT'>('LONG')
+  const [ticketLev, setTicketLev] = useState(12)
+  const [ticketRisk, setTicketRisk] = useState(0.5)
+  const [ticketEntry, setTicketEntry] = useState('')
+  const [ticketSl, setTicketSl] = useState('')
+  const [ticketTp, setTicketTp] = useState('')
   const lockRef = useRef<{ key: string; setup: SetupRecord } | null>(null)
-  const [holdPct, setHoldPct] = useState(0)
-  const holdRef = useRef<number | null>(null)
-  const holdStart = useRef(0)
+  const [news, setNews] = useState<NewsHeadline[]>([])
+  const [bots, setBots] = useState<BotReport[]>([])
+  const [botAuto, setBotAuto] = useState<Record<string, boolean>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('jimmy.bots') || '{}') as Record<string, boolean>
+    } catch {
+      return {}
+    }
+  })
+  const botFired = useRef<Record<string, number>>({})
+  const [wide, setWide] = useState(() => window.innerWidth >= 1024)
   const snapRef = useRef<VenueSnapshot | null>(snap)
   snapRef.current = snap
 
   const persist = (next: PaperBook) => {
     setBook(next)
     saveBook(next)
+  }
+
+  const flash = (msg: string) => {
+    setToast(msg)
+    window.setTimeout(() => setToast(''), 2200)
   }
 
   useEffect(() => {
@@ -102,7 +128,7 @@ export default function TerminalApp() {
           apply(await enrichHistory(snapshot))
         })
         .catch((err: unknown) => {
-          if (!dead && !snapRef.current?.candles.length) setError(err instanceof Error ? err.message : 'feed error')
+          if (!dead && !snapRef.current?.candles.length) setError(err instanceof Error ? err.message : 'Market feed unavailable')
         })
     }
     try {
@@ -133,18 +159,10 @@ export default function TerminalApp() {
 
   useEffect(() => {
     return startStreams(sym, tf, {
-      onTrade: (trade) => {
-        setSnap((prev) => (prev && prev.sym === sym ? applyTrade(prev, trade) : prev))
-      },
-      onCandle: (candle) => {
-        setSnap((prev) => (prev && prev.sym === sym ? applyCandle(prev, candle) : prev))
-      },
-      onBook: (bids, asks) => {
-        setSnap((prev) => (prev && prev.sym === sym ? { ...prev, bids, asks, ts: Date.now() } : prev))
-      },
-      onLiquidation: (row) => {
-        setSnap((prev) => (prev && prev.sym === sym ? { ...prev, liquidations: [row, ...prev.liquidations].slice(0, 12) } : prev))
-      },
+      onTrade: (trade) => setSnap((prev) => (prev && prev.sym === sym ? applyTrade(prev, trade) : prev)),
+      onCandle: (candle) => setSnap((prev) => (prev && prev.sym === sym ? applyCandle(prev, candle) : prev)),
+      onBook: (bids, asks) => setSnap((prev) => (prev && prev.sym === sym ? { ...prev, bids, asks, ts: Date.now() } : prev)),
+      onLiquidation: (row) => setSnap((prev) => (prev && prev.sym === sym ? { ...prev, liquidations: [row, ...prev.liquidations].slice(0, 12) } : prev)),
     })
   }, [sym, tf])
 
@@ -212,7 +230,7 @@ export default function TerminalApp() {
               cvdByVenue: snapshot.cvdByVenue,
               breakoutVenues: 2,
               sweepReclaimedBars: null,
-              tp1: side === 'LONG' ? snapshot.last * 1.004 : snapshot.last * 0.996,
+              tp1: side === 'LONG' ? snapshot.last * 1.006 : snapshot.last * 0.994,
               magnets: levels.magnets.map((m) => m.price),
             }),
             governor,
@@ -220,7 +238,7 @@ export default function TerminalApp() {
           })
           if (built && !dead) setScanner((rows) => [built, ...rows.filter((r) => r.sym !== built.sym)].slice(0, 8))
         } catch {
-          /* scanner stays on last good row */
+          /* keep last scanner row */
         }
       }
     }
@@ -248,7 +266,7 @@ export default function TerminalApp() {
       void import('../core/walkforward').then((m) => setWf(m.walkForward(snap.candles)))
     }
     return () => worker?.terminate()
-  }, [snap?.candles, dock])
+  }, [snap?.candles])
 
   const derived = useMemo(() => {
     if (!snap || snap.candles.length < 40) return null
@@ -265,7 +283,7 @@ export default function TerminalApp() {
     const levels = buildLevels(snap.candles)
     const side: 'LONG' | 'SHORT' = snap.last >= levels.profile.poc ? 'LONG' : 'SHORT'
     const riskGuess = Math.abs(snap.last - levels.profile.val) || snap.last * 0.004
-    const tp1 = side === 'LONG' ? snap.last + riskGuess * 1.2 : snap.last - riskGuess * 1.2
+    const tp1 = side === 'LONG' ? snap.last + riskGuess * 1.5 : snap.last - riskGuess * 1.5
     const gates = evaluateGates({
       candles: snap.candles,
       side,
@@ -278,9 +296,7 @@ export default function TerminalApp() {
       magnets: levels.magnets.map((m) => m.price),
     })
     const spreadBps = snap.last ? (spread / snap.last) * 10000 : 0
-    if (spreadBps > 12) {
-      gates.push({ id: 'spread-blowout', status: 'block', value: spreadBps, threshold: 12, reason: 'Illiquid spread blowout.' })
-    }
+    if (spreadBps > 12) gates.push({ id: 'spread-blowout', status: 'block', value: spreadBps, threshold: 12, reason: 'Spread is too wide to enter.' })
     const council = runCouncil({
       candles: snap.candles,
       htf: snap.candles,
@@ -346,8 +362,42 @@ export default function TerminalApp() {
       lockRef.current = { key: lockKey, setup: built }
       setSetup(built)
       setScanner((rows) => [built, ...rows.filter((r) => r.sym !== built.sym)].slice(0, 8))
+      setTicketSide(built.side)
+      setTicketEntry(built.entry.toFixed(2))
+      setTicketSl(built.sl.toFixed(2))
+      setTicketTp(built.tps[0].toFixed(2))
+      setTicketLev(built.governor?.leverage ?? 12)
     }
   }, [snap, derived, sym, tf, setupEpoch, wf?.trades, book, settings])
+
+  useEffect(() => {
+    const onResize = () => setWide(window.innerWidth >= 1024)
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  useEffect(() => {
+    void loadHeadlines().then(setNews)
+    const id = window.setInterval(() => void loadHeadlines().then(setNews), 120000)
+    return () => window.clearInterval(id)
+  }, [])
+
+  useEffect(() => {
+    if (!snap?.candles.length) return
+    setBots(runBots(snap.candles, snap.funding))
+  }, [snap?.candles, snap?.funding])
+
+  useEffect(() => {
+    if (!snap || book.locked) return
+    for (const bot of bots) {
+      if (!botAuto[bot.id] || bot.stage === 'Quarantined' || bot.signal === 'FLAT' || !setup) continue
+      if (bot.signal !== setup.side || setup.status !== 'ARMED') continue
+      const last = botFired.current[bot.id] ?? 0
+      if (Date.now() - last < 15 * 60_000) continue
+      botFired.current[bot.id] = Date.now()
+      openFromSetup(setup, snap.last)
+    }
+  }, [bots, botAuto, setup, snap, book.locked])
 
   useEffect(() => {
     if (!snap) return
@@ -367,8 +417,9 @@ export default function TerminalApp() {
 
   const openPnl = book.positions.reduce((s, p) => s + unrealized(p, marks[p.sym] ?? p.entry), 0)
   const equity = book.equity + openPnl
+  const winRate = book.history.length ? book.history.filter((t) => t.pnl > 0).length / book.history.length : 0
   const ladder = snap ? estimatedLiquidationLadder(snap.last, snap.candles.slice(-3).map((c) => c.close)) : []
-  const liqPrices = ladder.flatMap((r) => [r.longLiq, r.shortLiq])
+  const liqPrices = overlays.liq ? ladder.flatMap((r) => [r.longLiq, r.shortLiq]) : []
   const cvdSeries = useMemo(() => {
     if (!snap) return []
     let run = 0
@@ -379,51 +430,73 @@ export default function TerminalApp() {
     })
   }, [snap])
 
-  const executable = Boolean(setup && setup.status === 'ARMED' && setup.governor && setup.governor.action !== 'VETO' && !book.locked && setup.governor.qty > 0)
+  const quote = (id: Sym) => {
+    const q = quotes.find((row) => row.sym === id)
+    return { last: id === sym && snap ? snap.last : q?.last, change: id === sym && snap ? snap.changePct : q?.changePct }
+  }
 
-  const executePaper = () => {
-    if (!setup || !snap || !executable || !setup.governor) return
+  const openFromSetup = (row: SetupRecord, mark: number) => {
+    if (book.locked || !row.governor || row.governor.action === 'VETO' || row.status === 'VETO') {
+      flash(book.locked ? 'Trading is locked' : 'Setup is not executable')
+      return
+    }
     persist(
       openPaper(book, {
-        id: `${setup.id}_${Date.now()}`,
-        sym: setup.sym,
-        side: setup.side,
-        entry: snap.last,
-        qty: setup.governor.qty,
-        leverage: setup.governor.leverage,
-        sl: setup.sl,
-        tps: setup.tps,
+        id: `${row.id}_${Date.now()}`,
+        sym: row.sym,
+        side: row.side,
+        entry: mark,
+        qty: row.governor.qty,
+        leverage: row.governor.leverage,
+        sl: row.sl,
+        tps: row.tps,
         openedAt: Date.now(),
-        riskUsd: setup.governor.maxLossUsd,
+        riskUsd: row.governor.maxLossUsd,
       }),
     )
-    setDock('Positions')
+    flash(`Paper ${row.side} opened`)
+    setMobileTab('Positions')
+    setDeskTab('Positions')
+  }
+
+  const openTicket = () => {
+    if (!snap || book.locked) {
+      flash(book.locked ? 'Trading is locked' : 'Waiting for market data')
+      return
+    }
+    const entry = Number(ticketEntry) || snap.last
+    const sl = Number(ticketSl)
+    const tp = Number(ticketTp)
+    if (!sl || !tp) {
+      flash('Set a stop and target')
+      return
+    }
+    const lev = settings.riskGuard ? Math.min(ticketLev, setup?.governor?.leverage ?? settings.maxLev, settings.maxLev) : Math.min(ticketLev, settings.maxLev)
+    const riskUsd = book.equity * (ticketRisk / 100)
+    const qty = riskUsd / Math.max(Math.abs(entry - sl), entry * 0.0001)
+    persist(
+      openPaper(book, {
+        id: `ticket_${Date.now()}`,
+        sym,
+        side: ticketSide,
+        entry,
+        qty,
+        leverage: lev,
+        sl,
+        tps: [tp, setup?.tps[1] ?? tp, setup?.tps[2] ?? tp],
+        openedAt: Date.now(),
+        riskUsd,
+      }),
+    )
+    flash(`Paper ${ticketSide} opened`)
     setMobileTab('Positions')
   }
 
-  const startHold = (kind: 'order' | 'kill') => {
-    holdStart.current = Date.now()
-    const tick = () => {
-      const pct = Math.min(100, ((Date.now() - holdStart.current) / 800) * 100)
-      setHoldPct(pct)
-      if (pct >= 100) {
-        if (kind === 'kill') {
-          let next = book
-          for (const pos of book.positions) next = closePaper(next, pos.id, marks[pos.sym] ?? pos.entry, 'KILL', setup?.regime ?? '')
-          persist({ ...next, locked: true })
-        } else executePaper()
-        setHoldPct(0)
-        holdRef.current = null
-        return
-      }
-      holdRef.current = window.requestAnimationFrame(tick)
-    }
-    holdRef.current = window.requestAnimationFrame(tick)
-  }
-  const cancelHold = () => {
-    if (holdRef.current) cancelAnimationFrame(holdRef.current)
-    holdRef.current = null
-    setHoldPct(0)
+  const killAll = () => {
+    let next = book
+    for (const pos of book.positions) next = closePaper(next, pos.id, marks[pos.sym] ?? pos.entry, 'KILL', setup?.regime ?? '')
+    persist({ ...next, locked: true })
+    flash('Kill switch locked trading')
   }
 
   const runBacktest = () => {
@@ -431,231 +504,223 @@ export default function TerminalApp() {
     void import('../core/walkforward').then((m) => setWf(m.walkForward(snap.candles, Date.now() % 1000)))
   }
 
+  const signals = SYMS.map((id) => scanner.find((row) => row.sym === id)).filter((row): row is SetupRecord => Boolean(row))
+  const chartBlock = (
+    <div className={`relative min-w-0 overflow-hidden rounded-2xl border border-white/7 bg-[#080B10] ${chartExpanded ? 'fixed inset-x-3 top-16 z-30 h-[76vh]' : 'h-[46vh] min-h-[340px]'} lg:h-[calc(100dvh-220px)] lg:min-h-[420px]`}>
+      {snap?.candles.length ? (
+        <ChartPane
+          chartKey={`${sym}:${tf}`}
+          showSubPanes={showSub}
+          expanded={chartExpanded}
+          onExpand={() => setChartExpanded((v) => !v)}
+          candles={snap.candles}
+          setup={setup}
+          profile={derived?.levels.profile ?? null}
+          gaps={derived?.levels.gaps ?? []}
+          blocks={derived?.levels.blocks ?? []}
+          swings={derived?.levels.swings ?? []}
+          liqPrices={liqPrices}
+          cvd={cvdSeries}
+          oi={snap.oiHist.length ? snap.oiHist : snap.candles.map((c) => ({ time: c.time, value: snap.oi || 1 }))}
+          funding={snap.fundingHist.length ? snap.fundingHist : [{ time: snap.candles.at(-1)!.time, value: snap.funding }]}
+          overlays={overlays}
+        />
+      ) : (
+        <div className="flex h-full items-center justify-center text-sm text-[#8A94A6]">Loading {sym} market…</div>
+      )}
+    </div>
+  )
+
   return (
-    <div className="min-h-dvh w-full min-w-0 max-w-[100vw] overflow-x-hidden bg-[#0D1014] pb-[88px] text-[#E6E8EA] lg:pb-0">
-      <header className="border-b border-[#232A33] bg-[#13171D]" data-terminal-header="1">
-        <div className="flex h-9 items-center gap-1 px-2">
-          <div className="no-scrollbar flex min-w-0 flex-1 items-center justify-between gap-0 overflow-x-auto">
+    <div className="min-h-dvh w-full max-w-[100vw] overflow-x-hidden bg-[#080B10] pb-[calc(76px+env(safe-area-inset-bottom))] text-[#F3F6FA] lg:pb-4">
+      <header className="sticky top-0 z-20 border-b border-white/7 bg-[#080B10]/95 px-3 py-2 backdrop-blur lg:px-4">
+        <div className="flex h-[52px] items-center gap-2 lg:hidden">
+          <button className="flex min-w-0 items-center gap-2 rounded-xl bg-[#111620] px-3 py-2" onClick={() => setMarketOpen(true)}>
+            <span className="text-sm font-semibold">{sym}/USDT</span>
+            <span className="num text-sm">{snap ? snap.last.toFixed(sym === 'XAU' ? 1 : 1) : '—'}</span>
+            <span className={`num rounded-full px-2 py-0.5 text-[11px] ${(snap?.changePct ?? 0) >= 0 ? 'bg-[#00D084]/12 text-[#00D084]' : 'bg-[#FF4D6A]/12 text-[#FF4D6A]'}`}>
+              {snap ? `${snap.changePct.toFixed(2)}%` : '—'}
+            </span>
+          </button>
+          <span className="ml-auto flex items-center gap-1 text-[11px] text-[#8A94A6]">
+            <span className="h-2 w-2 rounded-full bg-[#00D084]" />
+            BIN {snap?.latencyMs ?? '—'}ms
+          </span>
+          <button className="h-9 w-9 rounded-xl bg-[#171E2B] text-[#8A94A6]" aria-label="Settings" onClick={() => setSettingsOpen(true)}>⚙</button>
+        </div>
+        {news.some((n) => n.highImpact) ? (
+          <button className="mt-2 w-full rounded-full bg-[#F5A623]/12 px-3 py-1 text-left text-[11px] text-[#F5A623]" onClick={() => setMobileTab('AI Brain')}>
+            High-impact macro headline on the tape
+          </button>
+        ) : null}
+        <div className="hidden items-center gap-3 lg:flex">
+          <div className="flex items-center gap-2 pr-2">
+            <span className="h-2 w-2 rounded-full bg-[#00D084] shadow-[0_0_10px_#00D084]" />
+            <span className="text-sm font-semibold tracking-[0.16em]">JIMMY</span>
+          </div>
           {SYMS.map((id) => {
-            const q = quotes.find((row) => row.sym === id)
-            const last = id === sym && snap ? snap.last : q?.last
-            const chg = id === sym && snap ? snap.changePct : q?.changePct
+            const q = quote(id)
             return (
-              <button key={id} className={`num h-7 min-w-0 shrink px-1 text-[10px] ${sym === id ? 'text-[#2EE6A6]' : 'text-[#9AA3AB]'}`} onClick={() => setSym(id)}>
-                {id} {last ? last.toFixed(id === 'XAU' ? 0 : 0) : '—'}
-                <span className={(chg ?? 0) >= 0 ? 'text-[#2EE6A6]' : 'text-[#FF5A5F]'}>{chg == null ? '' : ` ${chg.toFixed(1)}%`}</span>
+              <button key={id} onClick={() => setSym(id)} className={`rounded-xl px-3 py-2 text-left ${sym === id ? 'bg-[#171E2B]' : 'bg-[#111620]'}`}>
+                <div className="text-xs font-semibold">{id}</div>
+                <div className="num text-xs text-[#8A94A6]">
+                  {q.last ? q.last.toFixed(1) : '—'}{' '}
+                  <span className={(q.change ?? 0) >= 0 ? 'text-[#00D084]' : 'text-[#FF4D6A]'}>{q.change == null ? '' : `${q.change.toFixed(2)}%`}</span>
+                </div>
               </button>
             )
           })}
+          <div className="num ml-auto rounded-xl bg-[#111620] px-3 py-2 text-xs">
+            Equity ${equity.toFixed(2)} · <span className={openPnl >= 0 ? 'text-[#00D084]' : 'text-[#FF4D6A]'}>{openPnl >= 0 ? '+' : ''}{openPnl.toFixed(2)}</span>
           </div>
-          <button className="h-7 w-7 shrink-0 text-[14px] text-[#9AA3AB]" aria-label="Settings" onClick={() => setSettingsOpen(true)}>
-            ⚙
-          </button>
+          {news.some((n) => n.highImpact) ? <button className="rounded-full bg-[#F5A623]/12 px-3 py-2 text-xs text-[#F5A623]" onClick={() => setDeskTab('AI Council')}>Macro alert</button> : null}
+          <button className="rounded-xl bg-[#FF4D6A]/12 px-3 py-2 text-xs font-semibold text-[#FF4D6A]" onClick={killAll}>Kill Switch</button>
+          <button className="h-9 w-9 rounded-xl bg-[#171E2B]" aria-label="Settings" onClick={() => setSettingsOpen(true)}>⚙</button>
         </div>
-        <div className="relative flex h-9 items-center gap-1 overflow-x-auto border-t border-[#232A33] px-2">
-          {TFS.map((item) => (
-            <button key={item.id} className={`h-7 shrink-0 px-2 text-[11px] ${tf === item.id ? 'text-[#2EE6A6]' : 'text-[#9AA3AB]'}`} onClick={() => setTf(item.id)}>
-              {item.label}
-            </button>
-          ))}
-          <button className={`h-7 shrink-0 border px-2 text-[11px] ${layersOpen ? 'border-[#2EE6A6] text-[#2EE6A6]' : 'border-[#232A33] text-[#9AA3AB]'}`} onClick={() => setLayersOpen((v) => !v)}>
-            Layers
-          </button>
-          <button className={`h-7 shrink-0 border px-2 text-[11px] ${showSub ? 'border-[#2EE6A6] text-[#2EE6A6]' : 'border-[#232A33] text-[#9AA3AB]'}`} onClick={() => setShowSub((v) => !v)}>
-            Sub
-          </button>
-          <span className={`num ml-auto shrink-0 text-[11px] ${openPnl >= 0 ? 'text-[#2EE6A6]' : 'text-[#FF5A5F]'}`}>uPnL {openPnl.toFixed(2)}</span>
-          <span className="num hidden shrink-0 text-[11px] text-[#9AA3AB] lg:inline">Eq ${equity.toFixed(0)} · BIN {snap?.latencyMs ?? '—'}ms</span>
-        </div>
-        {layersOpen ? (
-          <div className="flex flex-wrap gap-1 border-t border-[#232A33] px-2 py-1">
-            {([
-              ['poc', 'POC/VA'],
-              ['fvg', 'FVG'],
-              ['ob', 'OB'],
-              ['setup', 'Setup'],
-              ['liq', 'Liq'],
-            ] as const).map(([key, label]) => (
-              <button
-                key={key}
-                className={`h-7 border px-2 text-[11px] ${overlays[key] ? 'border-[#2EE6A6] text-[#2EE6A6]' : 'border-[#232A33] text-[#9AA3AB]'}`}
-                onClick={() => setOverlays((prev) => ({ ...prev, [key]: !prev[key] }))}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        ) : null}
       </header>
-      {error ? <div className="border-b border-[#232A33] px-2 py-1 text-[12px] text-[#F5B041]">{error}</div> : null}
 
-      <div className="grid min-w-0 lg:grid-cols-[minmax(0,1fr)_280px_340px]">
-        <div className={`relative min-w-0 max-w-full overflow-hidden border-b border-[#232A33] ${chartExpanded ? 'fixed inset-x-0 top-[72px] z-20 h-[82dvh] bg-[#0D1014]' : 'h-[54dvh] min-h-[390px]'} lg:static lg:h-[calc(100dvh-92px-220px)] lg:min-h-0`}>
-          {snap?.candles.length ? (
-            <ChartPane
-              chartKey={`${sym}:${tf}`}
-              showSubPanes={showSub}
-              expanded={chartExpanded}
-              onExpand={() => setChartExpanded((v) => !v)}
-              candles={snap.candles}
-              setup={setup}
-              profile={derived?.levels.profile ?? null}
-              gaps={derived?.levels.gaps ?? []}
-              blocks={derived?.levels.blocks ?? []}
-              swings={derived?.levels.swings ?? []}
-              liqPrices={liqPrices}
-              cvd={cvdSeries}
-              oi={snap.oiHist.length ? snap.oiHist : snap.candles.map((c) => ({ time: c.time, value: snap.oi }))}
-              funding={snap.fundingHist.length ? snap.fundingHist : [{ time: snap.candles.at(-1)!.time, value: snap.funding }]}
-              overlays={overlays}
-            />
-          ) : (
-            <div className="flex h-full items-center justify-center text-[13px] text-[#9AA3AB]">Loading {sym}…</div>
-          )}
+      {error ? <div className="px-3 py-2 text-sm text-[#F5A623]">{error}</div> : null}
+
+      {!wide ? <div className="px-3 pt-3">
+        {mobileTab === 'Chart' && (
+          <div className="space-y-3">
+            <div className="flex items-center gap-2">
+              <div className="no-scrollbar flex gap-1 overflow-x-auto">
+                {TFS.map((item) => (
+                  <button key={item.id} onClick={() => setTf(item.id)} className={`rounded-full px-3 py-1.5 text-xs ${tf === item.id ? 'bg-[#00D084]/12 text-[#00D084]' : 'bg-[#111620] text-[#8A94A6]'}`}>{item.label}</button>
+                ))}
+              </div>
+              <button className="ml-auto rounded-full bg-[#171E2B] px-3 py-1.5 text-xs" onClick={() => setIndicatorsOpen((v) => !v)}>Indicators</button>
+            </div>
+            {indicatorsOpen ? <IndicatorSheet overlays={overlays} setOverlays={setOverlays} showSub={showSub} setShowSub={setShowSub} /> : null}
+            {chartBlock}
+            <SignalSummary setup={setup} snap={snap} onRefresh={() => setSetupEpoch((n) => n + 1)} onTrade={() => setup && snap && openFromSetup(setup, snap.last)} />
+          </div>
+        )}
+        {mobileTab === 'Signals' && (
+          <div className="space-y-3">
+            {signals.map((row) => (
+              <SignalCard key={row.id} row={row} quote={quote(row.sym)} wf={wf} onChart={() => { setSym(row.sym); setMobileTab('Chart') }} onTrade={() => openFromSetup(row, quote(row.sym).last ?? row.entry)} />
+            ))}
+            {!signals.length ? <p className="text-sm text-[#8A94A6]">Scanning markets…</p> : null}
+          </div>
+        )}
+        {mobileTab === 'Trade' && (
+          <div className="space-y-3">
+            <TradeTicket side={ticketSide} setSide={setTicketSide} lev={ticketLev} setLev={setTicketLev} risk={ticketRisk} setRisk={setTicketRisk} entry={ticketEntry} setEntry={setTicketEntry} sl={ticketSl} setSl={setTicketSl} tp={ticketTp} setTp={setTicketTp} setup={setup} equity={book.equity} maxLev={settings.maxLev} riskGuard={settings.riskGuard} onOpen={openTicket} />
+            <BookPanel snap={snap} ladder={ladder} />
+          </div>
+        )}
+        {mobileTab === 'Positions' && (
+          <div className="space-y-3">
+            <PositionsPanel book={book} equity={equity} openPnl={openPnl} winRate={winRate} marks={marks} view={posView} setView={setPosView} onKill={killAll} onUnlock={() => persist({ ...book, locked: false })} onClose={(id) => persist(closePaper(book, id, marks[book.positions.find((p) => p.id === id)?.sym ?? sym] ?? 0, 'MANUAL', setup?.regime ?? ''))} onBe={(id) => persist(moveStopToBe(book, id))} />
+            <CompoundCard start={100} winRate={wf?.winRate ?? 0.45} payoff={Math.max(1.2, wf?.profitFactor ?? 1.8)} riskPct={settings.riskPct} leverage={setup?.governor?.leverage ?? 5} equity={equity} />
+          </div>
+        )}
+        {mobileTab === 'AI Brain' && (
+          <div className="space-y-3">
+            <BrainPanel council={derived?.council ?? []} gates={derived?.gates ?? []} setup={setup} wf={wf} onRun={runBacktest} />
+            <NewsPanel news={news} />
+            <BotPanel bots={bots} auto={botAuto} onToggle={(id) => setBotAuto((prev) => { const next = { ...prev, [id]: !prev[id] }; localStorage.setItem('jimmy.bots', JSON.stringify(next)); return next })} />
+            <CompoundCard start={100} winRate={wf?.winRate ?? 0.45} payoff={Math.max(1.2, wf?.profitFactor ?? 1.8)} riskPct={settings.riskPct} leverage={setup?.governor?.leverage ?? 5} equity={equity} />
+          </div>
+        )}
+      </div> : null}
+
+      {wide ? <div className="grid gap-3 px-4 pt-3 lg:grid-cols-[minmax(0,1.6fr)_minmax(240px,0.5fr)_minmax(280px,0.62fr)]">
+        <div className="min-w-0 space-y-3">
+          <div className="flex items-center gap-2">
+            {TFS.map((item) => (
+              <button key={item.id} onClick={() => setTf(item.id)} className={`rounded-full px-3 py-1.5 text-xs ${tf === item.id ? 'bg-[#00D084]/12 text-[#00D084]' : 'bg-[#111620] text-[#8A94A6]'}`}>{item.label}</button>
+            ))}
+            <button className="rounded-full bg-[#171E2B] px-3 py-1.5 text-xs" onClick={() => setIndicatorsOpen((v) => !v)}>Indicators</button>
+            <button className={`rounded-full px-3 py-1.5 text-xs ${showSub ? 'bg-[#00D084]/12 text-[#00D084]' : 'bg-[#171E2B] text-[#8A94A6]'}`} onClick={() => setShowSub((v) => !v)}>Sub-panes</button>
+          </div>
+          {indicatorsOpen ? <IndicatorSheet overlays={overlays} setOverlays={setOverlays} showSub={showSub} setShowSub={setShowSub} /> : null}
+          {chartBlock}
+          <div className="rounded-2xl border border-white/7 bg-[#111620] p-3">
+            <div className="mb-2 flex gap-2 overflow-x-auto">
+              {DESK_TABS.map((tab) => (
+                <button key={tab} onClick={() => setDeskTab(tab)} className={`rounded-full px-3 py-1 text-xs ${deskTab === tab ? 'bg-[#00D084]/12 text-[#00D084]' : 'text-[#8A94A6]'}`}>{tab}</button>
+              ))}
+            </div>
+            {deskTab === 'Positions' && <PositionsPanel book={book} equity={equity} openPnl={openPnl} winRate={winRate} marks={marks} view={posView} setView={setPosView} onKill={killAll} onUnlock={() => persist({ ...book, locked: false })} onClose={(id) => persist(closePaper(book, id, marks[book.positions.find((p) => p.id === id)?.sym ?? sym] ?? 0, 'MANUAL', setup?.regime ?? ''))} onBe={(id) => persist(moveStopToBe(book, id))} />}
+            {deskTab === 'Signals Scanner' && <div className="grid gap-2">{signals.map((row) => <SignalCard key={row.id} row={row} quote={quote(row.sym)} wf={wf} onChart={() => setSym(row.sym)} onTrade={() => openFromSetup(row, quote(row.sym).last ?? row.entry)} />)}</div>}
+            {deskTab === 'Backtest Lab' && <BacktestCard wf={wf} onRun={runBacktest} />}
+            {deskTab === 'History' && <HistoryList book={book} />}
+            {deskTab === 'AI Council' && (
+              <div className="space-y-3">
+                <BrainPanel council={derived?.council ?? []} gates={derived?.gates ?? []} setup={setup} wf={wf} onRun={runBacktest} />
+                <NewsPanel news={news} />
+                <BotPanel bots={bots} auto={botAuto} onToggle={(id) => setBotAuto((prev) => { const next = { ...prev, [id]: !prev[id] }; localStorage.setItem('jimmy.bots', JSON.stringify(next)); return next })} />
+              </div>
+            )}
+          </div>
         </div>
-        <div className="no-scrollbar sticky top-0 z-10 flex gap-1 overflow-x-auto border-b border-[#232A33] bg-[#13171D] px-1 py-1 lg:hidden" data-mobile-tabs="1">
-          {(['Setup', 'Scanner', 'Book', 'Positions', 'Backtest', 'Kill'] as const).map((tab) => (
-            <button
-              key={tab}
-              className={`h-8 shrink-0 px-2 text-[11px] ${mobileTab === tab ? 'text-[#2EE6A6]' : 'text-[#9AA3AB]'}`}
-              onClick={() => {
-                setMobileTab(tab)
-                if (tab === 'Scanner') setDock('Setups')
-                if (tab === 'Positions') setDock('Positions')
-                if (tab === 'Backtest') setDock('Backtest')
-                if (tab === 'Kill') setDock('Kill Switch')
-              }}
-            >
+        <BookPanel snap={snap} ladder={ladder} />
+        <div className="space-y-3">
+          <SignalSummary setup={setup} snap={snap} onRefresh={() => setSetupEpoch((n) => n + 1)} onTrade={() => setup && snap && openFromSetup(setup, snap.last)} />
+          <TradeTicket side={ticketSide} setSide={setTicketSide} lev={ticketLev} setLev={setTicketLev} risk={ticketRisk} setRisk={setTicketRisk} entry={ticketEntry} setEntry={setTicketEntry} sl={ticketSl} setSl={setTicketSl} tp={ticketTp} setTp={setTicketTp} setup={setup} equity={book.equity} maxLev={settings.maxLev} riskGuard={settings.riskGuard} onOpen={openTicket} />
+        </div>
+      </div> : null}
+
+      <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-white/7 bg-[#080B10]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:hidden">
+        <div className="grid h-16 grid-cols-5">
+          {MOBILE_TABS.map((tab) => (
+            <button key={tab} onClick={() => setMobileTab(tab)} className={`flex flex-col items-center justify-center gap-1 text-[10px] ${mobileTab === tab ? 'text-[#00D084]' : 'text-[#8A94A6]'}`}>
+              <TabIcon tab={tab} active={mobileTab === tab} />
               {tab}
             </button>
           ))}
         </div>
-
-        <aside className={`min-w-0 border-b border-[#232A33] bg-[#13171D] pb-24 lg:block lg:h-[calc(100dvh-92px-220px)] lg:overflow-auto lg:pb-0 ${mobileTab === 'Book' ? 'block' : 'hidden lg:block'}`}>
-          <BookTapeLadder snap={snap} ladder={ladder} />
-        </aside>
-
-        <aside className={`min-w-0 border-b border-[#232A33] bg-[#13171D] p-2 pb-24 lg:block lg:h-[calc(100dvh-92px-220px)] lg:overflow-auto lg:pb-2 ${mobileTab === 'Setup' ? 'block' : 'hidden lg:block'}`}>
-          <SetupPanel setup={setup} snap={snap} derived={derived} wf={wf} executable={executable} holdPct={holdPct} onHold={() => startHold('order')} onCancel={cancelHold} onClickTrade={executePaper} onRefresh={() => setSetupEpoch((n) => n + 1)} />
-        </aside>
-      </div>
-
-      <div className="hidden lg:block">
-        <Dock
-          dock={dock}
-          setDock={setDock}
-          book={book}
-          marks={marks}
-          scanner={scanner}
-          wf={wf}
-          settings={settings}
-          onSelect={(id) => setSym(id)}
-          onClose={(id) => persist(closePaper(book, id, marks[book.positions.find((p) => p.id === id)?.sym ?? sym] ?? 0, 'MANUAL', setup?.regime ?? ''))}
-          onBe={(id) => persist(moveStopToBe(book, id))}
-          onRun={runBacktest}
-          onKill={() => startHold('kill')}
-          onCancel={cancelHold}
-          onUnlock={() => persist({ ...book, locked: false })}
-          holdPct={holdPct}
-        />
-      </div>
-
-      <div className="lg:hidden">
-        {mobileTab === 'Scanner' || mobileTab === 'Positions' || mobileTab === 'Backtest' || mobileTab === 'Kill' ? (
-          <Dock
-            dock={mobileTab === 'Scanner' ? 'Setups' : mobileTab === 'Kill' ? 'Kill Switch' : mobileTab}
-            setDock={(tab) => setMobileTab(tab === 'Setups' ? 'Scanner' : tab === 'Kill Switch' ? 'Kill' : tab === 'History' || tab === 'Performance' ? 'Positions' : tab)}
-            book={book}
-            marks={marks}
-            scanner={scanner}
-            wf={wf}
-            settings={settings}
-            onSelect={(id) => setSym(id)}
-            onClose={(id) => persist(closePaper(book, id, marks[book.positions.find((p) => p.id === id)?.sym ?? sym] ?? 0, 'MANUAL', setup?.regime ?? ''))}
-            onBe={(id) => persist(moveStopToBe(book, id))}
-            onRun={runBacktest}
-            onKill={() => startHold('kill')}
-            onCancel={cancelHold}
-            onUnlock={() => persist({ ...book, locked: false })}
-            holdPct={holdPct}
-          />
-        ) : null}
-      </div>
-
-      <nav className="fixed inset-x-0 bottom-0 z-20 flex h-12 items-center border-t border-[#232A33] bg-[#0D1014] px-2 lg:hidden">
-        <span className="text-[12px] text-[#9AA3AB]">
-          {sym} · {setup?.status ?? '—'}
-        </span>
-        <button className="ml-auto h-11 border border-[#FF5A5F] px-3 text-[12px] text-[#FF5A5F]" onMouseDown={() => startHold('kill')} onMouseUp={cancelHold} onTouchStart={() => startHold('kill')} onTouchEnd={cancelHold}>
-          STOP ALL
-        </button>
       </nav>
 
+      {marketOpen ? (
+        <div className="fixed inset-0 z-40 bg-black/60 p-4" onClick={() => setMarketOpen(false)}>
+          <div className="mt-16 space-y-2 rounded-2xl border border-white/7 bg-[#111620] p-3" onClick={(e) => e.stopPropagation()}>
+            {SYMS.map((id) => {
+              const q = quote(id)
+              return (
+                <button key={id} className="flex w-full items-center justify-between rounded-xl bg-[#171E2B] px-3 py-3" onClick={() => { setSym(id); setMarketOpen(false) }}>
+                  <span className="font-semibold">{id}/USDT</span>
+                  <span className="num text-sm">{q.last ? q.last.toFixed(1) : '—'}</span>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      ) : null}
+
       {settingsOpen ? (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/60 p-3">
-          <div className="w-full max-w-md border border-[#232A33] bg-[#13171D] p-3 text-[12px]">
-            <div className="mb-2 text-[13px]">Settings</div>
-            <label className="mb-2 block">
-              Risk / trade %
-              <input className="num mt-1 h-8 w-full border border-[#232A33] bg-[#0D1014] px-2" type="number" step="0.1" value={settings.riskPct} onChange={(e) => setSettings({ ...settings, riskPct: Number(e.target.value) })} />
+        <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/60 p-3 lg:items-center">
+          <div className="w-full max-w-md space-y-3 rounded-2xl border border-white/7 bg-[#111620] p-4 text-sm">
+            <div className="text-base font-semibold">Settings</div>
+            <label className="block text-[#8A94A6]">Risk per trade %
+              <input className="num mt-1 h-10 w-full rounded-xl bg-[#171E2B] px-3" type="number" step="0.05" value={settings.riskPct} onChange={(e) => setSettings({ ...settings, riskPct: Number(e.target.value) })} />
             </label>
-            <label className="mb-2 block">
-              Max leverage ceiling
-              <input className="num mt-1 h-8 w-full border border-[#232A33] bg-[#0D1014] px-2" type="number" value={settings.maxLev} onChange={(e) => setSettings({ ...settings, maxLev: Math.min(50, Number(e.target.value)) })} />
+            <label className="block text-[#8A94A6]">Max leverage
+              <input className="num mt-1 h-10 w-full rounded-xl bg-[#171E2B] px-3" type="number" value={settings.maxLev} onChange={(e) => setSettings({ ...settings, maxLev: Math.min(50, Number(e.target.value)) })} />
             </label>
-            <label className="mb-2 block">
-              Daily loss lock %
-              <input className="num mt-1 h-8 w-full border border-[#232A33] bg-[#0D1014] px-2" type="number" value={settings.dailyLock} onChange={(e) => setSettings({ ...settings, dailyLock: Number(e.target.value) })} />
+            <label className="flex items-center gap-2"><input type="checkbox" checked={settings.challenge} onChange={(e) => setSettings({ ...settings, challenge: e.target.checked })} /> $100 challenge preset</label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={settings.riskGuard} onChange={(e) => setSettings({ ...settings, riskGuard: e.target.checked })} /> Risk Guard caps leverage</label>
+            <label className="block text-[#8A94A6]">Binance API gateway URL
+              <input className="mt-1 h-10 w-full rounded-xl bg-[#171E2B] px-3" value={settings.gateway} onChange={(e) => setSettings({ ...settings, gateway: e.target.value })} />
             </label>
-            <label className="mb-2 flex items-center gap-2">
-              <input type="checkbox" checked={settings.alerts} onChange={(e) => setSettings({ ...settings, alerts: e.target.checked })} />
-              Alerts
-            </label>
-            <label className="mb-2 block">
-              Binance API gateway URL
-              <input className="mt-1 h-8 w-full border border-[#232A33] bg-[#0D1014] px-2" value={settings.gateway} onChange={(e) => setSettings({ ...settings, gateway: e.target.value })} />
-            </label>
-            <p className="mb-2 text-[11px] text-[#9AA3AB]">Live API keys stay in server/gateway/.env and never in browser storage.</p>
-            <div className="mb-2 text-[11px] text-[#F5B041]">Gateway health: {gatewayHealth}</div>
+            <p className="text-xs text-[#8A94A6]">Live API keys stay in server/gateway/.env and never in browser storage.</p>
+            <p className="text-xs text-[#F5A623]">Gateway: {gatewayHealth}</p>
             <div className="flex flex-wrap gap-2">
-              <button
-                className="h-8 border border-[#232A33] px-2"
-                onClick={() => {
-                  localStorage.setItem('jimmy.settings', JSON.stringify(settings))
-                  setSettingsOpen(false)
-                }}
-              >
-                Save
-              </button>
-              <button
-                className="h-8 border border-[#232A33] px-2"
-                onClick={() => {
-                  persist({ equity: 10000, startEquity: 10000, positions: [], history: [], locked: false })
-                }}
-              >
-                Reset paper equity
-              </button>
-              <button
-                className="h-8 border border-[#232A33] px-2"
-                onClick={() => {
-                  if (!settings.gateway) {
-                    setGatewayHealth('No gateway URL')
-                    return
-                  }
-                  void fetch(`${settings.gateway.replace(/\/$/, '')}/health`)
-                    .then((r) => setGatewayHealth(r.ok ? 'Healthy' : `HTTP ${r.status}`))
-                    .catch(() => setGatewayHealth('Unreachable'))
-                }}
-              >
-                Health check
-              </button>
-              <button className="h-8 border border-[#232A33] px-2" onClick={() => setSettingsOpen(false)}>
-                Close
-              </button>
+              <button className="rounded-xl bg-[#00D084] px-3 py-2 text-sm font-semibold text-[#080B10]" onClick={() => { localStorage.setItem('jimmy.settings', JSON.stringify(settings)); setSettingsOpen(false) }}>Save</button>
+              <button className="rounded-xl bg-[#171E2B] px-3 py-2" onClick={() => persist({ equity: settings.challenge ? 100 : 10000, startEquity: settings.challenge ? 100 : 10000, positions: [], history: [], locked: false })}>Reset paper equity</button>
+              <button className="rounded-xl bg-[#171E2B] px-3 py-2" onClick={() => {
+                if (!settings.gateway) { setGatewayHealth('No gateway URL'); return }
+                void fetch(`${settings.gateway.replace(/\/$/, '')}/health`).then((r) => setGatewayHealth(r.ok ? 'Healthy' : `HTTP ${r.status}`)).catch(() => setGatewayHealth('Unreachable'))
+              }}>Health check</button>
+              <button className="rounded-xl bg-[#171E2B] px-3 py-2" onClick={() => setSettingsOpen(false)}>Close</button>
             </div>
           </div>
         </div>
       ) : null}
+      {toast ? <div className="fixed bottom-24 left-1/2 z-50 -translate-x-1/2 rounded-full bg-[#171E2B] px-4 py-2 text-sm lg:bottom-6">{toast}</div> : null}
     </div>
   )
 }
@@ -664,8 +729,7 @@ function padCandles(candles: VenueSnapshot['candles']) {
   if (candles.length >= 60) return candles
   const first = candles[0]
   if (!first) return candles
-  const pad = Array.from({ length: 60 - candles.length }, (_, i) => ({ ...first, time: first.time - (60 - candles.length - i) * 60000 }))
-  return [...pad, ...candles]
+  return [...Array.from({ length: 60 - candles.length }, (_, i) => ({ ...first, time: first.time - (60 - candles.length - i) * 60000 })), ...candles]
 }
 
 function bookImbalance(snap: VenueSnapshot): number {
@@ -674,446 +738,256 @@ function bookImbalance(snap: VenueSnapshot): number {
   return bid + ask ? (bid - ask) / (bid + ask) : 0
 }
 
-function SetupPanel({
-  setup,
-  snap,
-  derived,
-  wf,
-  executable,
-  holdPct,
-  onHold,
-  onCancel,
-  onClickTrade,
-  onRefresh,
-}: {
-  setup: SetupRecord | null
-  snap: VenueSnapshot | null
-  derived: { regime: { name: string }; council: ReturnType<typeof runCouncil>; gates: GateResult[] } | null
-  wf: WalkForwardResult | null
-  executable: boolean
-  holdPct: number
-  onHold: () => void
-  onCancel: () => void
-  onClickTrade: () => void
-  onRefresh: () => void
-}) {
-  const liq = setup && setup.governor ? liquidationPrice(setup.entry, setup.governor.leverage, setup.side) : null
+function SignalSummary({ setup, snap, onRefresh, onTrade }: { setup: SetupRecord | null; snap: VenueSnapshot | null; onRefresh: () => void; onTrade: () => void }) {
+  if (!setup) return <div className="rounded-2xl border border-white/7 bg-[#111620] p-4 text-sm text-[#8A94A6]">Building the active signal…</div>
+  const long = setup.side === 'LONG'
   return (
-    <div>
-      <div className="flex items-center justify-between text-[11px] tracking-[0.08em] text-[#9AA3AB]">
-        <span className={setup?.status === 'ARMED' ? 'text-[#2EE6A6]' : setup?.status === 'VETO' ? 'text-[#FF5A5F]' : 'text-[#F5B041]'}>
-          {setup?.side ?? '—'} · {setup?.status ?? 'WATCH'}
-        </span>
-        <span className="flex items-center gap-2">
-          <button className="border border-[#232A33] px-1 text-[#9AA3AB]" onClick={onRefresh}>Refresh</button>
-          <span className="border border-[#232A33] px-1 text-[#F5B041]">{setup?.regime ?? derived?.regime.name ?? '—'}</span>
-        </span>
+    <div className="rounded-2xl border border-white/7 bg-[#111620] p-4">
+      <div className="flex items-center gap-2">
+        <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${long ? 'bg-[#00D084]/12 text-[#00D084]' : 'bg-[#FF4D6A]/12 text-[#FF4D6A]'}`}>{setup.side}</span>
+        <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${setup.status === 'ARMED' ? 'bg-[#00D084]/12 text-[#00D084]' : 'bg-[#F5A623]/12 text-[#F5A623]'}`}>{setup.status}</span>
+        <span className="rounded-full bg-[#171E2B] px-2.5 py-1 text-xs text-[#8A94A6]">{setup.regime}</span>
+        <button className="ml-auto text-xs text-[#8A94A6]" onClick={onRefresh}>Refresh</button>
       </div>
-      <div className="num mt-1 text-[24px]">{snap ? snap.last.toFixed(2) : '—'}</div>
-      {setup ? <RrLadder setup={setup} last={snap?.last ?? setup.entry} liq={liq} /> : <p className="mt-2 text-[12px] text-[#F5B041]">Building setup from live candles…</p>}
-      <div className="mt-2">
-        {derived?.council.map((agent) => (
-          <div key={agent.agent} className="border-t border-[#232A33] py-1 text-[12px]">
-            <div className="flex justify-between">
-              <span>{agent.agent === 'Regime & Volatility' ? 'Regime & Vol' : agent.agent}</span>
-              <span className="num">{agent.abstain ? 'abstain' : agent.stance.toFixed(2)}</span>
-            </div>
-            <div className="mt-1 h-1 bg-[#232A33]">
-              <div className="h-1 bg-[#2EE6A6]" style={{ width: `${((agent.stance + 1) / 2) * 100}%` }} />
-            </div>
-            <div className="num text-[11px] text-[#9AA3AB]">
-              {agent.evidence[0]?.featureId} {agent.evidence[0]?.value.toFixed(3)} · {new Date(snap?.ts ?? Date.now()).toISOString().slice(11, 19)}
-            </div>
-            <div className="text-[11px] text-[#9AA3AB]">{agent.falsifier}</div>
-          </div>
-        ))}
+      <div className="mt-3 grid grid-cols-3 gap-2 text-xs">
+        <Metric label="Entry" value={setup.entry.toFixed(2)} />
+        <Metric label="Stop Loss (-1R)" value={setup.sl.toFixed(2)} />
+        <Metric label="TP1 / TP2 / TP3" value={`${setup.tps[0].toFixed(0)} / ${setup.tps[1].toFixed(0)} / ${setup.tps[2].toFixed(0)}`} />
       </div>
-      <div className="num mt-2 text-[11px] text-[#9AA3AB]">
-        Evidence n={wf?.trades ?? 0} · win {((wf?.winRate ?? 0) * 100).toFixed(0)}% · PF {(wf?.profitFactor ?? 0).toFixed(2)} · exp {(wf?.oosExpectancy ?? 0).toFixed(3)} · {wf?.label ?? 'pending'}
+      <div className="num mt-3 flex justify-between text-xs text-[#8A94A6]">
+        <span>Net R:R {setup.netRR.toFixed(2)}R</span>
+        <span>Max safe lev {setup.governor?.leverage ?? '—'}x · Liq {setup.liq.toFixed(0)}</span>
       </div>
-      <div className="mt-2 text-[12px]">
-        Governor {setup?.governor?.action ?? '—'} · {setup?.governor?.leverage ?? '—'}x · risk ${setup?.governor?.maxLossUsd.toFixed(0) ?? '—'} · qty {setup?.governor?.qty.toFixed(4) ?? '—'}
-      </div>
-      {setup?.caution ? <div className="mt-1 text-[11px] text-[#F5B041]">{setup.caution}</div> : null}
-      {setup?.blockReason ? <div className="mt-1 text-[11px] text-[#FF5A5F]">{setup.blockReason}</div> : null}
-      <button
-        disabled={!executable}
-        className={`relative mt-2 h-11 w-full overflow-hidden border text-[13px] ${executable ? 'border-[#2EE6A6] text-[#2EE6A6]' : 'cursor-not-allowed border-[#232A33] text-[#9AA3AB]'}`}
-        onMouseDown={() => executable && onHold()}
-        onMouseUp={onCancel}
-        onMouseLeave={onCancel}
-        onTouchStart={() => executable && onHold()}
-        onTouchEnd={onCancel}
-      >
-        <span className="absolute inset-y-0 left-0 bg-[#2EE6A6]/20" style={{ width: `${holdPct}%` }} />
-        <span className="relative">{executable ? `Hold to Execute Paper Trade · $${setup?.governor?.maxLossUsd.toFixed(0)} · ${setup?.governor?.leverage}x` : setup?.status === 'VETO' ? `VETO: ${setup.blockReason}` : 'Wait for executable setup'}</span>
+      <button onClick={onTrade} className={`mt-3 h-12 w-full rounded-xl text-sm font-semibold text-[#080B10] ${long ? 'bg-[#00D084]' : 'bg-[#FF4D6A]'}`}>
+        Open Paper Trade (${setup.governor?.maxLossUsd.toFixed(0) ?? '50'} risk · {setup.governor?.leverage ?? 0}x)
       </button>
-      <button disabled={!executable} className={`mt-1 h-8 w-full border text-[12px] ${executable ? 'border-[#232A33] text-[#E6E8EA]' : 'cursor-not-allowed border-[#232A33] text-[#9AA3AB]'}`} onClick={onClickTrade}>
-        1-click paper trade
-      </button>
+      {snap ? <p className="mt-2 text-xs text-[#8A94A6]">Mark {snap.last.toFixed(2)}. Levels stay locked until the setup ends.</p> : null}
     </div>
   )
 }
 
-function RrLadder({ setup, last, liq }: { setup: SetupRecord; last: number; liq: number | null }) {
-  const risk = Math.abs(setup.entry - setup.sl) || 1
-  const rows = [
-    ['TP3 25%', setup.tps[2]],
-    ['TP2 35%', setup.tps[1]],
-    ['TP1 40%', setup.tps[0]],
-    ['ENTRY', setup.entry],
-    ['SL', setup.sl],
-  ] as const
-  const ordered = [...rows].sort((a, b) => b[1] - a[1])
-  const prices = ordered.map(([, price]) => price)
-  const min = Math.min(...prices)
-  const max = Math.max(...prices)
-  const span = max - min || 1
-  const height = 176
-  const tops = ordered.map(([, price]) => ((max - price) / span) * (height - 24))
-  for (let i = 1; i < tops.length; i++) tops[i] = Math.max(tops[i]!, tops[i - 1]! + 24)
-  const overflow = (tops.at(-1) ?? 0) + 24 - height
-  if (overflow > 0) for (let i = 0; i < tops.length; i++) tops[i] = Math.max(0, tops[i]! - overflow)
+function Metric({ label, value }: { label: string; value: string }) {
+  return <div className="rounded-xl bg-[#171E2B] p-2"><div className="text-[10px] text-[#8A94A6]">{label}</div><div className="num mt-1 text-xs">{value}</div></div>
+}
+
+function SignalCard({ row, quote, wf, onChart, onTrade }: { row: SetupRecord; quote: { last?: number; change?: number }; wf: WalkForwardResult | null; onChart: () => void; onTrade: () => void }) {
   return (
-    <div className="mt-2 border border-[#232A33]">
-      <div className="relative h-44">
-        {ordered.map(([label, price], i) => {
-          const distPct = ((price - last) / last) * 100
-          const rMult = ((price - setup.entry) / risk) * (setup.side === 'LONG' ? 1 : -1)
-          return (
-            <div key={label} className="num absolute right-0 left-0 flex h-6 min-w-0 items-center justify-between gap-2 px-2 text-xs tabular-nums" style={{ top: `${tops[i]}px` }}>
-              <span className={`shrink-0 ${label === 'SL' ? 'text-[#FF5A5F]' : label === 'ENTRY' ? 'text-[#C5CDD4]' : 'text-[#2EE6A6]'}`}>{label}</span>
-              <span className="min-w-0 truncate text-right">
-                {price.toFixed(2)} · {distPct.toFixed(2)}% · {rMult.toFixed(2)}R
-              </span>
-            </div>
-          )
-        })}
+    <div className="rounded-2xl border border-white/7 bg-[#111620] p-4">
+      <div className="flex items-center justify-between">
+        <div>
+          <div className="font-semibold">{row.sym}/USDT</div>
+          <div className="num text-xs text-[#8A94A6]">{quote.last ? quote.last.toFixed(2) : row.entry.toFixed(2)}</div>
+        </div>
+        <div className="flex gap-1">
+          <span className={`rounded-full px-2 py-1 text-[11px] ${row.side === 'LONG' ? 'bg-[#00D084]/12 text-[#00D084]' : 'bg-[#FF4D6A]/12 text-[#FF4D6A]'}`}>{row.side}</span>
+          <span className="rounded-full bg-[#171E2B] px-2 py-1 text-[11px]">{row.status}</span>
+        </div>
       </div>
-      <div className="num border-t border-[#232A33] px-2 py-1 text-[11px] text-[#9AA3AB]">
-        Net R:R {setup.netRR.toFixed(2)} after fees, slippage, funding · Liq {liq?.toFixed(2) ?? '—'}
+      <div className="num mt-3 grid grid-cols-2 gap-2 text-xs text-[#8A94A6]">
+        <span>Entry {row.entry.toFixed(2)}</span><span>SL {row.sl.toFixed(2)}</span>
+        <span>TP1 {row.tps[0].toFixed(2)}</span><span>TP2 {row.tps[1].toFixed(2)}</span>
+        <span>TP3 {row.tps[2].toFixed(2)}</span><span>Lev {row.governor?.leverage ?? '—'}x</span>
+        <span>Net R:R {row.netRR.toFixed(2)}R</span><span>Win {((wf?.winRate ?? 0) * 100).toFixed(0)}% · PF {(wf?.profitFactor ?? 0).toFixed(2)}</span>
+      </div>
+      <p className="mt-2 text-xs">{row.side === 'SHORT' ? `${row.regime} continuation with bearish structure.` : `${row.regime} continuation with bullish structure.`}</p>
+      <p className="mt-1 text-xs text-[#8A94A6]">Invalidation: price trades through {row.sl.toFixed(2)}.</p>
+      <div className="mt-3 grid grid-cols-2 gap-2">
+        <button className="h-10 rounded-xl bg-[#171E2B] text-sm" onClick={onChart}>View Chart</button>
+        <button className="h-10 rounded-xl bg-[#00D084] text-sm font-semibold text-[#080B10]" onClick={onTrade}>Paper Trade</button>
       </div>
     </div>
   )
 }
 
-function BookTapeLadder({ snap, ladder }: { snap: VenueSnapshot | null; ladder: ReturnType<typeof estimatedLiquidationLadder> }) {
+function TradeTicket(props: { side: 'LONG' | 'SHORT'; setSide: (s: 'LONG' | 'SHORT') => void; lev: number; setLev: (n: number) => void; risk: number; setRisk: (n: number) => void; entry: string; setEntry: (s: string) => void; sl: string; setSl: (s: string) => void; tp: string; setTp: (s: string) => void; setup: SetupRecord | null; equity: number; maxLev: number; riskGuard: boolean; onOpen: () => void }) {
+  const entry = Number(props.entry) || 0
+  const cap = props.riskGuard ? Math.min(props.maxLev, props.setup?.governor?.leverage ?? props.maxLev) : props.maxLev
+  const lev = Math.min(props.lev, cap)
+  const liq = entry ? liquidationPrice(entry, lev, props.side) : 0
+  const riskUsd = props.equity * (props.risk / 100)
+  return (
+    <div className="rounded-2xl border border-white/7 bg-[#111620] p-4">
+      <div className="grid grid-cols-2 gap-2">
+        <button className={`h-10 rounded-xl text-sm font-semibold ${props.side === 'LONG' ? 'bg-[#00D084] text-[#080B10]' : 'bg-[#171E2B]'}`} onClick={() => props.setSide('LONG')}>LONG</button>
+        <button className={`h-10 rounded-xl text-sm font-semibold ${props.side === 'SHORT' ? 'bg-[#FF4D6A] text-[#080B10]' : 'bg-[#171E2B]'}`} onClick={() => props.setSide('SHORT')}>SHORT</button>
+      </div>
+      <label className="mt-3 block text-xs text-[#8A94A6]">Leverage {lev}x
+        <input className="mt-2 w-full" type="range" min={1} max={50} value={props.lev} onChange={(e) => props.setLev(Number(e.target.value))} />
+      </label>
+      <div className="num mt-2 grid grid-cols-3 gap-2 text-[11px] text-[#8A94A6]"><span>Liq {liq ? liq.toFixed(1) : '—'}</span><span>Risk ${riskUsd.toFixed(0)}</span><span>Cap {cap}x</span></div>
+      {props.lev > cap ? <p className="mt-2 text-xs text-[#F5A623]">Risk Guard caps leverage at {cap}x.</p> : null}
+      <div className="mt-3 flex gap-1">{[0.25, 0.5, 1, 2].map((n) => <button key={n} onClick={() => props.setRisk(n)} className={`rounded-full px-2 py-1 text-[11px] ${props.risk === n ? 'bg-[#00D084]/12 text-[#00D084]' : 'bg-[#171E2B] text-[#8A94A6]'}`}>{n}%</button>)}</div>
+      <div className="mt-3 grid grid-cols-3 gap-2">
+        <input className="num h-10 rounded-xl bg-[#171E2B] px-2 text-xs" value={props.entry} onChange={(e) => props.setEntry(e.target.value)} />
+        <input className="num h-10 rounded-xl bg-[#171E2B] px-2 text-xs" value={props.sl} onChange={(e) => props.setSl(e.target.value)} />
+        <input className="num h-10 rounded-xl bg-[#171E2B] px-2 text-xs" value={props.tp} onChange={(e) => props.setTp(e.target.value)} />
+      </div>
+      <p className="mt-2 text-xs text-[#8A94A6]">Governor {props.setup?.governor?.action ?? '—'}</p>
+      <button onClick={props.onOpen} className={`mt-3 h-12 w-full rounded-xl text-sm font-semibold text-[#080B10] ${props.side === 'LONG' ? 'bg-[#00D084]' : 'bg-[#FF4D6A]'}`}>Open {props.side} (Paper)</button>
+    </div>
+  )
+}
+
+function BookPanel({ snap, ladder }: { snap: VenueSnapshot | null; ladder: ReturnType<typeof estimatedLiquidationLadder> }) {
   const maxQty = Math.max(1, ...(snap?.bids ?? []).map((l) => l.qty), ...(snap?.asks ?? []).map((l) => l.qty))
-  const bid = snap?.bids[0]?.price
-  const ask = snap?.asks[0]?.price
-  const mid = bid && ask ? (bid + ask) / 2 : snap?.last
-  const spreadBps = bid && ask && mid ? ((ask - bid) / mid) * 10000 : 0
   return (
-    <div className="text-[12px]">
-      <div className="flex h-6 items-center justify-between border-b border-[#232A33] px-2 text-[#9AA3AB]">
-        <span>Book</span>
-        <span className="num">
-          mid {mid?.toFixed(2) ?? '—'} · {spreadBps.toFixed(1)} bps
-        </span>
-      </div>
-      {(snap?.asks ?? []).slice(0, 8).reverse().map((l) => (
-        <div key={`a${l.price}`} className="relative flex h-6 items-center justify-between px-2">
-          <span className="absolute inset-y-0 right-0 bg-[#FF5A5F]/15" style={{ width: `${(l.qty / maxQty) * 100}%` }} />
-          <span className="num relative text-[#FF5A5F]">{l.price.toFixed(2)}</span>
-          <span className="num relative">{l.qty.toFixed(3)}</span>
-        </div>
+    <div className="rounded-2xl border border-white/7 bg-[#111620] p-3">
+      <div className="text-xs text-[#8A94A6]">Live order book</div>
+      {(snap?.asks ?? []).slice(0, 6).reverse().map((l) => (
+        <div key={`a${l.price}`} className="relative mt-1 flex h-6 items-center justify-between px-2 text-xs"><span className="absolute inset-y-0 right-0 rounded bg-[#FF4D6A]/15" style={{ width: `${(l.qty / maxQty) * 100}%` }} /><span className="num relative text-[#FF4D6A]">{l.price.toFixed(2)}</span><span className="num relative">{l.qty.toFixed(3)}</span></div>
       ))}
-      {(snap?.bids ?? []).slice(0, 8).map((l) => (
-        <div key={`b${l.price}`} className="relative flex h-6 items-center justify-between px-2">
-          <span className="absolute inset-y-0 right-0 bg-[#2EE6A6]/15" style={{ width: `${(l.qty / maxQty) * 100}%` }} />
-          <span className="num relative text-[#2EE6A6]">{l.price.toFixed(2)}</span>
-          <span className="num relative">{l.qty.toFixed(3)}</span>
-        </div>
+      {(snap?.bids ?? []).slice(0, 6).map((l) => (
+        <div key={`b${l.price}`} className="relative mt-1 flex h-6 items-center justify-between px-2 text-xs"><span className="absolute inset-y-0 right-0 rounded bg-[#00D084]/15" style={{ width: `${(l.qty / maxQty) * 100}%` }} /><span className="num relative text-[#00D084]">{l.price.toFixed(2)}</span><span className="num relative">{l.qty.toFixed(3)}</span></div>
       ))}
-      <div className="border-t border-[#232A33] px-2 py-1 text-[#9AA3AB]">Tape</div>
-      {(snap?.trades ?? []).slice(0, 10).map((t) => (
-        <div key={`${t.time}-${t.price}-${t.qty}`} className={`num flex h-6 items-center justify-between px-2 ${t.side === 'buy' ? 'text-[#2EE6A6]' : 'text-[#FF5A5F]'}`}>
-          <span>
-            {t.side === 'buy' ? '+' : '−'} {t.price.toFixed(2)}
-          </span>
-          <span className={t.qty > 1 ? 'bg-[#F5B041]/20 px-1' : ''}>{t.qty.toFixed(3)}</span>
-        </div>
-      ))}
-      <div className="border-t border-[#232A33] px-2 py-1 text-[#F5B041]">Estimated liquidation ladder</div>
-      {ladder.map((row) => (
-        <div key={row.leverage} className="num flex h-6 items-center justify-between px-2 text-[11px]">
-          <span>
-            {row.leverage}x · {(row.weight * 100).toFixed(0)}%
-          </span>
-          <span>
-            {row.longLiq.toFixed(1)} ({(((row.longLiq - (snap?.last ?? 0)) / (snap?.last || 1)) * 100).toFixed(2)}%) / {row.shortLiq.toFixed(1)} (
-            {(((row.shortLiq - (snap?.last ?? 0)) / (snap?.last || 1)) * 100).toFixed(2)}%)
-          </span>
-        </div>
-      ))}
+      <div className="mt-3 text-xs text-[#8A94A6]">Recent trades</div>
+      {(snap?.trades ?? []).slice(0, 5).map((t) => <div key={`${t.time}-${t.price}`} className={`num flex justify-between text-xs ${t.side === 'buy' ? 'text-[#00D084]' : 'text-[#FF4D6A]'}`}><span>{t.price.toFixed(2)}</span><span>{t.qty.toFixed(3)}</span></div>)}
+      <div className="mt-3 text-xs text-[#F5A623]">Estimated liquidation clusters</div>
+      {ladder.map((row) => <div key={row.leverage} className="num mt-1 flex justify-between text-[11px] text-[#8A94A6]"><span>{row.leverage}x</span><span>{row.longLiq.toFixed(0)} / {row.shortLiq.toFixed(0)}</span></div>)}
     </div>
   )
 }
 
-function Dock({
-  dock,
-  setDock,
-  book,
-  marks,
-  scanner,
-  wf,
-  settings,
-  onSelect,
-  onClose,
-  onBe,
-  onRun,
-  onKill,
-  onCancel,
-  onUnlock,
-  holdPct,
-}: {
-  dock: (typeof DOCK)[number]
-  setDock: (d: (typeof DOCK)[number]) => void
-  book: PaperBook
-  marks: Partial<Record<Sym, number>>
-  scanner: SetupRecord[]
-  wf: WalkForwardResult | null
-  settings: Settings
-  onSelect: (sym: Sym) => void
-  onClose: (id: string) => void
-  onBe: (id: string) => void
-  onRun: () => void
-  onKill: () => void
-  onCancel: () => void
-  onUnlock: () => void
-  holdPct: number
-}) {
-  const day = book.startEquity ? (periodPnl(book.history, 86400000) / book.startEquity) * 100 : 0
-  const week = book.startEquity ? (periodPnl(book.history, 7 * 86400000) / book.startEquity) * 100 : 0
-  const openRisk = book.positions.reduce((s, p) => s + (p.riskUsd / Math.max(book.equity, 1)) * 100, 0)
+function PositionsPanel({ book, equity, openPnl, winRate, marks, view, setView, onKill, onUnlock, onClose, onBe }: { book: PaperBook; equity: number; openPnl: number; winRate: number; marks: Partial<Record<Sym, number>>; view: 'Open' | 'History' | 'Performance'; setView: (v: 'Open' | 'History' | 'Performance') => void; onKill: () => void; onUnlock: () => void; onClose: (id: string) => void; onBe: (id: string) => void }) {
   return (
-    <section className="border-t border-[#232A33] bg-[#13171D]">
-      <div className="flex h-6 items-center gap-2 overflow-x-auto px-2 text-[11px]">
-        {DOCK.map((tab) => (
-          <button key={tab} className={dock === tab ? 'text-[#2EE6A6]' : 'text-[#9AA3AB]'} onClick={() => setDock(tab)}>
-            {tab}
-          </button>
-        ))}
+    <div className="space-y-3">
+      <div className="rounded-2xl border border-white/7 bg-[#111620] p-4">
+        <div className="text-xs text-[#8A94A6]">Paper equity</div>
+        <div className="num text-3xl font-semibold">${equity.toFixed(2)}</div>
+        <div className={`num mt-1 text-sm ${openPnl >= 0 ? 'text-[#00D084]' : 'text-[#FF4D6A]'}`}>Unrealized {openPnl.toFixed(2)}</div>
+        <div className="num mt-3 grid grid-cols-4 gap-2 text-[11px] text-[#8A94A6]"><span>Today {periodPnl(book.history, 86400000).toFixed(1)}</span><span>7D {periodPnl(book.history, 7 * 86400000).toFixed(1)}</span><span>30D {periodPnl(book.history, 30 * 86400000).toFixed(1)}</span><span>Win {(winRate * 100).toFixed(0)}%</span></div>
+        <button className="mt-3 h-11 w-full rounded-xl bg-[#FF4D6A]/12 text-sm font-semibold text-[#FF4D6A]" onClick={onKill}>Emergency Kill Switch</button>
+        {book.locked ? <button className="mt-2 h-10 w-full rounded-xl bg-[#171E2B] text-sm" onClick={onUnlock}>Unlock trading</button> : null}
       </div>
-      <div className="max-h-52 overflow-auto font-mono text-[11px]">
-        {dock === 'Positions' && (
-          <table className="w-full text-left">
-            <thead className="text-[#9AA3AB]">
-              <tr className="h-6">
-                {['Symbol', 'Side', 'Qty', 'uPnL', 'SL', 'TP1', 'Liq', ''].map((h) => (
-                  <th key={h} className="px-2 font-normal">
-                    {h}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {book.positions.map((p) => {
-                const mark = marks[p.sym] ?? p.entry
-                const pnl = unrealized(p, mark)
-                const liq = liquidationPrice(p.entry, p.leverage, p.side)
-                return (
-                  <tr key={p.id} className="h-6 border-t border-[#232A33]">
-                    <td className="px-2">{p.sym}</td>
-                    <td>{p.side}</td>
-                    <td>{p.qty.toFixed(4)}</td>
-                    <td className={pnl >= 0 ? 'text-[#2EE6A6]' : 'text-[#FF5A5F]'}>
-                      {pnl.toFixed(2)} · {((pnl / Math.max(p.riskUsd, 1)) * 100).toFixed(0)}% · {(pnl / Math.max(p.riskUsd, 1)).toFixed(2)}R
-                    </td>
-                    <td>{(((p.sl - mark) / mark) * 100).toFixed(2)}%</td>
-                    <td>{(((p.tps[0] - mark) / mark) * 100).toFixed(2)}%</td>
-                    <td>{(((liq - mark) / mark) * 100).toFixed(2)}%</td>
-                    <td className="px-2">
-                      <button className="mr-2 text-[#F5B041]" onClick={() => onBe(p.id)}>
-                        Move SL to BE
-                      </button>
-                      <button className="text-[#FF5A5F]" onClick={() => onClose(p.id)}>
-                        Close
-                      </button>
-                    </td>
-                  </tr>
-                )
-              })}
-              {!book.positions.length && (
-                <tr className="h-6">
-                  <td className="px-2 text-[#9AA3AB]" colSpan={8}>
-                    No open paper positions.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        )}
-        {dock === 'Setups' && (
-          <div className="overflow-x-auto">
-            <table className="min-w-[760px] w-full text-left">
-              <thead className="text-[#9AA3AB]">
-                <tr className="h-6">
-                  {['Symbol', 'Regime', 'Dir', 'Entry', 'SL', 'TP1', 'Net R:R', 'Governor', 'Status'].map((h) => (
-                    <th key={h} className="px-2 font-normal">
-                      {h}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {scanner.map((row) => (
-                  <tr key={row.id} className="h-6 cursor-pointer border-t border-[#232A33]" onClick={() => onSelect(row.sym)}>
-                    <td className="px-2">{row.sym}</td>
-                    <td>{row.regime}</td>
-                    <td>{row.side}</td>
-                    <td>{row.entry.toFixed(2)}</td>
-                    <td>{row.sl.toFixed(2)}</td>
-                    <td>{row.tps[0].toFixed(2)}</td>
-                    <td>{row.netRR.toFixed(2)}</td>
-                    <td>{row.governor?.action ?? '—'}</td>
-                    <td className={row.status === 'VETO' ? 'text-[#FF5A5F]' : row.status === 'WATCH' ? 'text-[#F5B041]' : 'text-[#2EE6A6]'}>{row.status}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+      <div className="flex gap-2">{(['Open', 'History', 'Performance'] as const).map((v) => <button key={v} onClick={() => setView(v)} className={`rounded-full px-3 py-1 text-xs ${view === v ? 'bg-[#00D084]/12 text-[#00D084]' : 'bg-[#111620] text-[#8A94A6]'}`}>{v}</button>)}</div>
+      {view === 'Open' && book.positions.map((p) => {
+        const mark = marks[p.sym] ?? p.entry
+        const pnl = unrealized(p, mark)
+        return (
+          <div key={p.id} className="rounded-2xl border border-white/7 bg-[#111620] p-4">
+            <div className="flex justify-between"><span>{p.sym} {p.side}</span><span className={`num ${pnl >= 0 ? 'text-[#00D084]' : 'text-[#FF4D6A]'}`}>{pnl.toFixed(2)}</span></div>
+            <div className="mt-3 grid grid-cols-2 gap-2"><button className="h-10 rounded-xl bg-[#171E2B] text-sm" onClick={() => onBe(p.id)}>Move SL to BE</button><button className="h-10 rounded-xl bg-[#FF4D6A]/12 text-sm text-[#FF4D6A]" onClick={() => onClose(p.id)}>Close Position</button></div>
           </div>
-        )}
-        {dock === 'Backtest' && (
-          <div className="px-2 py-1">
-            <div className="flex h-6 items-center gap-3">
-              <span>{wf?.stage ?? 'Research'}</span>
-              <span>Win {((wf?.winRate ?? 0) * 100).toFixed(0)}%</span>
-              <span>PF {(wf?.profitFactor ?? 0).toFixed(2)}</span>
-              <span>Exp {(wf?.oosExpectancy ?? 0).toFixed(3)}R</span>
-              <span>MaxDD {(wf?.maxDrawdown ?? 0).toFixed(2)}</span>
-              <button className="border border-[#2EE6A6] px-2 text-[#2EE6A6]" onClick={onRun}>
-                Run Walk-Forward
-              </button>
-            </div>
-            <EquitySvg points={wf?.equity ?? []} />
-          </div>
-        )}
-        {dock === 'History' && (
-          <table className="w-full text-left">
-            <thead className="text-[#9AA3AB]">
-              <tr className="h-6">
-                {['Time', 'Symbol', 'Entry', 'Exit', 'Lev', 'Fees', 'PnL', 'R', 'Reason'].map((h) => (
-                  <th key={h} className="px-2 font-normal">
-                    {h}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {book.history.map((t) => (
-                <tr key={t.id} className="h-6 border-t border-[#232A33]">
-                  <td className="px-2">{new Date(t.closedAt).toISOString().slice(11, 19)}</td>
-                  <td>{t.sym}</td>
-                  <td>{t.entry.toFixed(2)}</td>
-                  <td>{t.exit.toFixed(2)}</td>
-                  <td>{t.leverage}x</td>
-                  <td>{t.fees.toFixed(2)}</td>
-                  <td>{t.pnl.toFixed(2)}</td>
-                  <td>{t.rMultiple.toFixed(2)}</td>
-                  <td>{t.reason}</td>
-                </tr>
-              ))}
-              {!book.history.length && (
-                <tr className="h-6">
-                  <td className="px-2 text-[#9AA3AB]" colSpan={9}>
-                    No closed paper trades.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        )}
-        {dock === 'Performance' && (
-          <div className="px-2 py-1">
-            <div className="grid grid-cols-4 gap-2">
-              {[
-                ['Day', periodPnl(book.history, 86400000)],
-                ['Week', periodPnl(book.history, 7 * 86400000)],
-                ['Month', periodPnl(book.history, 30 * 86400000)],
-                ['All', periodPnl(book.history, null)],
-              ].map(([label, value]) => (
-                <div key={String(label)} className="border border-[#232A33] p-2">
-                  <div className="text-[#9AA3AB]">{label}</div>
-                  <div className="num">{Number(value).toFixed(2)}</div>
-                </div>
-              ))}
-            </div>
-            <EquitySvg points={equityCurve(book)} />
-            <div className="mt-1 text-[#9AA3AB]">
-              Regime PnL{' '}
-              {Object.entries(
-                book.history.reduce<Record<string, number>>((acc, t) => {
-                  acc[t.regime || '—'] = (acc[t.regime || '—'] ?? 0) + t.pnl
-                  return acc
-                }, {}),
-              )
-                .map(([k, v]) => `${k} ${v.toFixed(1)}`)
-                .join(' · ') || '—'}
-            </div>
-          </div>
-        )}
-        {dock === 'Kill Switch' && (
-          <div className="px-2 py-1">
-            <Meter label="Daily loss" value={day} limit={settings.dailyLock} />
-            <Meter label="Weekly" value={week} limit={-5} />
-            <Meter label="Correlated open risk" value={openRisk} limit={1.5} invert />
-            <Meter label="Max leverage" value={settings.maxLev} limit={50} invert />
-            <div className="mt-1 text-[#F5B041]">{book.locked ? 'Locked. Unlock to resume paper execution.' : 'Armed'}</div>
-            <button className="relative mt-1 h-11 overflow-hidden border border-[#FF5A5F] px-3 text-[#FF5A5F]" onMouseDown={onKill} onMouseUp={onCancel} onTouchStart={onKill} onTouchEnd={onCancel}>
-              <span className="absolute inset-y-0 left-0 bg-[#FF5A5F]/20" style={{ width: `${holdPct}%` }} />
-              <span className="relative">Hold STOP ALL</span>
-            </button>
-            {book.locked ? (
-              <button className="ml-2 h-11 border border-[#232A33] px-3" onClick={onUnlock}>
-                Unlock
-              </button>
-            ) : null}
-          </div>
-        )}
-      </div>
-    </section>
-  )
-}
-
-function Meter({ label, value, limit, invert = false }: { label: string; value: number; limit: number; invert?: boolean }) {
-  const pct = invert ? Math.min(100, (Math.abs(value) / Math.abs(limit || 1)) * 100) : Math.min(100, (Math.abs(Math.min(0, value)) / Math.abs(limit || 1)) * 100)
-  return (
-    <div className="mb-1">
-      <div className="flex h-6 items-center justify-between">
-        <span>{label}</span>
-        <span className="num">
-          {value.toFixed(2)} / {limit}
-        </span>
-      </div>
-      <div className="h-1 bg-[#232A33]">
-        <div className="h-1 bg-[#F5B041]" style={{ width: `${pct}%` }} />
-      </div>
+        )
+      })}
+      {view === 'Open' && !book.positions.length ? <p className="text-sm text-[#8A94A6]">No open paper positions.</p> : null}
+      {view === 'History' && <HistoryList book={book} />}
+      {view === 'Performance' && <div className="rounded-2xl bg-[#111620] p-4 text-sm">Realized {periodPnl(book.history, null).toFixed(2)}</div>}
     </div>
   )
 }
 
-function EquitySvg({ points }: { points: number[] }) {
-  if (points.length < 2) return <div className="h-16 text-[#9AA3AB]">Equity curve pending</div>
-  const min = Math.min(...points)
-  const max = Math.max(...points)
+function HistoryList({ book }: { book: PaperBook }) {
+  return <div className="space-y-2">{book.history.map((t) => <div key={t.id} className="rounded-xl bg-[#171E2B] px-3 py-2 text-xs"><div className="flex justify-between"><span>{t.sym} {t.side}</span><span className="num">{t.pnl.toFixed(2)}</span></div></div>)}{!book.history.length ? <p className="text-sm text-[#8A94A6]">No closed trades yet.</p> : null}</div>
+}
+
+function BrainPanel({ council, gates, setup, wf, onRun }: { council: AgentVerdict[]; gates: GateResult[]; setup: SetupRecord | null; wf: WalkForwardResult | null; onRun: () => void }) {
+  const bias = council.reduce((s, a) => s + (a.abstain ? 0 : a.stance), 0)
+  return (
+    <div className="space-y-3">
+      <div className="rounded-2xl border border-white/7 bg-[#111620] p-4">
+        <div className="text-xl font-semibold">{bias > 0.15 ? 'Bullish' : bias < -0.15 ? 'Bearish' : 'Neutral'}</div>
+        <div className="text-sm text-[#8A94A6]">Governor {setup?.governor?.action ?? '—'}</div>
+        <div className="mt-2 flex flex-wrap gap-1">{gates.map((g) => <span key={g.id} className={`rounded-full px-2 py-1 text-[11px] ${g.status === 'pass' ? 'bg-[#00D084]/12 text-[#00D084]' : g.status === 'shrink' ? 'bg-[#F5A623]/12 text-[#F5A623]' : 'bg-[#FF4D6A]/12 text-[#FF4D6A]'}`}>{g.status === 'pass' ? 'Pass' : g.status === 'shrink' ? 'Resize' : 'Block'}</span>)}</div>
+      </div>
+      {council.map((agent) => (
+        <div key={agent.agent} className="rounded-2xl border border-white/7 bg-[#111620] p-4">
+          <div className="text-sm font-semibold">{agent.agent === 'Regime & Volatility' ? 'Volatility & Regime' : agent.agent === 'Funding Contrarian' ? 'Funding & Sentiment' : agent.agent}</div>
+          <div className="mt-2 h-2 rounded-full bg-[#171E2B]"><div className={`h-2 rounded-full ${agent.stance >= 0 ? 'bg-[#00D084]' : 'bg-[#FF4D6A]'}`} style={{ width: `${((agent.stance + 1) / 2) * 100}%` }} /></div>
+          <p className="mt-2 text-xs">{reading(agent)}</p>
+          <p className="mt-1 text-xs text-[#8A94A6]">{agent.falsifier}</p>
+        </div>
+      ))}
+      <BacktestCard wf={wf} onRun={onRun} />
+    </div>
+  )
+}
+
+function reading(agent: AgentVerdict): string {
+  if (agent.agent === 'Order Flow') return agent.abstain ? 'Order book is not healthy enough to vote.' : `Order book lean is ${agent.stance >= 0 ? 'bid-heavy' : 'ask-heavy'}.`
+  if (agent.agent === 'HTF Structure') return `Distance to key level: $${Math.abs(agent.evidence[0]?.value ?? 0).toFixed(0)}.`
+  if (agent.agent === 'Regime & Volatility') return `Trend strength: ADX ${(agent.evidence[0]?.value ?? 0).toFixed(0)}.`
+  return `Funding: ${((agent.evidence[0]?.value ?? 0) * 100).toFixed(2)}%.`
+}
+
+function BacktestCard({ wf, onRun }: { wf: WalkForwardResult | null; onRun: () => void }) {
+  const pts = wf?.equity ?? []
+  const min = Math.min(...pts, 0)
+  const max = Math.max(...pts, 1)
   const span = max - min || 1
-  const d = points
-    .map((p, i) => `${i === 0 ? 'M' : 'L'} ${(i / (points.length - 1)) * 320} ${60 - ((p - min) / span) * 52}`)
-    .join(' ')
+  const line = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${(i / Math.max(pts.length - 1, 1)) * 320} ${70 - ((p - min) / span) * 56}`).join(' ')
   return (
-    <svg viewBox="0 0 320 64" className="mt-1 h-16 w-full">
-      <path d={d} fill="none" stroke="#2EE6A6" strokeWidth="1.5" />
-    </svg>
+    <div className="rounded-2xl border border-white/7 bg-[#111620] p-4">
+      <div className="flex justify-between"><span className="font-semibold">Walk-forward lab</span><span className="text-xs">{wf?.quarantined ? 'Quarantined' : wf?.stage ?? 'Paper'}</span></div>
+      {pts.length > 1 ? <svg viewBox="0 0 320 80" className="mt-3 h-20 w-full"><path d={`${line} L 320 80 L 0 80 Z`} fill="rgba(0,208,132,0.16)" /><path d={line} fill="none" stroke="#00D084" strokeWidth="2" /></svg> : <p className="mt-2 text-xs text-[#8A94A6]">Run the test to draw the equity curve.</p>}
+      <div className="num mt-2 grid grid-cols-4 gap-2 text-[11px] text-[#8A94A6]"><span>Win {((wf?.winRate ?? 0) * 100).toFixed(0)}%</span><span>PF {(wf?.profitFactor ?? 0).toFixed(2)}</span><span>Exp {(wf?.oosExpectancy ?? 0).toFixed(2)}</span><span>DD {(wf?.maxDrawdown ?? 0).toFixed(1)}</span></div>
+      <button className="mt-3 h-10 w-full rounded-xl bg-[#00D084] text-sm font-semibold text-[#080B10]" onClick={onRun}>Run Walk-Forward Test</button>
+    </div>
   )
 }
 
-function equityCurve(book: PaperBook): number[] {
-  let eq = book.startEquity
-  const pts = [eq]
-  for (const t of [...book.history].reverse()) {
-    eq += t.pnl
-    pts.push(eq)
-  }
-  return pts
+function NewsPanel({ news }: { news: NewsHeadline[] }) {
+  const radar = macroRadar()
+  return (
+    <div className="space-y-3">
+      <div className="rounded-2xl border border-white/7 bg-[#111620] p-4">
+        <div className="font-semibold">Economic event radar</div>
+        {radar.map((e) => <div key={e.name} className="mt-2 text-xs"><div className="font-medium">{e.name} · {e.when}</div><div className="text-[#8A94A6]">BTC: {e.btc}. Gold: {e.gold}.</div></div>)}
+      </div>
+      <div className="rounded-2xl border border-white/7 bg-[#111620] p-4">
+        <div className="font-semibold">Live headlines</div>
+        {news.slice(0, 8).map((n) => (
+          <a key={n.id} href={n.url} target="_blank" rel="noreferrer" className="mt-3 block">
+            <div className="flex gap-1 text-[11px]"><span className="rounded-full bg-[#171E2B] px-2 py-0.5">{n.tag}</span><span className={`rounded-full px-2 py-0.5 ${n.sentiment === 'Bullish' ? 'bg-[#00D084]/12 text-[#00D084]' : n.sentiment === 'Bearish' ? 'bg-[#FF4D6A]/12 text-[#FF4D6A]' : 'bg-[#171E2B] text-[#8A94A6]'}`}>{n.sentiment}</span><span className="text-[#8A94A6]">{new Date(n.publishedAt).toISOString().slice(11, 16)}</span></div>
+            <div className="mt-1 text-sm">{n.title}</div>
+            <div className="text-[11px] text-[#8A94A6]">{n.source}</div>
+          </a>
+        ))}
+        {!news.length ? <p className="mt-2 text-xs text-[#8A94A6]">News tape unavailable. The radar still shows the macro windows.</p> : null}
+      </div>
+    </div>
+  )
+}
+
+function BotPanel({ bots, auto, onToggle }: { bots: BotReport[]; auto: Record<string, boolean>; onToggle: (id: string) => void }) {
+  return (
+    <div className="space-y-2">
+      {bots.map((bot) => (
+        <div key={bot.id} className="rounded-2xl border border-white/7 bg-[#111620] p-4">
+          <div className="flex items-center justify-between"><span className="font-semibold">{bot.id}</span><button className={`rounded-full px-2 py-1 text-[11px] ${auto[bot.id] ? 'bg-[#00D084]/12 text-[#00D084]' : 'bg-[#171E2B]'}`} onClick={() => onToggle(bot.id)}>Paper Auto {auto[bot.id] ? 'ON' : 'OFF'}</button></div>
+          <p className="mt-1 text-xs text-[#8A94A6]">{bot.horizon} · {bot.thesis}</p>
+          <div className="num mt-2 grid grid-cols-4 gap-2 text-[11px] text-[#8A94A6]"><span>{bot.stage}</span><span>Win {(bot.winRate * 100).toFixed(0)}%</span><span>PF {bot.profitFactor.toFixed(2)}</span><span>{bot.expectancy.toFixed(2)}R</span></div>
+          <p className="mt-1 text-[11px] text-[#8A94A6]">Quarantine if expectancy drops below zero. Signal {bot.signal}.</p>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function CompoundCard({ start, winRate, payoff, riskPct, leverage, equity }: { start: number; winRate: number; payoff: number; riskPct: number; leverage: number; equity: number }) {
+  const plan = compoundPlan({ start, target: 10000, days: 30, riskPct, leverage, winRate, payoff })
+  return (
+    <div className="rounded-2xl border border-white/7 bg-[#111620] p-4">
+      <div className="font-semibold">Compounding path</div>
+      <p className="mt-1 text-xs text-[#8A94A6]">Start ${start.toFixed(0)} · target $10,000 · 30 days. Live equity ${equity.toFixed(0)}.</p>
+      <p className="num mt-2 text-sm">Required daily rate {plan.required.toFixed(1)}%</p>
+      <p className="num text-sm">Simulated survival {(plan.survival * 100).toFixed(0)}%</p>
+      {plan.warnings.map((w) => <p key={w} className="mt-1 text-xs text-[#F5A623]">{w}</p>)}
+    </div>
+  )
+}
+
+function IndicatorSheet({ overlays, setOverlays, showSub, setShowSub }: { overlays: OverlayFlags; setOverlays: (fn: (prev: OverlayFlags) => OverlayFlags) => void; showSub: boolean; setShowSub: (v: boolean) => void }) {
+  return (
+    <div className="flex flex-wrap gap-2 rounded-2xl border border-white/7 bg-[#111620] p-3">
+      {([['poc', 'POC / VA'], ['fvg', 'FVG'], ['ob', 'Order blocks'], ['liq', 'Swings']] as const).map(([key, label]) => (
+        <button key={key} onClick={() => setOverlays((prev) => ({ ...prev, [key]: !prev[key] }))} className={`rounded-full px-3 py-1 text-xs ${overlays[key] ? 'bg-[#00D084]/12 text-[#00D084]' : 'bg-[#171E2B] text-[#8A94A6]'}`}>{label}</button>
+      ))}
+      <button onClick={() => setShowSub(!showSub)} className={`rounded-full px-3 py-1 text-xs ${showSub ? 'bg-[#00D084]/12 text-[#00D084]' : 'bg-[#171E2B] text-[#8A94A6]'}`}>CVD / OI</button>
+    </div>
+  )
+}
+
+function TabIcon({ active }: { tab: string; active: boolean }) {
+  const stroke = active ? '#00D084' : '#8A94A6'
+  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={stroke} strokeWidth="1.8"><circle cx="12" cy="12" r="7" /></svg>
 }
