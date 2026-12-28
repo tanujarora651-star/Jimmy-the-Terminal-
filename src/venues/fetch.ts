@@ -28,6 +28,8 @@ export interface VenueSnapshot {
   trades: { price: number; qty: number; side: 'buy' | 'sell'; time: number }[]
   funding: number
   oi: number
+  oiHist: { time: number; value: number }[]
+  fundingHist: { time: number; value: number }[]
   cvd: number
   liquidations: { price: number; qty: number; side: 'buy' | 'sell' }[]
   ts: number
@@ -39,6 +41,75 @@ function parseBinanceKlines(raw: unknown): Candle[] {
     const r = row as (string | number)[]
     return { time: Number(r[0]), open: Number(r[1]), high: Number(r[2]), low: Number(r[3]), close: Number(r[4]), volume: Number(r[5]) }
   })
+}
+
+function toMs(time: number): number {
+  return time > 0 && time < 1e12 ? time * 1000 : time
+}
+
+function cleanHist(rows: { time: number; value: number }[]): { time: number; value: number }[] {
+  const map = new Map<number, number>()
+  for (const row of rows) {
+    const time = toMs(row.time)
+    if (time && Number.isFinite(row.value)) map.set(time, row.value)
+  }
+  return [...map.entries()].sort((a, b) => a[0] - b[0]).map(([time, value]) => ({ time, value }))
+}
+
+async function loadOiHist(sym: Sym): Promise<{ time: number; value: number }[]> {
+  const symbol = SYMBOLS[sym].binance
+  const gate = `${sym}_USDT`
+  const attempts = [
+    `https://www.binance.com/futures/data/openInterestHist?symbol=${symbol}&period=15m&limit=60`,
+    `https://api.bybit.com/v5/market/open-interest?category=linear&symbol=${SYMBOLS[sym].bybit}&intervalTime=15min&limit=60`,
+    `https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history?instId=${SYMBOLS[sym].okx}&period=15m`,
+    `https://api.gateio.ws/api/v4/futures/usdt/contract_stats?contract=${gate}&interval=15m&limit=60`,
+  ]
+  for (const url of attempts) {
+    try {
+      const raw = await getJson<unknown>(url)
+      if (Array.isArray(raw)) {
+        const rows = raw.map((row) => {
+          const r = row as { timestamp?: number; time?: number; sumOpenInterest?: string; open_interest?: number }
+          return { time: Number(r.timestamp ?? r.time), value: Number(r.sumOpenInterest ?? r.open_interest) }
+        })
+        const cleaned = cleanHist(rows)
+        if (cleaned.length) return cleaned
+      }
+      const obj = raw as { data?: string[][]; result?: { list?: { timestamp: string; openInterest: string }[] } }
+      if (obj.data?.length) {
+        const cleaned = cleanHist(obj.data.map((r) => ({ time: Number(r[0]), value: Number(r[2] ?? r[1]) })))
+        if (cleaned.length) return cleaned
+      }
+      if (obj.result?.list?.length) {
+        const cleaned = cleanHist(obj.result.list.map((r) => ({ time: Number(r.timestamp), value: Number(r.openInterest) })))
+        if (cleaned.length) return cleaned
+      }
+    } catch {
+      /* next venue history */
+    }
+  }
+  return []
+}
+
+async function loadFundingHist(sym: Sym): Promise<{ time: number; value: number }[]> {
+  try {
+    const rows = await getJson<{ fundingTime: number; fundingRate: string }[]>(`https://www.binance.com/fapi/v1/fundingRate?symbol=${SYMBOLS[sym].binance}&limit=40`)
+    if (Array.isArray(rows) && rows.length) return cleanHist(rows.map((r) => ({ time: Number(r.fundingTime), value: Number(r.fundingRate) })))
+  } catch {
+    /* fallback */
+  }
+  try {
+    const raw = await getJson<{ data?: { fundingTime: string; fundingRate: string }[] }>(`https://www.okx.com/api/v5/public/funding-rate-history?instId=${SYMBOLS[sym].okx}&limit=40`)
+    return cleanHist((raw.data ?? []).map((r) => ({ time: Number(r.fundingTime), value: Number(r.fundingRate) })))
+  } catch {
+    return []
+  }
+}
+
+async function withHistory(snap: VenueSnapshot): Promise<VenueSnapshot> {
+  const [oiHist, fundingHist] = await Promise.all([loadOiHist(snap.sym), loadFundingHist(snap.sym)])
+  return { ...snap, oiHist, fundingHist }
 }
 
 async function binancePerp(sym: Sym): Promise<VenueSnapshot> {
@@ -68,6 +139,8 @@ async function binancePerp(sym: Sym): Promise<VenueSnapshot> {
         trades: mapped,
         funding: Number(prem.lastFundingRate),
         oi: Number(oi.openInterest),
+        oiHist: [],
+        fundingHist: [],
         cvd: mapped.reduce((s, t) => s + (t.side === 'buy' ? t.qty : -t.qty), 0),
         liquidations: [],
         ts: Date.now(),
@@ -104,6 +177,8 @@ async function okxPerp(sym: Sym): Promise<VenueSnapshot> {
     trades: mapped,
     funding: Number(fund.data?.[0]?.fundingRate ?? 0),
     oi: Number(oi.data?.[0]?.oiCcy ?? 0),
+    oiHist: [],
+    fundingHist: [],
     cvd: mapped.reduce((s, t) => s + (t.side === 'buy' ? t.qty : -t.qty), 0),
     liquidations: [],
     ts: Date.now(),
@@ -126,6 +201,8 @@ async function bybitPerp(sym: Sym): Promise<VenueSnapshot> {
     trades: [],
     funding: 0,
     oi: 0,
+    oiHist: [],
+    fundingHist: [],
     cvd: 0,
     liquidations: [],
     ts: Date.now(),
@@ -148,6 +225,8 @@ async function binanceSpot(sym: Sym): Promise<VenueSnapshot> {
     trades: [],
     funding: 0,
     oi: 0,
+    oiHist: [],
+    fundingHist: [],
     cvd: 0,
     liquidations: [],
     ts: Date.now(),
@@ -159,7 +238,7 @@ export async function loadVenue(sym: Sym): Promise<VenueSnapshot> {
   let last = 'no venue'
   for (const tier of tiers) {
     try {
-      return await tier(sym)
+      return await withHistory(await tier(sym))
     } catch (err) {
       last = err instanceof Error ? err.message : String(err)
     }

@@ -20,6 +20,9 @@ export interface SetupRecord {
   gates: GateResult[]
   governor: GovernorResult | null
   evidenceLabel: string
+  blockReason: string
+  netRR: number
+  regime: string
 }
 
 export function buildSetup(opts: {
@@ -33,6 +36,7 @@ export function buildSetup(opts: {
   similarCount: number
   gates: GateResult[]
   governor: GovernorResult | null
+  regime: string
 }): SetupRecord | null {
   const candles = opts.candles
   const last = candles.at(-1)
@@ -50,17 +54,19 @@ export function buildSetup(opts: {
     opts.side === 'LONG'
       ? [entry + risk * 1.2, entry + risk * 2, entry + risk * 3]
       : [entry - risk * 1.2, entry - risk * 2, entry - risk * 3]
-  const tps: [number, number, number] = [
+  const drafted = [
     magnets[0] ? (opts.side === 'LONG' ? Math.min(raw[0], magnets[0] - opts.spread) : Math.max(raw[0], magnets[0] + opts.spread)) : raw[0],
     magnets[1] ?? raw[1],
     magnets[2] ?? raw[2],
-  ]
+  ].sort((a, b) => (opts.side === 'LONG' ? a - b : b - a))
+  const tps: [number, number, number] = [drafted[0]!, drafted[1]!, drafted[2]!]
   const grossTp1 = Math.abs(tps[0] - entry) / risk
   const cost = ((opts.feeBps + opts.slipBps) / 10000) * 2 * entry
   const blended = tps[0] * 0.4 + tps[1] * 0.35 + tps[2] * 0.25
   const net = (Math.abs(blended - entry) - cost - Math.abs(opts.funding) * entry) / risk
-  if (grossTp1 < 1 || net < 1.3) return null
-  const blocked = opts.gates.some((g) => g.status === 'block')
+  const gateBlock = opts.gates.find((g) => g.status === 'block')
+  const blocked = Boolean(gateBlock) || grossTp1 < 1 || net < 1.3 || opts.governor?.action === 'VETO'
+  const blockReason = gateBlock?.reason ?? (grossTp1 < 1 || net < 1.3 ? 'TP1 below 1.0R gross or 1.3R net' : opts.governor?.action === 'VETO' ? opts.governor.reasons[0] ?? 'Governor veto' : '')
   return {
     id: `${opts.sym}_${last.time}_${opts.side}`,
     hash: '',
@@ -75,11 +81,14 @@ export function buildSetup(opts: {
     gates: opts.gates,
     governor: opts.governor,
     evidenceLabel: opts.similarCount < 100 ? 'Not enough evidence' : `${opts.similarCount} similar setups`,
+    blockReason,
+    netRR: net,
+    regime: opts.regime,
   }
 }
 
 export function advanceSetup(setup: SetupRecord, price: number, now: number): SetupRecord {
-  if (setup.state === 'CLOSED' || setup.state === 'EXPIRED' || setup.state === 'INVALIDATED') return setup
+  if (setup.blockReason || setup.state === 'CLOSED' || setup.state === 'EXPIRED' || setup.state === 'INVALIDATED') return setup
   let state: SetupState = setup.state
   if (now - setup.createdAt > 16 * 15 * 60_000) state = 'EXPIRED'
   else if (setup.side === 'LONG' ? price <= setup.sl : price >= setup.sl) state = 'INVALIDATED'
