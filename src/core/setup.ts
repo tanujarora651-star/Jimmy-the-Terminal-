@@ -21,8 +21,11 @@ export interface SetupRecord {
   governor: GovernorResult | null
   evidenceLabel: string
   blockReason: string
+  caution: string
+  status: 'ARMED' | 'WATCH' | 'VETO'
   netRR: number
   regime: string
+  liq: number
 }
 
 export function buildSetup(opts: {
@@ -65,15 +68,19 @@ export function buildSetup(opts: {
   const blended = tps[0] * 0.4 + tps[1] * 0.35 + tps[2] * 0.25
   const net = (Math.abs(blended - entry) - cost - Math.abs(opts.funding) * entry) / risk
   const gateBlock = opts.gates.find((g) => g.status === 'block')
-  const blocked = Boolean(gateBlock) || grossTp1 < 1 || net < 1.3 || opts.governor?.action === 'VETO'
-  const blockReason = gateBlock?.reason ?? (grossTp1 < 1 || net < 1.3 ? 'TP1 below 1.0R gross or 1.3R net' : opts.governor?.action === 'VETO' ? opts.governor.reasons[0] ?? 'Governor veto' : '')
+  const shrink = opts.gates.find((g) => g.status === 'shrink')
+  const hard = Boolean(gateBlock) || opts.governor?.action === 'VETO'
+  const watch = !hard && (Boolean(shrink) || grossTp1 < 1 || net < 1.3 || opts.governor?.action === 'RESIZE')
+  const blocked = hard
+  const blockReason = gateBlock?.reason ?? (opts.governor?.action === 'VETO' ? opts.governor.reasons[0] ?? 'Governor veto' : '')
+  const caution = shrink?.reason ?? (grossTp1 < 1 || net < 1.3 ? 'Net R:R is thin after costs.' : opts.governor?.action === 'RESIZE' ? opts.governor.reasons[0] ?? 'Governor resize' : '')
   return {
     id: `${opts.sym}_${last.time}_${opts.side}`,
     hash: '',
     createdAt: last.time,
     sym: opts.sym,
     side: opts.side,
-    state: blocked ? 'FORMING' : 'ARMED',
+    state: blocked ? 'FORMING' : watch ? 'FORMING' : 'ARMED',
     entry,
     sl,
     tps,
@@ -82,13 +89,16 @@ export function buildSetup(opts: {
     governor: opts.governor,
     evidenceLabel: opts.similarCount < 100 ? 'Not enough evidence' : `${opts.similarCount} similar setups`,
     blockReason,
+    caution,
+    status: hard ? 'VETO' : watch ? 'WATCH' : 'ARMED',
     netRR: net,
     regime: opts.regime,
+    liq: opts.governor ? (opts.side === 'LONG' ? entry * (1 - 1 / Math.max(1, opts.governor.leverage)) : entry * (1 + 1 / Math.max(1, opts.governor.leverage))) : entry,
   }
 }
 
 export function advanceSetup(setup: SetupRecord, price: number, now: number): SetupRecord {
-  if (setup.blockReason || setup.state === 'CLOSED' || setup.state === 'EXPIRED' || setup.state === 'INVALIDATED') return setup
+  if (setup.status === 'VETO' || setup.state === 'CLOSED' || setup.state === 'EXPIRED' || setup.state === 'INVALIDATED') return setup
   let state: SetupState = setup.state
   if (now - setup.createdAt > 16 * 15 * 60_000) state = 'EXPIRED'
   else if (setup.side === 'LONG' ? price <= setup.sl : price >= setup.sl) state = 'INVALIDATED'

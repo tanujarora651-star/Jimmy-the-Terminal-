@@ -5,28 +5,51 @@ import {
   HistogramSeries,
   LineSeries,
   createChart,
+  createSeriesMarkers,
   type IChartApi,
   type ISeriesApi,
+  type ISeriesMarkersPluginApi,
+  type Time,
   type UTCTimestamp,
 } from 'lightweight-charts'
 import type { Candle } from '../core/events'
 import type { SetupRecord } from '../core/setup'
+import type { Block, Gap, Swing } from '../core/levels'
 import { SetupZones } from '../components/SetupZones'
+import { LevelBands } from '../components/LevelBands'
+
+export interface OverlayFlags {
+  poc: boolean
+  fvg: boolean
+  ob: boolean
+  setup: boolean
+  liq: boolean
+}
 
 export function ChartPane({
   candles,
   setup,
   profile,
+  gaps,
+  blocks,
+  swings,
+  liqPrices,
   cvd,
   oi,
   funding,
+  overlays,
 }: {
   candles: Candle[]
   setup: SetupRecord | null
   profile: { poc: number; vah: number; val: number } | null
+  gaps: Gap[]
+  blocks: Block[]
+  swings: Swing[]
+  liqPrices: number[]
   cvd: number[]
   oi: { time: number; value: number }[]
   funding: { time: number; value: number }[]
+  overlays: OverlayFlags
 }) {
   const wrap = useRef<HTMLDivElement>(null)
   const chartRef = useRef<IChartApi | null>(null)
@@ -35,42 +58,37 @@ export function ChartPane({
   const oiRef = useRef<ISeriesApi<'Line'> | null>(null)
   const fundRef = useRef<ISeriesApi<'Histogram'> | null>(null)
   const zonesRef = useRef<SetupZones | null>(null)
+  const bandsRef = useRef<LevelBands | null>(null)
+  const markersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null)
 
   useEffect(() => {
     if (!wrap.current) return
     const chart = createChart(wrap.current, {
-      layout: { background: { type: ColorType.Solid, color: '#121416' }, textColor: '#C5CDD4', fontFamily: 'IBM Plex Mono, monospace', fontSize: window.innerWidth < 768 ? 10 : 11 },
-      grid: { vertLines: { color: '#2A2E32' }, horzLines: { color: '#2A2E32' } },
-      rightPriceScale: { borderColor: '#2A2E32' },
-      timeScale: { borderColor: '#2A2E32', timeVisible: true },
+      layout: { background: { type: ColorType.Solid, color: '#0D1014' }, textColor: '#C5CDD4', fontFamily: 'IBM Plex Mono, monospace', fontSize: window.innerWidth < 768 ? 10 : 11 },
+      grid: { vertLines: { color: '#232A33' }, horzLines: { color: '#232A33' } },
+      rightPriceScale: { borderColor: '#232A33' },
+      timeScale: { borderColor: '#232A33', timeVisible: true },
       autoSize: true,
     })
     const candlesSeries = chart.addSeries(CandlestickSeries, {
-      upColor: '#3FB5A3',
-      downColor: '#E2603F',
-      wickUpColor: '#3FB5A3',
-      wickDownColor: '#E2603F',
+      upColor: '#2EE6A6',
+      downColor: '#FF5A5F',
+      wickUpColor: '#2EE6A6',
+      wickDownColor: '#FF5A5F',
       borderVisible: false,
-      autoscaleInfoProvider: (original: () => { priceRange: { minValue: number; maxValue: number } } | null) => {
-        const res = original()
-        const levels = [setup?.entry, setup?.sl].filter((v): v is number => typeof v === 'number')
-        if (!res?.priceRange || !levels.length) return res
-        return {
-          priceRange: {
-            minValue: Math.min(res.priceRange.minValue, ...levels),
-            maxValue: Math.max(res.priceRange.maxValue, ...levels),
-          },
-        }
-      },
     })
     const zones = new SetupZones()
+    const bands = new LevelBands()
     candlesSeries.attachPrimitive(zones)
+    candlesSeries.attachPrimitive(bands)
+    markersRef.current = createSeriesMarkers(candlesSeries, [])
     const cvdPane = chart.addPane()
     const oiPane = chart.addPane()
-    chart.panes()[0]?.setStretchFactor(0.7)
-    cvdPane.setStretchFactor(0.15)
-    oiPane.setStretchFactor(0.15)
-    const cvdSeries = cvdPane.addSeries(LineSeries, { color: '#3FB5A3', lineWidth: 1, priceLineVisible: false })
+    chart.panes()[0]?.setStretchFactor(0.68)
+    cvdPane.setStretchFactor(0.16)
+    oiPane.setStretchFactor(0.16)
+    const cvdSeries = cvdPane.addSeries(LineSeries, { color: '#2EE6A6', lineWidth: 1, priceLineVisible: false })
+    cvdSeries.createPriceLine({ price: 0, color: '#8B949E', lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: '' })
     const oiSeries = oiPane.addSeries(LineSeries, { color: '#8B949E', lineWidth: 2, priceLineVisible: false, lastValueVisible: false })
     const fundSeries = oiPane.addSeries(HistogramSeries, { priceLineVisible: false, priceScaleId: 'fund', base: 0 })
     oiPane.priceScale('fund').applyOptions({ scaleMargins: { top: 0.2, bottom: 0.1 } })
@@ -80,6 +98,7 @@ export function ChartPane({
     oiRef.current = oiSeries
     fundRef.current = fundSeries
     zonesRef.current = zones
+    bandsRef.current = bands
     return () => {
       chart.remove()
       chartRef.current = null
@@ -94,28 +113,48 @@ export function ChartPane({
     const times = candles.map((c) => Math.floor(c.time / 1000) as UTCTimestamp)
     cvdRef.current?.setData(times.map((time, i) => ({ time, value: cvd[i] ?? 0 })))
     const from = candles[0]!.time
-    const to = candles.at(-1)!.time + 15 * 60_000
+    const to = candles.at(-1)!.time + 4 * 60 * 60_000
     const oiLine = uniqueSeries(oi.filter((p) => p.time >= from && p.time <= to))
     oiRef.current?.setData(oiLine.length ? oiLine : uniqueSeries(candles.map((c) => ({ time: c.time, value: 0 }))))
     const fundLine = uniqueSeries(funding.filter((p) => p.time >= from && p.time <= to))
     fundRef.current?.setData(
       (fundLine.length ? fundLine : uniqueSeries([{ time: candles.at(-1)!.time, value: funding.at(-1)?.value ?? 0 }])).map((p) => ({
         ...p,
-        color: p.value >= 0 ? '#3FB5A3' : '#E2603F',
+        color: p.value >= 0 ? '#2EE6A6' : '#FF5A5F',
       })),
     )
-    if (setup) {
-      zonesRef.current?.setSpec({ createdAt: setup.createdAt, entry: setup.entry, sl: setup.sl, tp1: setup.tps[0] })
-      series.createPriceLine({ price: setup.entry, color: '#C5CDD4', lineWidth: 1, axisLabelVisible: true, title: window.innerWidth < 768 ? 'EN' : 'ENTRY' })
-      series.createPriceLine({ price: setup.sl, color: '#E2603F', lineWidth: 1, axisLabelVisible: true, title: 'SL' })
+    if (overlays.setup && setup) {
+      zonesRef.current?.setSpec({ createdAt: setup.createdAt, entry: setup.entry, sl: setup.sl, tp1: setup.tps[0], tp2: setup.tps[1], tp3: setup.tps[2] })
+      series.createPriceLine({ price: setup.entry, color: '#C5CDD4', lineWidth: 1, axisLabelVisible: true, title: 'ENTRY' })
+      series.createPriceLine({ price: setup.sl, color: '#FF5A5F', lineWidth: 1, axisLabelVisible: true, title: 'SL' })
+      series.createPriceLine({ price: setup.tps[0], color: '#2EE6A6', lineWidth: 1, axisLabelVisible: false, title: 'TP1' })
     } else zonesRef.current?.setSpec(null)
-    if (profile) {
-      series.createPriceLine({ price: profile.poc, color: '#E0A526', lineWidth: 1, axisLabelVisible: true, title: 'POC' })
+    if (overlays.poc && profile) {
+      series.createPriceLine({ price: profile.poc, color: '#F5B041', lineWidth: 1, axisLabelVisible: true, title: 'POC' })
       series.createPriceLine({ price: profile.vah, color: '#8B949E', lineWidth: 1, axisLabelVisible: false, title: '' })
       series.createPriceLine({ price: profile.val, color: '#8B949E', lineWidth: 1, axisLabelVisible: false, title: '' })
     }
+    if (overlays.liq) {
+      for (const px of liqPrices) series.createPriceLine({ price: px, color: '#F5B041', lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: '' })
+    }
+    const bands = [
+      ...(overlays.fvg ? gaps.filter((g) => !g.expired).slice(-4).map((g) => ({ top: g.top, bottom: g.bottom, color: g.side === 'bull' ? 'rgba(46,230,166,0.10)' : 'rgba(255,90,95,0.10)' })) : []),
+      ...(overlays.ob ? blocks.filter((b) => !b.expired).slice(-4).map((b) => ({ top: b.top, bottom: b.bottom, color: b.side === 'bull' ? 'rgba(46,230,166,0.14)' : 'rgba(255,90,95,0.14)' })) : []),
+    ]
+    bandsRef.current?.setBands(bands)
+    markersRef.current?.setMarkers(
+      overlays.liq
+        ? swings.slice(-6).map((s) => ({
+            time: Math.floor(s.time / 1000) as UTCTimestamp,
+            position: s.kind === 'high' ? 'aboveBar' : 'belowBar',
+            color: '#F5B041',
+            shape: s.kind === 'high' ? 'arrowDown' : 'arrowUp',
+            text: s.kind === 'high' ? 'LH' : 'LL',
+          }))
+        : [],
+    )
     chartRef.current?.timeScale().fitContent()
-  }, [candles, setup, profile, cvd, oi, funding])
+  }, [candles, setup, profile, gaps, blocks, swings, liqPrices, cvd, oi, funding, overlays])
 
   return <div ref={wrap} className="h-full w-full" />
 }

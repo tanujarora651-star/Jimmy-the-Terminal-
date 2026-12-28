@@ -14,6 +14,8 @@ interface ZoneSpec {
   entry: number
   sl: number
   tp1: number
+  tp2?: number
+  tp3?: number
 }
 
 class ZoneRenderer implements IPrimitivePaneRenderer {
@@ -32,6 +34,8 @@ class ZoneRenderer implements IPrimitivePaneRenderer {
       const entryY = series.priceToCoordinate(spec.entry)
       const slY = series.priceToCoordinate(spec.sl)
       const tpY = series.priceToCoordinate(spec.tp1)
+      const tp2Y = spec.tp2 != null ? series.priceToCoordinate(spec.tp2) : null
+      const tp3Y = spec.tp3 != null ? series.priceToCoordinate(spec.tp3) : null
       if (entryY == null || slY == null) return
       const left = Math.max(0, (x ?? 0) * scope.horizontalPixelRatio)
       const right = scope.bitmapSize.width
@@ -42,8 +46,10 @@ class ZoneRenderer implements IPrimitivePaneRenderer {
         ctx.fillStyle = color
         ctx.fillRect(left, top, Math.max(0, right - left), height)
       }
-      paint(entryY, slY, 'rgba(240,82,95,0.10)')
-      if (tpY != null) paint(entryY, tpY, 'rgba(46,189,133,0.10)')
+      paint(entryY, slY, 'rgba(255,90,95,0.12)')
+      if (tpY != null) paint(entryY, tpY, 'rgba(46,230,166,0.10)')
+      if (tpY != null && tp2Y != null) paint(tpY, tp2Y, 'rgba(46,230,166,0.07)')
+      if (tp2Y != null && tp3Y != null) paint(tp2Y, tp3Y, 'rgba(46,230,166,0.05)')
     })
   }
 }

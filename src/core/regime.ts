@@ -80,5 +80,5 @@ export function classifyRegime(input: RegimeInput): RegimeResult {
   if (adx14 < 20 && er20 < 0.25 && inValue >= 0.7) {
     return { name: 'Range', reason: 'Low ADX, low efficiency, closes inside value.', allowEntries: true, sizeMult: 1 }
   }
-  return { name: 'Neutral', reason: 'No regime rule cleared.', allowEntries: false, sizeMult: 0 }
+  return { name: 'Neutral', reason: 'No regime rule cleared. Entries stay reduced.', allowEntries: true, sizeMult: 0.5 }
 }

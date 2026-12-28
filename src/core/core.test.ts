@@ -57,4 +57,25 @@ test('random-entry walk-forward returns a finite sample label', () => {
   assert.ok(Number.isFinite(result.oosExpectancy))
   assert.ok(result.trades > 0)
   assert.equal(result.label, 'Not enough evidence')
+  assert.ok(result.equity.length > 1)
+  assert.ok(result.winRate >= 0 && result.winRate <= 1)
+})
+
+test('paper book opens and closes a stop', async () => {
+  const { closePaper, emptyBook, openPaper } = await import('./paper.ts')
+  const opened = openPaper(emptyBook(), {
+    id: 't1',
+    sym: 'BTC',
+    side: 'LONG',
+    entry: 100,
+    qty: 1,
+    leverage: 5,
+    sl: 99,
+    tps: [102, 103, 104],
+    openedAt: 1,
+    riskUsd: 50,
+  })
+  const closed = closePaper(opened, 't1', 99, 'SL', 'Trend')
+  assert.equal(closed.positions.length, 0)
+  assert.equal(closed.history[0]?.reason, 'SL')
 })

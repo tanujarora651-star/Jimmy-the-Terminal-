@@ -1,19 +1,21 @@
 @import "tailwindcss";
 
 :root {
-  --bg: #121416;
-  --line: #2A2E32;
+  --bg: #0D1014;
+  --panel: #13171D;
+  --line: #232A33;
   --text: #E6E8EA;
   --muted: #9AA3AB;
-  --long: #3FB5A3;
-  --short: #E2603F;
-  --warn: #E0A526;
+  --long: #2EE6A6;
+  --short: #FF5A5F;
+  --warn: #F5B041;
 }
 
 html, body, #root {
   min-height: 100%;
-  background: #121416;
+  background: #0D1014;
   color: #E6E8EA;
+  overflow-x: hidden;
 }
 
 body {

@@ -15,6 +15,8 @@ export interface GovernorInput {
   stop: number
   side: 'LONG' | 'SHORT'
   requestedLeverage: number
+  maxLeverage?: number
+  riskPctOverride?: number
   regime: 'Trend' | 'Range' | 'Volatility Expansion' | 'Illiquid-Event' | 'Neutral'
   openRiskPct: number
   correlatedSameDirection: boolean
@@ -23,6 +25,7 @@ export interface GovernorInput {
   peakDrawdownPct: number
   lossStreak: number
   paperOnly: boolean
+  dailyLockPct?: number
 }
 
 export interface GovernorResult {
@@ -39,7 +42,7 @@ const REGIME_CAP: Record<GovernorInput['regime'], number> = {
   Range: 15,
   'Volatility Expansion': 5,
   'Illiquid-Event': 1,
-  Neutral: 1,
+  Neutral: 10,
 }
 
 export function liquidationPrice(entry: number, leverage: number, side: 'LONG' | 'SHORT'): number {
@@ -51,14 +54,18 @@ export function liquidationPrice(entry: number, leverage: number, side: 'LONG' |
 export function govern(input: GovernorInput): GovernorResult {
   const reasons: string[] = []
   let action: GovernorAction = 'APPROVE'
-  const riskPct = input.regime === 'Volatility Expansion' ? 0.25 : 0.5
-  if (input.regime === 'Illiquid-Event' || input.regime === 'Neutral') {
+  const riskPct = input.riskPctOverride ?? (input.regime === 'Volatility Expansion' ? 0.25 : 0.5)
+  if (input.regime === 'Illiquid-Event') {
     action = 'VETO'
-    reasons.push('Regime does not allow new entries.')
+    reasons.push('Illiquid spread or event lock.')
+  } else if (input.regime === 'Neutral') {
+    action = 'RESIZE'
+    reasons.push('Neutral regime uses reduced size.')
   }
-  if (input.dayPnlPct <= -2) {
+  const dailyLock = input.dailyLockPct ?? -2
+  if (input.dayPnlPct <= dailyLock) {
     action = 'VETO'
-    reasons.push('Daily loss lock at -2%.')
+    reasons.push(`Daily loss lock at ${dailyLock}%.`)
   }
   if (input.weekPnlPct <= -5) {
     action = 'VETO'
@@ -73,8 +80,9 @@ export function govern(input: GovernorInput): GovernorResult {
     action = 'VETO'
     reasons.push('Stop distance is zero.')
   }
-  let leverage = Math.min(50, Math.max(1, input.requestedLeverage), REGIME_CAP[input.regime])
-  if (input.requestedLeverage > 50) reasons.push('Requested leverage capped at the 50x ceiling.')
+  const ceiling = Math.min(50, input.maxLeverage ?? 50)
+  let leverage = Math.min(ceiling, Math.max(1, input.requestedLeverage), REGIME_CAP[input.regime] === 1 && input.regime === 'Neutral' ? ceiling : REGIME_CAP[input.regime])
+  if (input.requestedLeverage > ceiling) reasons.push(`Requested leverage capped at the ${ceiling}x ceiling.`)
   for (let lev = leverage; lev >= 1; lev--) {
     const liq = liquidationPrice(input.entry, lev, input.side)
     if (Math.abs(input.entry - liq) >= 2 * stopDist) {
