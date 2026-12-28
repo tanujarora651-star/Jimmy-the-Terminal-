@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   CandlestickSeries,
   ColorType,
@@ -27,6 +27,7 @@ export interface OverlayFlags {
 }
 
 export function ChartPane({
+  chartKey,
   candles,
   setup,
   profile,
@@ -38,7 +39,9 @@ export function ChartPane({
   oi,
   funding,
   overlays,
+  showSubPanes,
 }: {
+  chartKey: string
   candles: Candle[]
   setup: SetupRecord | null
   profile: { poc: number; vah: number; val: number } | null
@@ -50,6 +53,7 @@ export function ChartPane({
   oi: { time: number; value: number }[]
   funding: { time: number; value: number }[]
   overlays: OverlayFlags
+  showSubPanes: boolean
 }) {
   const wrap = useRef<HTMLDivElement>(null)
   const chartRef = useRef<IChartApi | null>(null)
@@ -60,6 +64,8 @@ export function ChartPane({
   const zonesRef = useRef<SetupZones | null>(null)
   const bandsRef = useRef<LevelBands | null>(null)
   const markersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null)
+  const loadedKeyRef = useRef('')
+  const [resetTick, setResetTick] = useState(0)
 
   useEffect(() => {
     if (!wrap.current) return
@@ -68,6 +74,8 @@ export function ChartPane({
       grid: { vertLines: { color: '#232A33' }, horzLines: { color: '#232A33' } },
       rightPriceScale: { borderColor: '#232A33' },
       timeScale: { borderColor: '#232A33', timeVisible: true },
+      handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+      handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true },
       autoSize: true,
     })
     const candlesSeries = chart.addSeries(CandlestickSeries, {
@@ -82,47 +90,102 @@ export function ChartPane({
     candlesSeries.attachPrimitive(zones)
     candlesSeries.attachPrimitive(bands)
     markersRef.current = createSeriesMarkers(candlesSeries, [])
-    const cvdPane = chart.addPane()
-    const oiPane = chart.addPane()
-    chart.panes()[0]?.setStretchFactor(0.68)
-    cvdPane.setStretchFactor(0.16)
-    oiPane.setStretchFactor(0.16)
-    const cvdSeries = cvdPane.addSeries(LineSeries, { color: '#2EE6A6', lineWidth: 1, priceLineVisible: false })
-    cvdSeries.createPriceLine({ price: 0, color: '#8B949E', lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: '' })
-    const oiSeries = oiPane.addSeries(LineSeries, { color: '#8B949E', lineWidth: 2, priceLineVisible: false, lastValueVisible: false })
-    const fundSeries = oiPane.addSeries(HistogramSeries, { priceLineVisible: false, priceScaleId: 'fund', base: 0 })
-    oiPane.priceScale('fund').applyOptions({ scaleMargins: { top: 0.2, bottom: 0.1 } })
+    if (showSubPanes) {
+      const cvdPane = chart.addPane()
+      const oiPane = chart.addPane()
+      chart.panes()[0]?.setStretchFactor(0.68)
+      cvdPane.setStretchFactor(0.16)
+      oiPane.setStretchFactor(0.16)
+      const cvdSeries = cvdPane.addSeries(LineSeries, { color: '#2EE6A6', lineWidth: 1, priceLineVisible: false })
+      cvdSeries.createPriceLine({ price: 0, color: '#8B949E', lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: '' })
+      const oiSeries = oiPane.addSeries(LineSeries, { color: '#8B949E', lineWidth: 2, priceLineVisible: false, lastValueVisible: false })
+      const fundSeries = oiPane.addSeries(HistogramSeries, { priceLineVisible: false, priceScaleId: 'fund', base: 0 })
+      oiPane.priceScale('fund').applyOptions({ scaleMargins: { top: 0.2, bottom: 0.1 } })
+      cvdRef.current = cvdSeries
+      oiRef.current = oiSeries
+      fundRef.current = fundSeries
+    } else {
+      cvdRef.current = null
+      oiRef.current = null
+      fundRef.current = null
+    }
+    const publishRange = () => {
+      const range = chart.timeScale().getVisibleRange()
+      if (range && wrap.current) wrap.current.dataset.visibleRange = `${String(range.from)}:${String(range.to)}`
+    }
+    chart.timeScale().subscribeVisibleTimeRangeChange(publishRange)
     chartRef.current = chart
     candleRef.current = candlesSeries
-    cvdRef.current = cvdSeries
-    oiRef.current = oiSeries
-    fundRef.current = fundSeries
     zonesRef.current = zones
     bandsRef.current = bands
+    loadedKeyRef.current = ''
     return () => {
+      chart.timeScale().unsubscribeVisibleTimeRangeChange(publishRange)
       chart.remove()
       chartRef.current = null
     }
-  }, [])
+  }, [showSubPanes])
+
+  useEffect(() => {
+    const series = candleRef.current
+    const chart = chartRef.current
+    if (!series || !chart || !candles.length) return
+    const bars = candles.map((c) => ({ time: Math.floor(c.time / 1000) as UTCTimestamp, open: c.open, high: c.high, low: c.low, close: c.close }))
+    const fresh = loadedKeyRef.current !== chartKey
+    if (fresh) {
+      series.setData(bars)
+      const times = candles.map((c) => Math.floor(c.time / 1000) as UTCTimestamp)
+      cvdRef.current?.setData(times.map((time, i) => ({ time, value: cvd[i] ?? 0 })))
+      const from = candles[0]!.time
+      const to = candles.at(-1)!.time + 4 * 60 * 60_000
+      const oiLine = uniqueSeries(oi.filter((p) => p.time >= from && p.time <= to))
+      oiRef.current?.setData(oiLine.length ? oiLine : uniqueSeries(candles.map((c) => ({ time: c.time, value: 0 }))))
+      const fundLine = uniqueSeries(funding.filter((p) => p.time >= from && p.time <= to))
+      fundRef.current?.setData(
+        (fundLine.length ? fundLine : uniqueSeries([{ time: candles.at(-1)!.time, value: funding.at(-1)?.value ?? 0 }])).map((p) => ({
+          ...p,
+          color: p.value >= 0 ? '#2EE6A6' : '#FF5A5F',
+        })),
+      )
+      chart.timeScale().fitContent()
+      loadedKeyRef.current = chartKey
+    } else {
+      const last = bars.at(-1)!
+      series.update(last)
+      const lastTime = last.time
+      cvdRef.current?.update({ time: lastTime, value: cvd.at(-1) ?? 0 })
+      const lastOi = oi.at(-1)
+      if (lastOi) {
+        try {
+          oiRef.current?.update({ time: Math.floor((lastOi.time < 1e12 ? lastOi.time * 1000 : lastOi.time) / 1000) as UTCTimestamp, value: lastOi.value })
+        } catch {
+          /* older history point */
+        }
+      }
+      const lastFund = funding.at(-1)
+      if (lastFund) {
+        try {
+          fundRef.current?.update({
+            time: Math.floor((lastFund.time < 1e12 ? lastFund.time * 1000 : lastFund.time) / 1000) as UTCTimestamp,
+            value: lastFund.value,
+            color: lastFund.value >= 0 ? '#2EE6A6' : '#FF5A5F',
+          })
+        } catch {
+          /* older history point */
+        }
+      }
+    }
+  }, [chartKey, candles, cvd, oi, funding, showSubPanes])
+
+  useEffect(() => {
+    if (resetTick === 0) return
+    chartRef.current?.timeScale().fitContent()
+  }, [resetTick])
 
   useEffect(() => {
     const series = candleRef.current
     if (!series || !candles.length) return
     for (const line of series.priceLines()) series.removePriceLine(line)
-    series.setData(candles.map((c) => ({ time: Math.floor(c.time / 1000) as UTCTimestamp, open: c.open, high: c.high, low: c.low, close: c.close })))
-    const times = candles.map((c) => Math.floor(c.time / 1000) as UTCTimestamp)
-    cvdRef.current?.setData(times.map((time, i) => ({ time, value: cvd[i] ?? 0 })))
-    const from = candles[0]!.time
-    const to = candles.at(-1)!.time + 4 * 60 * 60_000
-    const oiLine = uniqueSeries(oi.filter((p) => p.time >= from && p.time <= to))
-    oiRef.current?.setData(oiLine.length ? oiLine : uniqueSeries(candles.map((c) => ({ time: c.time, value: 0 }))))
-    const fundLine = uniqueSeries(funding.filter((p) => p.time >= from && p.time <= to))
-    fundRef.current?.setData(
-      (fundLine.length ? fundLine : uniqueSeries([{ time: candles.at(-1)!.time, value: funding.at(-1)?.value ?? 0 }])).map((p) => ({
-        ...p,
-        color: p.value >= 0 ? '#2EE6A6' : '#FF5A5F',
-      })),
-    )
     if (overlays.setup && setup) {
       zonesRef.current?.setSpec({ createdAt: setup.createdAt, entry: setup.entry, sl: setup.sl, tp1: setup.tps[0], tp2: setup.tps[1], tp3: setup.tps[2] })
       series.createPriceLine({ price: setup.entry, color: '#C5CDD4', lineWidth: 1, axisLabelVisible: true, title: 'ENTRY' })
@@ -137,11 +200,10 @@ export function ChartPane({
     if (overlays.liq) {
       for (const px of liqPrices) series.createPriceLine({ price: px, color: '#F5B041', lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: '' })
     }
-    const bands = [
+    bandsRef.current?.setBands([
       ...(overlays.fvg ? gaps.filter((g) => !g.expired).slice(-4).map((g) => ({ top: g.top, bottom: g.bottom, color: g.side === 'bull' ? 'rgba(46,230,166,0.10)' : 'rgba(255,90,95,0.10)' })) : []),
       ...(overlays.ob ? blocks.filter((b) => !b.expired).slice(-4).map((b) => ({ top: b.top, bottom: b.bottom, color: b.side === 'bull' ? 'rgba(46,230,166,0.14)' : 'rgba(255,90,95,0.14)' })) : []),
-    ]
-    bandsRef.current?.setBands(bands)
+    ])
     markersRef.current?.setMarkers(
       overlays.liq
         ? swings.slice(-6).map((s) => ({
@@ -153,10 +215,16 @@ export function ChartPane({
           }))
         : [],
     )
-    chartRef.current?.timeScale().fitContent()
-  }, [candles, setup, profile, gaps, blocks, swings, liqPrices, cvd, oi, funding, overlays])
+  }, [candles.length, setup, profile, gaps, blocks, swings, liqPrices, overlays])
 
-  return <div ref={wrap} className="h-full w-full" />
+  return (
+    <div className="relative h-full w-full" style={{ touchAction: 'pan-y' }}>
+      <div ref={wrap} data-chart-pane="1" className="h-full w-full" style={{ touchAction: 'pan-y' }} />
+      <button className="absolute right-2 top-2 z-10 h-7 border border-[#232A33] bg-[#13171D]/90 px-2 text-[11px] text-[#9AA3AB]" onClick={() => setResetTick((n) => n + 1)}>
+        Reset
+      </button>
+    </div>
+  )
 }
 
 function uniqueSeries(rows: { time: number; value: number }[]) {

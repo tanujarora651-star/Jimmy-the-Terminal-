@@ -61,6 +61,48 @@ test('random-entry walk-forward returns a finite sample label', () => {
   assert.ok(result.winRate >= 0 && result.winRate <= 1)
 })
 
+function trend(n: number, drift: number): Candle[] {
+  const out: Candle[] = []
+  let px = 100
+  for (let i = 0; i < n; i++) {
+    px += drift + Math.sin(i / 4) * 0.4
+    out.push({ time: i * 60_000, open: px - drift, high: px + 1.2, low: px - 1.2, close: px, volume: 12 + (i % 4) })
+  }
+  return out
+}
+
+test('setup geometry keeps stop and targets on the correct side', async () => {
+  const { buildSetup } = await import('./setup.ts')
+  const cases = [trend(80, 0.35), trend(80, -0.35), candles(80)]
+  for (const rows of cases) {
+    for (const side of ['LONG', 'SHORT'] as const) {
+      const setup = buildSetup({
+        sym: 'BTC',
+        candles: rows,
+        side,
+        spread: 0.05,
+        feeBps: 4,
+        slipBps: 2,
+        funding: 0.0001,
+        similarCount: 0,
+        gates: [],
+        governor: null,
+        regime: 'Trend',
+      })
+      assert.ok(setup, `${side} setup missing`)
+      if (side === 'LONG') {
+        assert.ok(setup.sl < setup.entry && setup.entry < setup.tps[0] && setup.tps[0] < setup.tps[1] && setup.tps[1] < setup.tps[2])
+        assert.ok(setup.liq < setup.sl)
+      } else {
+        assert.ok(setup.sl > setup.entry && setup.entry > setup.tps[0] && setup.tps[0] > setup.tps[1] && setup.tps[1] > setup.tps[2])
+        assert.ok(setup.liq > setup.sl)
+      }
+      const mark = rows.at(-1)!.close
+      assert.ok(Math.abs(setup.entry - mark) <= Math.max(mark * 0.05, 8))
+    }
+  }
+})
+
 test('paper book opens and closes a stop', async () => {
   const { closePaper, emptyBook, openPaper } = await import('./paper.ts')
   const opened = openPaper(emptyBook(), {

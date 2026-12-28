@@ -1,5 +1,5 @@
 import type { Candle } from './events'
-import { atr, lastFinite } from './math'
+import { atr, lastFinite } from './math.ts'
 
 export interface Swing {
   index: number

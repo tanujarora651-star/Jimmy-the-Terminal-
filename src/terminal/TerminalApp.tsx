@@ -67,6 +67,9 @@ export default function TerminalApp() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [gatewayHealth, setGatewayHealth] = useState('Not checked')
   const [overlays, setOverlays] = useState<OverlayFlags>({ poc: true, fvg: true, ob: true, setup: true, liq: true })
+  const [showSub, setShowSub] = useState(() => window.innerWidth >= 768)
+  const [layersOpen, setLayersOpen] = useState(false)
+  const [chartExpanded, setChartExpanded] = useState(false)
   const [holdPct, setHoldPct] = useState(0)
   const holdRef = useRef<number | null>(null)
   const holdStart = useRef(0)
@@ -350,7 +353,6 @@ export default function TerminalApp() {
 
   const openPnl = book.positions.reduce((s, p) => s + unrealized(p, marks[p.sym] ?? p.entry), 0)
   const equity = book.equity + openPnl
-  const winRate = book.history.length ? book.history.filter((t) => t.pnl > 0).length / book.history.length : 0
   const ladder = snap ? estimatedLiquidationLadder(snap.last, snap.candles.slice(-3).map((c) => c.close)) : []
   const liqPrices = ladder.flatMap((r) => [r.longLiq, r.shortLiq])
   const cvdSeries = useMemo(() => {
@@ -417,30 +419,42 @@ export default function TerminalApp() {
 
   return (
     <div className="min-h-dvh overflow-x-hidden bg-[#0D1014] pb-[88px] text-[#E6E8EA] lg:pb-0">
-      <header className="border-b border-[#232A33] bg-[#13171D]">
-        <div className="flex flex-wrap items-center gap-1 px-2 py-1">
+      <header className="border-b border-[#232A33] bg-[#13171D]" data-terminal-header="1">
+        <div className="flex h-9 items-center gap-1 px-2">
+          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
           {SYMS.map((id) => {
             const q = quotes.find((row) => row.sym === id)
             const last = id === sym && snap ? snap.last : q?.last
             const chg = id === sym && snap ? snap.changePct : q?.changePct
             return (
-              <button key={id} className={`min-h-11 px-2 text-left ${sym === id ? 'text-[#2EE6A6]' : 'text-[#9AA3AB]'}`} onClick={() => setSym(id)}>
-                <div className="text-[12px]">{id}</div>
-                <div className="num text-[11px]">
-                  {last ? last.toFixed(id === 'XAU' ? 2 : 1) : '—'}{' '}
-                  <span className={(chg ?? 0) >= 0 ? 'text-[#2EE6A6]' : 'text-[#FF5A5F]'}>{chg == null ? '' : `${chg.toFixed(2)}%`}</span>
-                </div>
+              <button key={id} className={`num h-7 shrink-0 px-2 text-[11px] ${sym === id ? 'text-[#2EE6A6]' : 'text-[#9AA3AB]'}`} onClick={() => setSym(id)}>
+                {id} {last ? last.toFixed(id === 'XAU' ? 1 : 0) : '—'}{' '}
+                <span className={(chg ?? 0) >= 0 ? 'text-[#2EE6A6]' : 'text-[#FF5A5F]'}>{chg == null ? '' : `${chg.toFixed(1)}%`}</span>
               </button>
             )
           })}
-          <div className="flex gap-1">
-            {TFS.map((item) => (
-              <button key={item.id} className={`h-8 px-2 text-[11px] ${tf === item.id ? 'text-[#2EE6A6]' : 'text-[#9AA3AB]'}`} onClick={() => setTf(item.id)}>
-                {item.label}
-              </button>
-            ))}
           </div>
-          <div className="flex gap-1">
+          <button className="h-7 w-7 shrink-0 text-[14px] text-[#9AA3AB]" aria-label="Settings" onClick={() => setSettingsOpen(true)}>
+            ⚙
+          </button>
+        </div>
+        <div className="relative flex h-9 items-center gap-1 overflow-x-auto border-t border-[#232A33] px-2">
+          {TFS.map((item) => (
+            <button key={item.id} className={`h-7 shrink-0 px-2 text-[11px] ${tf === item.id ? 'text-[#2EE6A6]' : 'text-[#9AA3AB]'}`} onClick={() => setTf(item.id)}>
+              {item.label}
+            </button>
+          ))}
+          <button className={`h-7 shrink-0 border px-2 text-[11px] ${layersOpen ? 'border-[#2EE6A6] text-[#2EE6A6]' : 'border-[#232A33] text-[#9AA3AB]'}`} onClick={() => setLayersOpen((v) => !v)}>
+            Layers
+          </button>
+          <button className={`h-7 shrink-0 border px-2 text-[11px] ${showSub ? 'border-[#2EE6A6] text-[#2EE6A6]' : 'border-[#232A33] text-[#9AA3AB]'}`} onClick={() => setShowSub((v) => !v)}>
+            Sub
+          </button>
+          <span className={`num ml-auto shrink-0 text-[11px] ${openPnl >= 0 ? 'text-[#2EE6A6]' : 'text-[#FF5A5F]'}`}>uPnL {openPnl.toFixed(2)}</span>
+          <span className="num hidden shrink-0 text-[11px] text-[#9AA3AB] lg:inline">Eq ${equity.toFixed(0)} · BIN {snap?.latencyMs ?? '—'}ms</span>
+        </div>
+        {layersOpen ? (
+          <div className="flex flex-wrap gap-1 border-t border-[#232A33] px-2 py-1">
             {([
               ['poc', 'POC/VA'],
               ['fvg', 'FVG'],
@@ -450,36 +464,23 @@ export default function TerminalApp() {
             ] as const).map(([key, label]) => (
               <button
                 key={key}
-                className={`h-8 border px-2 text-[11px] ${overlays[key] ? 'border-[#2EE6A6] text-[#2EE6A6]' : 'border-[#232A33] text-[#9AA3AB]'}`}
+                className={`h-7 border px-2 text-[11px] ${overlays[key] ? 'border-[#2EE6A6] text-[#2EE6A6]' : 'border-[#232A33] text-[#9AA3AB]'}`}
                 onClick={() => setOverlays((prev) => ({ ...prev, [key]: !prev[key] }))}
               >
                 {label}
               </button>
             ))}
           </div>
-          <button className="ml-auto h-8 border border-[#232A33] px-2 text-[11px]" onClick={() => setSettingsOpen(true)}>
-            Settings
-          </button>
-        </div>
-        <div className="num flex flex-wrap gap-3 border-t border-[#232A33] px-2 py-1 text-[11px] text-[#9AA3AB]">
-          <span>Equity ${equity.toFixed(0)}</span>
-          <span className={openPnl >= 0 ? 'text-[#2EE6A6]' : 'text-[#FF5A5F]'}>uPnL {openPnl.toFixed(2)}</span>
-          <span>Today {periodPnl(book.history, 86400000).toFixed(1)}</span>
-          <span>7D {periodPnl(book.history, 7 * 86400000).toFixed(1)}</span>
-          <span>30D {periodPnl(book.history, 30 * 86400000).toFixed(1)}</span>
-          <span>All {periodPnl(book.history, null).toFixed(1)}</span>
-          <span>Win {(winRate * 100).toFixed(0)}%</span>
-          <span>
-            BIN {snap?.latencyMs ?? '—'}ms · BYB stream
-          </span>
-        </div>
+        ) : null}
       </header>
       {error ? <div className="border-b border-[#232A33] px-2 py-1 text-[12px] text-[#F5B041]">{error}</div> : null}
 
       <div className="grid lg:grid-cols-[minmax(0,1fr)_280px_340px]">
-        <div className="h-[32vh] border-b border-[#232A33] lg:h-[calc(100dvh-92px-220px)]">
+        <div className={`relative border-b border-[#232A33] ${chartExpanded ? 'fixed inset-x-0 top-[72px] z-20 h-[82dvh] bg-[#0D1014]' : 'h-[54dvh] min-h-[390px]'} lg:static lg:h-[calc(100dvh-92px-220px)] lg:min-h-0`}>
           {snap?.candles.length ? (
             <ChartPane
+              chartKey={`${sym}:${tf}`}
+              showSubPanes={showSub}
               candles={snap.candles}
               setup={setup}
               profile={derived?.levels.profile ?? null}
@@ -495,6 +496,9 @@ export default function TerminalApp() {
           ) : (
             <div className="flex h-full items-center justify-center text-[13px] text-[#9AA3AB]">Loading {sym}…</div>
           )}
+          <button className="absolute bottom-2 right-2 z-10 h-7 border border-[#232A33] bg-[#13171D]/90 px-2 text-[11px] text-[#9AA3AB] lg:hidden" onClick={() => setChartExpanded((v) => !v)}>
+            {chartExpanded ? 'Close' : 'Expand'}
+          </button>
         </div>
 
         <aside className={`border-b border-[#232A33] bg-[#13171D] pb-24 lg:block lg:h-[calc(100dvh-92px-220px)] lg:overflow-auto lg:pb-0 ${mobileTab === 'Book' ? 'block' : 'hidden lg:block'}`}>

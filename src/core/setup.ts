@@ -1,6 +1,6 @@
 import type { Candle, Sym } from './events'
-import { atr, lastFinite } from './math'
-import { buildLevels } from './levels'
+import { atr, lastFinite } from './math.ts'
+import { buildLevels } from './levels.ts'
 import type { GateResult } from './gates'
 import type { GovernorResult } from './governor'
 
@@ -46,12 +46,20 @@ export function buildSetup(opts: {
   if (!last || candles.length < 40) return null
   const levels = buildLevels(candles)
   const a = lastFinite(atr(candles, 14)) || last.close * 0.004
+  const mark = last.close
+  const maxDist = 1.5 * a
   const swing = [...levels.swings].reverse().find((s) => (opts.side === 'LONG' ? s.kind === 'low' : s.kind === 'high'))
   const buffer = Math.max(0.25 * a, 3 * opts.spread)
-  const entry = opts.side === 'LONG' ? Math.min(last.close, levels.profile.poc) : Math.max(last.close, levels.profile.poc)
-  const sl = opts.side === 'LONG' ? (swing?.price ?? last.low) - buffer : (swing?.price ?? last.high) + buffer
+  const rawEntry = opts.side === 'LONG' ? Math.min(mark, levels.profile.poc) : Math.max(mark, levels.profile.poc)
+  const entry = Math.min(mark + maxDist, Math.max(mark - maxDist, rawEntry))
+  const sl =
+    opts.side === 'LONG'
+      ? Math.min(entry, swing?.price ?? last.low) - buffer
+      : Math.max(entry, swing?.price ?? last.high) + buffer
   const risk = Math.abs(entry - sl)
   if (risk <= 0) return null
+  if (opts.side === 'LONG' && !(sl < entry)) return null
+  if (opts.side === 'SHORT' && !(sl > entry)) return null
   const magnets = levels.magnets.map((m) => m.price).filter((p) => (opts.side === 'LONG' ? p > entry : p < entry))
   const raw: [number, number, number] =
     opts.side === 'LONG'
@@ -61,8 +69,24 @@ export function buildSetup(opts: {
     magnets[0] ? (opts.side === 'LONG' ? Math.min(raw[0], magnets[0] - opts.spread) : Math.max(raw[0], magnets[0] + opts.spread)) : raw[0],
     magnets[1] ?? raw[1],
     magnets[2] ?? raw[2],
-  ].sort((a, b) => (opts.side === 'LONG' ? a - b : b - a))
+  ]
+    .map((price, i) => {
+      const fallback = raw[i]!
+      if (opts.side === 'LONG') return price > entry ? price : fallback
+      return price < entry ? price : fallback
+    })
+    .sort((x, y) => (opts.side === 'LONG' ? x - y : y - x))
   const tps: [number, number, number] = [drafted[0]!, drafted[1]!, drafted[2]!]
+  if (opts.side === 'LONG' && !(entry < tps[0] && tps[0] < tps[1] && tps[1] < tps[2])) {
+    tps[0] = entry + risk * 1.2
+    tps[1] = entry + risk * 2
+    tps[2] = entry + risk * 3
+  }
+  if (opts.side === 'SHORT' && !(entry > tps[0] && tps[0] > tps[1] && tps[1] > tps[2])) {
+    tps[0] = entry - risk * 1.2
+    tps[1] = entry - risk * 2
+    tps[2] = entry - risk * 3
+  }
   const grossTp1 = Math.abs(tps[0] - entry) / risk
   const cost = ((opts.feeBps + opts.slipBps) / 10000) * 2 * entry
   const blended = tps[0] * 0.4 + tps[1] * 0.35 + tps[2] * 0.25
@@ -93,8 +117,18 @@ export function buildSetup(opts: {
     status: hard ? 'VETO' : watch ? 'WATCH' : 'ARMED',
     netRR: net,
     regime: opts.regime,
-    liq: opts.governor ? (opts.side === 'LONG' ? entry * (1 - 1 / Math.max(1, opts.governor.leverage)) : entry * (1 + 1 / Math.max(1, opts.governor.leverage))) : entry,
+    liq: liquidationFor(opts.side, entry, sl, opts.governor?.leverage ?? 1),
   }
+}
+
+function liquidationFor(side: 'LONG' | 'SHORT', entry: number, sl: number, leverage: number): number {
+  let lev = Math.max(1, leverage)
+  let liq = side === 'LONG' ? entry * (1 - 1 / lev) : entry * (1 + 1 / lev)
+  while (lev > 1 && (side === 'LONG' ? liq >= sl : liq <= sl)) {
+    lev -= 1
+    liq = side === 'LONG' ? entry * (1 - 1 / lev) : entry * (1 + 1 / lev)
+  }
+  return liq
 }
 
 export function advanceSetup(setup: SetupRecord, price: number, now: number): SetupRecord {
