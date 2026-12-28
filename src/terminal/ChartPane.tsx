@@ -17,6 +17,7 @@ import type { SetupRecord } from '../core/setup'
 import { SetupZones } from '../components/SetupZones'
 import { ChartOverlays } from '../components/ChartOverlays'
 import { buildOverlayModel } from '../core/overlays'
+import { sanitizeCandles } from '../venues/bars'
 
 export interface OverlayFlags {
   zones: boolean
@@ -67,6 +68,7 @@ export function ChartPane({
   const overlayRef = useRef<ChartOverlays | null>(null)
   const markersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null)
   const loadedKeyRef = useRef('')
+  const lastRenderedTimeRef = useRef(0)
   const oiSigRef = useRef('')
   const [resetTick, setResetTick] = useState(0)
 
@@ -157,62 +159,101 @@ export function ChartPane({
   useEffect(() => {
     const series = candleRef.current
     const chart = chartRef.current
-    if (!series || !chart || !candles.length) return
-    const bars = candles.map((c) => ({ time: Math.floor(c.time / 1000) as UTCTimestamp, open: c.open, high: c.high, low: c.low, close: c.close }))
-    const step = candles.length > 1 ? candles[1]!.time - candles[0]!.time : 0
+    const clean = sanitizeCandles(candles)
+    if (!series || !chart || !clean.length) return
+    const bars = clean.map((c) => ({ time: Math.floor(c.time / 1000) as UTCTimestamp, open: c.open, high: c.high, low: c.low, close: c.close }))
+    const step = clean.length > 1 ? clean[1]!.time - clean[0]!.time : 0
     const loadKey = `${chartKey}:${step}`
     const fresh = loadedKeyRef.current !== loadKey
-    if (fresh) {
+    const paintAll = () => {
       series.setData(bars)
-      const times = candles.map((c) => Math.floor(c.time / 1000) as UTCTimestamp)
-      cvdRef.current?.setData(times.map((time, i) => ({ time, value: cvd[i] ?? 0 })))
-      const oiLine = alignOi(candles, oi)
+      lastRenderedTimeRef.current = Number(bars[bars.length - 1]?.time ?? 0)
+    }
+    if (fresh) {
+      try {
+        paintAll()
+      } catch {
+        try {
+          series.setData([])
+          paintAll()
+        } catch {
+          return
+        }
+      }
+      const times = clean.map((c) => Math.floor(c.time / 1000) as UTCTimestamp)
+      try {
+        cvdRef.current?.setData(times.map((time, i) => ({ time, value: cvd[i] ?? 0 })))
+      } catch {
+        /* cvd pane optional */
+      }
+      const oiLine = alignOi(clean, oi)
       if (oiLine.length) {
         oiRef.current?.setData(oiLine)
-        oiSigRef.current = `${oi.length}:${oi[0]?.value ?? 0}:${oi.at(-1)?.value ?? 0}`
+        oiSigRef.current = `${oi.length}:${oi[0]?.value ?? 0}:${oi[oi.length - 1]?.value ?? 0}`
       }
-      const from = candles[0]!.time
-      const to = candles.at(-1)!.time + 4 * 60 * 60_000
+      const from = clean[0]!.time
+      const to = clean[clean.length - 1]!.time + 4 * 60 * 60_000
       const fundLine = uniqueSeries(funding.filter((p) => p.time >= from && p.time <= to))
-      fundRef.current?.setData(
-        (fundLine.length ? fundLine : uniqueSeries([{ time: candles.at(-1)!.time, value: funding.at(-1)?.value ?? 0 }])).map((p) => ({
-          ...p,
-          color: p.value >= 0 ? '#00F5A0' : '#FF3B6B',
-        })),
-      )
+      try {
+        fundRef.current?.setData(
+          (fundLine.length ? fundLine : uniqueSeries([{ time: clean[clean.length - 1]!.time, value: funding[funding.length - 1]?.value ?? 0 }])).map((p) => ({
+            ...p,
+            color: p.value >= 0 ? '#00F5A0' : '#FF3B6B',
+          })),
+        )
+      } catch {
+        /* funding pane optional */
+      }
       chart.timeScale().fitContent()
       loadedKeyRef.current = loadKey
       if (wrap.current) {
         wrap.current.dataset.barMs = String(step)
         wrap.current.dataset.chartKey = chartKey
-        wrap.current.dataset.barCount = String(candles.length)
-        wrap.current.dataset.lastClose = String(candles.at(-1)?.close ?? '')
+        wrap.current.dataset.barCount = String(clean.length)
+        wrap.current.dataset.lastClose = String(clean[clean.length - 1]?.close ?? '')
       }
     } else {
       if (wrap.current) {
         wrap.current.dataset.barMs = String(step)
         wrap.current.dataset.chartKey = chartKey
-        wrap.current.dataset.barCount = String(candles.length)
-        wrap.current.dataset.lastClose = String(candles.at(-1)?.close ?? '')
+        wrap.current.dataset.barCount = String(clean.length)
+        wrap.current.dataset.lastClose = String(clean[clean.length - 1]?.close ?? '')
       }
-      const last = bars.at(-1)!
-      series.update(last)
-      const lastTime = last.time
-      cvdRef.current?.update({ time: lastTime, value: cvd.at(-1) ?? 0 })
-      const oiLine = alignOi(candles, oi)
-      const oiSig = `${oi.length}:${oi[0]?.value ?? 0}:${oi.at(-1)?.value ?? 0}`
+      const last = bars[bars.length - 1]!
+      const lastTime = Number(last.time)
+      try {
+        if (lastTime >= lastRenderedTimeRef.current) {
+          series.update(last)
+          lastRenderedTimeRef.current = lastTime
+        } else {
+          paintAll()
+        }
+      } catch {
+        try {
+          paintAll()
+        } catch {
+          /* chart will recover on the next full load */
+        }
+      }
+      try {
+        cvdRef.current?.update({ time: lastTime as UTCTimestamp, value: cvd[cvd.length - 1] ?? 0 })
+      } catch {
+        /* older cvd point */
+      }
+      const oiLine = alignOi(clean, oi)
+      const oiSig = `${oi.length}:${oi[0]?.value ?? 0}:${oi[oi.length - 1]?.value ?? 0}`
       if (oiLine.length && oiSig !== oiSigRef.current) {
         oiRef.current?.setData(oiLine)
         oiSigRef.current = oiSig
       } else if (oiLine.length) {
-        const lastOi = oiLine.at(-1)!
+        const lastOi = oiLine[oiLine.length - 1]!
         try {
           oiRef.current?.update(lastOi)
         } catch {
           /* keep the filled history */
         }
       }
-      const lastFund = funding.at(-1)
+      const lastFund = funding[funding.length - 1]
       if (lastFund) {
         try {
           fundRef.current?.update({
@@ -234,7 +275,8 @@ export function ChartPane({
 
   useEffect(() => {
     const series = candleRef.current
-    if (!series || !candles.length) return
+    const clean = sanitizeCandles(candles)
+    if (!series || !clean.length) return
     for (const line of series.priceLines()) series.removePriceLine(line)
     if (overlays.setup && setup) {
       zonesRef.current?.setSpec({ createdAt: setup.createdAt, entry: setup.entry, sl: setup.sl, tp1: setup.tps[0], tp2: setup.tps[1], tp3: setup.tps[2] })
@@ -247,15 +289,16 @@ export function ChartPane({
     if (overlays.liquidity) {
       for (const px of liqPrices) series.createPriceLine({ price: px, color: '#FFB800', lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: '' })
     }
-    const model = buildOverlayModel(candles)
-    overlayRef.current?.setModel(model, overlays, candles)
-    markersRef.current?.setMarkers(
-      overlays.patterns
+    try {
+      const model = buildOverlayModel(clean)
+      overlayRef.current?.setModel(model, overlays, clean)
+      const times = new Set(clean.map((c) => Math.floor(c.time / 1000)))
+      const markers = overlays.patterns
         ? model.structure.slice(-2).map((s) => ({
             time: Math.floor(s.time / 1000) as UTCTimestamp,
-            position: s.side === 'bull' ? 'belowBar' : 'aboveBar',
+            position: (s.side === 'bull' ? 'belowBar' : 'aboveBar') as 'belowBar' | 'aboveBar',
             color: s.side === 'bull' ? '#00F5A0' : '#FF3B6B',
-            shape: s.side === 'bull' ? 'arrowUp' : 'arrowDown',
+            shape: (s.side === 'bull' ? 'arrowUp' : 'arrowDown') as 'arrowUp' | 'arrowDown',
             text: s.kind,
           }))
         : overlays.liquidity
@@ -266,8 +309,11 @@ export function ChartPane({
               shape: 'circle' as const,
               text: 'SWEEP',
             }))
-          : [],
-    )
+          : []
+      markersRef.current?.setMarkers(markers.filter((m) => times.has(Number(m.time))))
+    } catch {
+      overlayRef.current?.setModel(null, overlays, clean)
+    }
   }, [candles, setup, liqPrices, overlays])
 
   return (

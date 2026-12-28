@@ -23,6 +23,7 @@ import { formatPrice } from '../venues/tfguard'
 import { readCache, writeCache } from '../venues/cache'
 import { applyCandle, applyTrade, startStreams } from '../venues/stream'
 import { ChartPane, type OverlayFlags } from './ChartPane'
+import { ErrorBoundary } from '../components/ErrorBoundary'
 import { compoundPlan, loadHeadlines, macroRadar, runBots, type BotReport, type NewsHeadline } from '../core/intel'
 import { biasGauge, buildOverlayModel, nearest, timeframeBias } from '../core/overlays'
 import { newsBias, runDualBrain, type DualBrainResult } from '../core/brains'
@@ -689,6 +690,7 @@ export default function TerminalApp() {
   const chartBlock = (
     <div className={`glass relative min-w-0 overflow-hidden rounded-2xl ${chartExpanded ? 'fixed inset-x-3 top-16 z-30 h-[76vh]' : 'h-[46vh] min-h-[340px]'} lg:h-[calc(100dvh-280px)] lg:min-h-[420px]`}>
       {snap?.candles.length && snap.tf === tf && candlesMatchTimeframe(snap.candles, tf) ? (
+        <ErrorBoundary label="chart" onReload={() => setTf((current) => current)}>
         <ChartPane
           chartKey={`${sym}:${tf}`}
           showSubPanes={showSub}
@@ -702,6 +704,7 @@ export default function TerminalApp() {
           funding={snap.fundingHist.length ? snap.fundingHist : [{ time: snap.candles.at(-1)!.time, value: snap.funding }]}
           overlays={overlays}
         />
+        </ErrorBoundary>
       ) : (
         <div className="flex h-full items-center justify-center text-sm text-[#8A94A6]">Loading {sym} market…</div>
       )}
@@ -716,7 +719,7 @@ export default function TerminalApp() {
             <span className="text-sm font-semibold">{sym}/USDT</span>
             <span data-live-price="1" className={`num text-sm ${priceFlash === 'up' ? 'flash-up' : priceFlash === 'down' ? 'flash-down' : ''}`}>{snap ? formatPrice(sym, snap.last) : '—'}</span>
             <span className={`num rounded-full px-2 py-0.5 text-[11px] ${(snap?.changePct ?? 0) >= 0 ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#FF3B6B]/12 text-[#FF3B6B]'}`}>
-              {snap ? `${snap.changePct.toFixed(2)}%` : '—'}
+              {snap && Number.isFinite(snap.changePct) ? `${snap.changePct.toFixed(2)}%` : '—'}
             </span>
           </button>
           <span className="ml-auto flex items-center gap-1 text-[11px] text-[#8A94A6]">

@@ -278,6 +278,18 @@ test('timeframe guard rejects a 15m series on a 5m chart', async () => {
   assert.equal(formatPrice('SOL', 58.123), '58.123')
 })
 
+test('candle sanitizer drops bad bars and keeps time ordered', async () => {
+  const { sanitizeCandles } = await import('../venues/bars.ts')
+  const clean = sanitizeCandles([
+    { time: 300_000, open: 2, high: 3, low: 1, close: 2, volume: 1 },
+    { time: 0, open: 1, high: 1, low: 1, close: 1, volume: 1 },
+    { time: 300_000, open: 2, high: 4, low: 1, close: 3, volume: 2 },
+    { time: 600_000, open: Number.NaN, high: 1, low: 1, close: 1, volume: 1 },
+  ])
+  assert.equal(clean.length, 1)
+  assert.equal(clean[0]?.close, 3)
+})
+
 test('paper book opens and closes a stop', async () => {
   const { closePaper, emptyBook, openPaper } = await import('./paper.ts')
   const opened = openPaper(emptyBook(), {

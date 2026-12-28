@@ -51,8 +51,10 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
     const flags = this.owner.flags
     const candles = this.owner.candles
     if (!chart || !series || !model || !candles.length) return
-    const last = candles.at(-1)!
+    const last = candles[candles.length - 1]
+    if (!last) return
     const price = last.close
+    try {
     target.useBitmapCoordinateSpace((scope) => {
       const ctx = scope.context
       const hpr = scope.horizontalPixelRatio
@@ -256,6 +258,9 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
         }
       }
     })
+    } catch {
+      /* overlay draw must never tear down the chart */
+    }
   }
 }
 
