@@ -151,12 +151,11 @@ function LatencyPills({ onRefresh }: { onRefresh: () => void }) {
       return Math.round(performance.now() - t0)
     }
     const run = async () => {
-      const [bin, byb, okx] = await Promise.all([
+      const [bin, okx] = await Promise.all([
         ping('https://www.binance.com/fapi/v1/ping'),
-        ping('https://api.bybit.com/v5/market/time'),
         ping('https://www.okx.com/api/v5/public/time'),
       ])
-      setLat({ bin, byb, okx })
+      setLat({ bin, byb: okx, okx })
     }
     void run()
     const id = window.setInterval(() => void run(), 15000)
