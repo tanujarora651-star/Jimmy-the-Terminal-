@@ -235,9 +235,9 @@ function buildDraft(ctx: AnalysisContext, direction: Direction): TradeSignal | n
   const stop = side === 'LONG' ? Math.min(recentLow, lastPrice - a * 1.15) : Math.max(recentHigh, lastPrice + a * 1.15)
   const risk = Math.abs(lastPrice - stop)
   const pools = liquidityPools(swings).map((p) => p.price)
-  const tp1 = side === 'LONG' ? lastPrice + risk * 1.4 : lastPrice - risk * 1.4
-  const tp2 = side === 'LONG' ? lastPrice + risk * 2.2 : lastPrice - risk * 2.2
-  const tp3 = side === 'LONG' ? lastPrice + risk * 3.2 : lastPrice - risk * 3.2
+  const tp1 = side === 'LONG' ? lastPrice + risk * 1.5 : lastPrice - risk * 1.5
+  const tp2 = side === 'LONG' ? lastPrice + risk * 2.5 : lastPrice - risk * 2.5
+  const tp3 = side === 'LONG' ? lastPrice + risk * 4.0 : lastPrice - risk * 4.0
   const zonePad = a * 0.15
   const entryZone: [number, number] = [lastPrice - zonePad, lastPrice + zonePad]
   const netRR = netRiskReward(lastPrice, stop, tp2, side, ctx.settings.takerFeeBps, ctx.settings.slippageBps)

@@ -1,8 +1,9 @@
 import { useState } from 'react'
+import { OpenPaperTrades } from '../components/OpenPaperTrades'
 import { Btn, Panel, Pill, Stat } from '../components/ui'
 import { fetchHistoricalKlines, SYMBOLS } from '../lib/market'
 import { runBacktest } from '../lib/backtest'
-import { fmtPrice, fmtUsd } from '../lib/format'
+import { fmtUsd } from '../lib/format'
 import { useApp } from '../state/AppState'
 import type { BotStyle, Timeframe } from '../types'
 
@@ -17,9 +18,6 @@ export function BotsView() {
     setLastBacktest,
     botRunning,
     setBotRunning,
-    paperPositions,
-    paperCash,
-    closePaper,
     snapshots,
   } = useApp()
   const [busy, setBusy] = useState(false)
@@ -99,32 +97,7 @@ export function BotsView() {
         </Panel>
       )}
 
-      <Panel title="Paper book">
-        <Stat label="Paper cash" value={fmtUsd(paperCash)} hint="Starts from Settings equity; live trading remains off by default" />
-        <div className="mt-3 space-y-2">
-          {paperPositions.map((p) => {
-            const px = snapshots[p.asset]?.lastPrice ?? p.entry
-            const upnl = p.direction === 'LONG' ? (px - p.entry) * p.qty : (p.entry - px) * p.qty
-            return (
-              <div key={p.id} className="rounded-xl border border-line bg-panel-2 p-3 text-sm">
-                <div className="flex justify-between">
-                  <span>
-                    {p.symbol} {p.direction}
-                  </span>
-                  <span className={upnl >= 0 ? 'text-long' : 'text-short'}>{fmtUsd(upnl)}</span>
-                </div>
-                <div className="mt-1 font-mono text-xs text-muted">
-                  qty {p.qty.toFixed(4)} @ {fmtPrice(p.entry)} · SL {fmtPrice(p.stopLoss)} · {p.leverage}x
-                </div>
-                <Btn className="mt-2" onClick={() => void closePaper(p.id, 'Manual paper close')}>
-                  Close paper
-                </Btn>
-              </div>
-            )
-          })}
-          {!paperPositions.length && <div className="text-sm text-muted">No open paper positions.</div>}
-        </div>
-      </Panel>
+      <OpenPaperTrades />
     </div>
   )
 }

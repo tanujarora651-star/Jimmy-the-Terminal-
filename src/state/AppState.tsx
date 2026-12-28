@@ -291,10 +291,10 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       if (!px) continue
       if (pos.direction === 'LONG') {
         if (px <= pos.stopLoss) void closePaper(pos.id, 'Paper stop hit')
-        else if (px >= pos.takeProfits[0]) void closePaper(pos.id, 'Paper TP1 hit')
+        else if (px >= pos.takeProfits[2]) void closePaper(pos.id, 'Paper TP3 hit')
       } else {
         if (px >= pos.stopLoss) void closePaper(pos.id, 'Paper stop hit')
-        else if (px <= pos.takeProfits[0]) void closePaper(pos.id, 'Paper TP1 hit')
+        else if (px <= pos.takeProfits[2]) void closePaper(pos.id, 'Paper TP3 hit')
       }
     }
   }, [snapshots, paperPositions])
