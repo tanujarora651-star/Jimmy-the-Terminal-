@@ -194,12 +194,11 @@ export async function enrichHistory(snap: VenueSnapshot): Promise<VenueSnapshot>
 }
 
 export async function loadVenue(sym: Sym, tf: Timeframe = '15m'): Promise<VenueSnapshot> {
-  const futuresHosts = ['https://www.binance.com', 'https://fapi.binance.com']
-  for (const host of futuresHosts) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      return await loadPerp(host, sym, tf)
+      return await loadPerp('https://www.binance.com', sym, tf)
     } catch {
-      /* try the next futures host before any spot fallback */
+      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)))
     }
   }
   return loadVision(sym, tf)

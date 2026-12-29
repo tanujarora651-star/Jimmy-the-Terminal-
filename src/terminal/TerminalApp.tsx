@@ -308,11 +308,7 @@ export default function TerminalApp() {
         .then((res) => (res.ok ? res.json() : null))
         .then(async (row: { price?: string } | null) => {
           let price = Number(row?.price)
-          if (!Number.isFinite(price) || price <= 0) {
-            if (preferSpot) return
-            const fallback = await fetch(`https://data-api.binance.vision/api/v3/ticker/price?symbol=${spot}`, { cache: 'no-store' }).then((res) => (res.ok ? res.json() : null)).catch(() => null)
-            price = Number(fallback?.price)
-          }
+          if (!Number.isFinite(price) || price <= 0) return
           if (!Number.isFinite(price) || price <= 0) return
           setSnap((prev) => (prev && !prev.live && prev.sym === sym && prev.tf === tf ? applyTrade(prev, { price, qty: 0, side: 'buy', time: Date.now(), venue: 'BIN' }) : prev))
         })
@@ -852,7 +848,7 @@ export default function TerminalApp() {
   )
 
   return (
-    <div className="min-h-dvh w-full max-w-[100vw] overflow-x-hidden pb-[calc(7.5rem+env(safe-area-inset-bottom))] text-[#F3F6FA] lg:pb-4">
+    <div className="min-h-dvh w-full max-w-[100vw] overflow-x-hidden pb-[calc(9rem+env(safe-area-inset-bottom))] text-[#F3F6FA] lg:pb-4">
       <header className="sticky top-0 z-20 border-b border-[rgba(148,163,184,0.14)] bg-[#05070D]/80 px-3 py-2 backdrop-blur-xl lg:px-4">
         <div className="flex h-[52px] items-center gap-2 lg:hidden">
           <button className="glass flex min-w-0 items-center gap-2 rounded-xl px-3 py-2" onClick={() => setMarketOpen(true)}>

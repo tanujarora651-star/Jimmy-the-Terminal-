@@ -24,7 +24,10 @@ export function readCache(sym: Sym, tf: string): VenueSnapshot | null {
 }
 
 export function writeCache(snap: VenueSnapshot, tf: string): void {
-  memory.set(cacheKey(snap.sym, tf), snap)
+  const key = cacheKey(snap.sym, tf)
+  const previous = memory.get(key)
+  if (snap.market === 'SPOT' && previous?.market === 'PERP' && previous.candles.length) return
+  memory.set(key, snap)
   try {
     localStorage.setItem(cacheKey(snap.sym, tf), JSON.stringify(snap))
   } catch {

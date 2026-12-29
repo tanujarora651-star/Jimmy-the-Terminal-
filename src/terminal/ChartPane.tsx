@@ -297,6 +297,10 @@ export function ChartPane({
       series.createPriceLine({ price: setup.tps[1], color: '#00F5A0', lineWidth: 1, axisLabelVisible: true, title: 'TP2' })
       series.createPriceLine({ price: setup.tps[2], color: '#00C984', lineWidth: 1, axisLabelVisible: true, title: 'TP3' })
     } else zonesRef.current?.setSpec(null)
+    if (wrap.current) {
+      const drawn = series.priceLines().map((line) => line.options().price).filter((price) => Number.isFinite(price))
+      wrap.current.dataset.priceLines = drawn.join(',')
+    }
     if (overlays.liquidity) {
       for (const px of liqPrices) series.createPriceLine({ price: px, color: '#FFB800', lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: '' })
     }

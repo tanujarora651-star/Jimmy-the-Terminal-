@@ -369,8 +369,10 @@ test('live entry status follows the zone, the chase, and an open trade', async (
 
 test('venue loader prefers futures and only then spot', async () => {
   const src = await import('node:fs').then((fs) => fs.readFileSync(new URL('../venues/fetch.ts', import.meta.url), 'utf8'))
-  assert.match(src, /futuresHosts/)
+  assert.match(src, /loadPerp\('https:\/\/www\.binance\.com'/)
+  assert.match(src, /attempt < 2/)
   assert.doesNotMatch(src, /Promise\.any/)
+  assert.doesNotMatch(src, /fapi\.binance\.com/)
   assert.match(src, /market: 'PERP'/)
   assert.match(src, /market: 'SPOT'/)
 })
