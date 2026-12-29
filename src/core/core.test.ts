@@ -320,6 +320,14 @@ test('structural setups keep spaced targets and invalidate on the stop', async (
   const dead = refreshLockedSetup(setup, setup.sl, risk, setup.governor, setup.createdAt + 60_000, 15 * 60_000)
   assert.equal(dead.state, 'INVALIDATED')
   assert.equal(dead.timing, 'INVALIDATED')
+  const waitingMark = setup.side === 'LONG' ? (setup.entryZone[0] + setup.sl) / 2 : (setup.entryZone[1] + setup.sl) / 2
+  const outsideZone = setup.side === 'LONG' ? waitingMark < setup.entryZone[0] && waitingMark > setup.sl : waitingMark > setup.entryZone[1] && waitingMark < setup.sl
+  if (outsideZone) {
+    const waiting = refreshLockedSetup(setup, waitingMark, risk, setup.governor, setup.createdAt + 60_000, 15 * 60_000)
+    assert.equal(waiting.timing, 'WAIT')
+  }
+  const live = refreshLockedSetup(setup, (setup.entryZone[0] + setup.entryZone[1]) / 2, risk, setup.governor, setup.createdAt + 60_000, 15 * 60_000)
+  assert.equal(live.timing, 'ACTIVE')
 })
 
 test('venue loader prefers futures and only then spot', async () => {

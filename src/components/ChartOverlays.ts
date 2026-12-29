@@ -72,8 +72,8 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
       }
       const pill = (text: string, x: number, y: number, color: string) => {
         let placed = y
-        for (let n = 0; n < 8 && usedY.some((u) => Math.abs(u - placed) < 18 * vpr); n++) placed += 18 * vpr
-        if (usedY.some((u) => Math.abs(u - placed) < 18 * vpr)) return
+        for (let n = 0; n < 8 && usedY.some((u) => Math.abs(u - placed) < 24 * vpr); n++) placed += 24 * vpr
+        if (usedY.some((u) => Math.abs(u - placed) < 24 * vpr)) return
         usedY.push(placed)
         ctx.font = `${Math.round(10 * vpr)}px "JetBrains Mono", monospace`
         const padX = 6 * hpr

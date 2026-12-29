@@ -46,13 +46,14 @@ interface Settings {
   maxLev: number
   dailyLock: number
   alerts: boolean
+  chime: boolean
   gateway: string
   riskGuard: boolean
   challenge: boolean
   sprint: boolean
 }
 
-const DEFAULT_SETTINGS: Settings = { riskPct: 0.5, maxLev: 50, dailyLock: -2, alerts: true, gateway: '', riskGuard: true, challenge: false, sprint: false }
+const DEFAULT_SETTINGS: Settings = { riskPct: 0.5, maxLev: 50, dailyLock: -2, alerts: true, chime: true, gateway: '', riskGuard: true, challenge: false, sprint: false }
 
 function loadSettings(): Settings {
   try {
@@ -101,6 +102,7 @@ export default function TerminalApp() {
   const [ticketSl, setTicketSl] = useState('')
   const [ticketTp, setTicketTp] = useState('')
   const lockRef = useRef<{ key: string; setup: SetupRecord } | null>(null)
+  const timingRef = useRef<SetupRecord['timing'] | ''>('')
   const [news, setNews] = useState<NewsHeadline[]>([])
   const [bots, setBots] = useState<BotReport[]>([])
   const [botAuto, setBotAuto] = useState<Record<string, boolean>>(() => {
@@ -488,9 +490,13 @@ export default function TerminalApp() {
     })
     const lockKey = `${sym}:${tf}:${setupEpoch}`
     const locked = lockRef.current
+    if (locked && locked.key === lockKey && locked.setup.state === 'INVALIDATED') {
+      setSetup(locked.setup)
+      return
+    }
     if (locked && locked.key === lockKey && !['INVALIDATED', 'CLOSED', 'EXPIRED'].includes(locked.setup.state)) {
       const refreshed = refreshLockedSetup(locked.setup, snap.last, derived.levels.atr, governor, Date.now(), { '1m': 60_000, '5m': 300_000, '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000 }[tf])
-      if (!['INVALIDATED', 'CLOSED', 'EXPIRED'].includes(refreshed.state)) {
+      if (refreshed.state === 'INVALIDATED' || !['CLOSED', 'EXPIRED'].includes(refreshed.state)) {
         lockRef.current = { key: lockKey, setup: refreshed }
         setSetup(refreshed)
         setScanner((rows) => [refreshed, ...rows.filter((r) => r.sym !== refreshed.sym)].slice(0, 8))
@@ -525,6 +531,23 @@ export default function TerminalApp() {
       setTicketLev(built.governor?.leverage ?? 12)
     }
   }, [snap, derived, sym, tf, setupEpoch, wf?.trades, book, settings, news])
+
+  useEffect(() => {
+    timingRef.current = ''
+  }, [sym, tf, setupEpoch])
+
+  useEffect(() => {
+    if (!setup) return
+    const previous = timingRef.current
+    timingRef.current = setup.timing
+    if (previous === 'WAIT' && setup.timing === 'ACTIVE') {
+      flash(`ENTER NOW · ACTIVE — ${setup.sym} ${setup.side} at ${setup.entry.toFixed(2)}`)
+      if (settings.chime) playEntryChime()
+    }
+    if (setup.timing === 'INVALIDATED' && previous && previous !== 'INVALIDATED') {
+      flash(`INVALIDATED — ${setup.sym} broke ${setup.sl.toFixed(2)} before entry`)
+    }
+  }, [setup, settings.chime])
 
   useEffect(() => {
     const onResize = () => setWide(window.innerWidth >= 1024)
@@ -630,8 +653,8 @@ export default function TerminalApp() {
   }
 
   const openFromSetup = (row: SetupRecord, mark: number) => {
-    if (book.locked || !row.governor || row.governor.action === 'VETO' || row.status === 'VETO' || row.status !== 'ARMED') {
-      flash(book.locked ? 'Trading is locked' : row.brains && !row.brains.aligned ? 'SPLIT / CONFLICT — brains disagree' : 'Setup is not executable')
+    if (book.locked || !row.governor || row.governor.action === 'VETO' || row.status === 'VETO' || row.timing !== 'ACTIVE') {
+      flash(book.locked ? 'Trading is locked' : row.timing === 'INVALIDATED' ? 'INVALIDATED — stop broke before entry' : row.timing === 'WAIT' ? `WAIT FOR ENTRY — trigger ${row.entryZone[0].toFixed(2)}–${row.entryZone[1].toFixed(2)}` : 'Setup is not executable')
       return
     }
     persist(
@@ -916,6 +939,7 @@ export default function TerminalApp() {
             </label>
             <label className="flex items-center gap-2"><input type="checkbox" checked={settings.challenge} onChange={(e) => setSettings({ ...settings, challenge: e.target.checked })} /> $100 challenge preset</label>
             <label className="flex items-center gap-2"><input type="checkbox" checked={settings.riskGuard} onChange={(e) => setSettings({ ...settings, riskGuard: e.target.checked })} /> Risk Guard caps leverage</label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={settings.chime} onChange={(e) => setSettings({ ...settings, chime: e.target.checked })} /> Chime when the entry zone goes live</label>
             <label className="block text-[#8A94A6]">Binance API gateway URL
               <input className="mt-1 h-10 w-full rounded-xl bg-[#171E2B] px-3" value={settings.gateway} onChange={(e) => setSettings({ ...settings, gateway: e.target.value })} />
             </label>
@@ -948,6 +972,25 @@ export default function TerminalApp() {
   )
 }
 
+function playEntryChime() {
+  try {
+    const ctx = new AudioContext()
+    const osc = ctx.createOscillator()
+    const gain = ctx.createGain()
+    osc.frequency.value = 880
+    gain.gain.setValueAtTime(0.0001, ctx.currentTime)
+    gain.gain.exponentialRampToValueAtTime(0.05, ctx.currentTime + 0.02)
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.22)
+    osc.connect(gain)
+    gain.connect(ctx.destination)
+    osc.start()
+    osc.stop(ctx.currentTime + 0.24)
+    osc.onended = () => void ctx.close()
+  } catch {
+    /* audio is optional */
+  }
+}
+
 function padCandles(candles: VenueSnapshot['candles']) {
   if (candles.length >= 60) return candles
   const first = candles[0]
@@ -961,6 +1004,41 @@ function bookImbalance(snap: VenueSnapshot): number {
   return bid + ask ? (bid - ask) / (bid + ask) : 0
 }
 
+function timingLabel(setup: SetupRecord): string {
+  if (setup.timing === 'INVALIDATED') return 'INVALIDATED'
+  if (setup.timing === 'ACTIVE') return 'ENTER NOW · ACTIVE'
+  return 'WAIT FOR ENTRY'
+}
+
+function EntryTiming({ setup, mark }: { setup: SetupRecord; mark?: number }) {
+  const zone = setup.entryZone
+  const low = Math.min(zone[0], zone[1])
+  const high = Math.max(zone[0], zone[1])
+  const price = mark ?? setup.entry
+  const outside = price < low ? low - price : price > high ? price - high : 0
+  const risk = Math.max(Math.abs(setup.entry - setup.sl), 1e-9)
+  const fill = setup.timing === 'ACTIVE' ? 100 : setup.timing === 'INVALIDATED' ? 0 : Math.max(6, Math.min(96, 100 - (outside / (risk * 3)) * 100))
+  const tone = setup.timing === 'ACTIVE' ? 'bg-[#00F5A0]' : setup.timing === 'INVALIDATED' ? 'bg-[#FF3B6B]' : 'bg-[#FFB800]'
+  return (
+    <div data-entry-timing="1" className="mt-3 rounded-xl bg-[#101826] p-3">
+      <div className="flex items-center justify-between gap-2">
+        <span className={`text-xs font-semibold ${setup.timing === 'ACTIVE' ? 'text-[#00F5A0]' : setup.timing === 'INVALIDATED' ? 'text-[#FF3B6B]' : 'text-[#FFB800]'}`}>{timingLabel(setup)}</span>
+        <span className="num text-[11px] text-[#8A94A6]">{setup.distancePct.toFixed(2)}% from trigger</span>
+      </div>
+      <div className="mt-2 h-2 overflow-hidden rounded-full bg-[#171E2B]">
+        <div className={`h-2 rounded-full ${tone}`} style={{ width: `${fill}%` }} />
+      </div>
+      <p className="mt-2 text-xs text-[#8A94A6]">
+        {setup.timing === 'ACTIVE'
+          ? `Price is inside ${low.toFixed(2)}–${high.toFixed(2)}. Enter now.`
+          : setup.timing === 'INVALIDATED'
+            ? `Stop ${setup.sl.toFixed(2)} broke before the entry zone.`
+            : `Trigger zone ${low.toFixed(2)}–${high.toFixed(2)}. Wait for price to reach it.`}
+      </p>
+    </div>
+  )
+}
+
 function SignalSummary({ setup, snap, equity, sprint, onRefresh, onTrade }: { setup: SetupRecord | null; snap: VenueSnapshot | null; equity: number; sprint: boolean; onRefresh: () => void; onTrade: () => void }) {
   if (!setup) return <div className="glass rounded-2xl p-4 text-sm text-[#8A94A6]">Building the active signal…</div>
   const long = setup.side === 'LONG'
@@ -968,12 +1046,16 @@ function SignalSummary({ setup, snap, equity, sprint, onRefresh, onTrade }: { se
     <div className="glass rounded-2xl p-4">
       <div className="flex items-center gap-2">
         <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${long ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#FF3B6B]/12 text-[#FF3B6B]'}`}>{setup.side}</span>
-        <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${setup.status === 'ARMED' ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#FFB800]/12 text-[#FFB800]'}`}>{setup.status}</span>
-        <span className="rounded-full bg-[#171E2B] px-2.5 py-1 text-xs text-[#8A94A6]">{setup.regime}</span>
+        <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${setup.timing === 'ACTIVE' ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : setup.timing === 'INVALIDATED' ? 'bg-[#FF3B6B]/12 text-[#FF3B6B]' : 'bg-[#FFB800]/12 text-[#FFB800]'}`}>{timingLabel(setup)}</span>
+        <span className="rounded-full bg-[#171E2B] px-2.5 py-1 text-xs text-[#8A94A6]">{setup.playbook}</span>
         <button className="ml-auto text-xs text-[#8A94A6]" onClick={onRefresh}>Refresh</button>
       </div>
+      <EntryTiming setup={setup} mark={snap?.last} />
       <DualBrainStrip brains={setup.brains} />
       {sprint ? <SprintImpact setup={setup} equity={equity} /> : null}
+      <ul className="mt-3 space-y-1 text-xs text-[#8A94A6]">
+        {setup.checklist.map((line) => <li key={line}>{line}</li>)}
+      </ul>
       <div className="mt-3 grid grid-cols-3 gap-2 text-xs">
         <Metric label="Entry" value={setup.entry.toFixed(2)} />
         <Metric label="Stop Loss (-1R)" value={setup.sl.toFixed(2)} />
@@ -983,8 +1065,9 @@ function SignalSummary({ setup, snap, equity, sprint, onRefresh, onTrade }: { se
         <span>Net R:R {setup.netRR.toFixed(2)}R</span>
         <span>Max safe lev {setup.governor?.leverage ?? '—'}x · Liq {setup.liq.toFixed(0)}</span>
       </div>
+      <p className="mt-2 text-xs text-[#8A94A6]">{setup.caution}</p>
       <button onClick={onTrade} className={`mt-3 h-12 w-full rounded-xl text-sm font-semibold text-[#05070D] ${long ? 'bg-[#00F5A0]' : 'bg-[#FF3B6B]'}`}>
-        Open Paper Trade (${setup.governor?.maxLossUsd.toFixed(0) ?? '50'} risk · {setup.governor?.leverage ?? 0}x)
+        {setup.timing === 'ACTIVE' ? 'Enter Now' : setup.timing === 'INVALIDATED' ? 'Setup Invalidated' : 'Waiting for Entry'} (${setup.governor?.maxLossUsd.toFixed(0) ?? '50'} risk · {setup.governor?.leverage ?? 0}x)
       </button>
       {snap ? <p className="mt-2 text-xs text-[#8A94A6]">Mark {snap.last.toFixed(2)}. Levels stay locked until the setup ends.</p> : null}
     </div>
@@ -1005,7 +1088,7 @@ function SignalCard({ row, quote, wf, equity, sprint, onChart, onTrade }: { row:
         </div>
         <div className="flex gap-1">
           <span className={`rounded-full px-2 py-1 text-[11px] ${row.side === 'LONG' ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#FF3B6B]/12 text-[#FF3B6B]'}`}>{row.side}</span>
-          <span className="rounded-full bg-[#171E2B] px-2 py-1 text-[11px]">{row.status}</span>
+          <span className="rounded-full bg-[#171E2B] px-2 py-1 text-[11px]">{timingLabel(row)}</span>
         </div>
       </div>
       <div className="num mt-3 grid grid-cols-2 gap-2 text-xs text-[#8A94A6]">
@@ -1019,7 +1102,8 @@ function SignalCard({ row, quote, wf, equity, sprint, onChart, onTrade }: { row:
       </div>
       <DualBrainStrip brains={row.brains} />
       {sprint ? <SprintImpact setup={row} equity={equity} /> : null}
-      <p className="mt-2 text-xs">{row.side === 'SHORT' ? `${row.regime} continuation with bearish structure.` : `${row.regime} continuation with bullish structure.`}</p>
+      <EntryTiming setup={row} mark={quote.last} />
+      <p className="mt-2 text-xs">{row.playbook}. {row.checklist[0] ?? row.regime}</p>
       <p className="mt-1 text-xs text-[#8A94A6]">Invalidation: price trades through {row.sl.toFixed(2)}.</p>
       <div className="mt-3 grid grid-cols-2 gap-2">
         <button className="h-10 rounded-xl bg-[#171E2B] text-sm" onClick={onChart}>View Chart</button>
