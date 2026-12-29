@@ -38,7 +38,7 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-.no-scrollbar { scrollbar-width: none; }
+.no-scrollbar { scrollbar-width: none; -webkit-overflow-scrolling: touch; }
 .no-scrollbar::-webkit-scrollbar { display: none; }
 
 .glass {

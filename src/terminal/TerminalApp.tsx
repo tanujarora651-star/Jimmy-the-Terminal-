@@ -1470,12 +1470,16 @@ const CHIP_KEYS: { key: keyof OverlayFlags; label: string }[] = [
 
 function OverlayChips({ overlays, setOverlays }: { overlays: OverlayFlags; setOverlays: (fn: (prev: OverlayFlags) => OverlayFlags) => void }) {
   return (
-    <div className="no-scrollbar flex gap-1 overflow-x-auto" data-overlay-chips="1">
-      {CHIP_KEYS.map((chip) => (
-        <button key={chip.key} data-overlay-chip={chip.label} onClick={() => setOverlays((prev) => ({ ...prev, [chip.key]: !prev[chip.key] }))} className={`shrink-0 rounded-full px-3 py-1.5 text-[11px] ${overlays[chip.key] ? 'bg-[#00D9FF]/12 text-[#00D9FF] shadow-[0_0_12px_rgba(0,217,255,0.25)]' : 'glass text-[#8A94A6]'}`}>{chip.label}</button>
-      ))}
-      <button data-overlay-chip="Clean" onClick={() => setOverlays(() => CLEAN_OVERLAYS)} className="glass shrink-0 rounded-full px-3 py-1.5 text-[11px] text-[#8A94A6]">Clean</button>
-      <button data-overlay-chip="Full Pro" onClick={() => setOverlays(() => PRO_OVERLAYS)} className="shrink-0 rounded-full bg-[#8B5CF6]/16 px-3 py-1.5 text-[11px] text-[#8B5CF6]">Full Pro</button>
+    <div className="relative" data-overlay-chips="1">
+      <div className="no-scrollbar flex gap-1 overflow-x-auto pr-6">
+        {CHIP_KEYS.map((chip) => (
+          <button key={chip.key} data-overlay-chip={chip.label} onClick={() => setOverlays((prev) => ({ ...prev, [chip.key]: !prev[chip.key] }))} className={`shrink-0 rounded-full px-3 py-1.5 text-[11px] ${overlays[chip.key] ? 'bg-[#00D9FF]/12 text-[#00D9FF] shadow-[0_0_12px_rgba(0,217,255,0.25)]' : 'glass text-[#8A94A6]'}`}>{chip.label}</button>
+        ))}
+        <button data-overlay-chip="Clean" onClick={() => setOverlays(() => CLEAN_OVERLAYS)} className="glass shrink-0 rounded-full px-3 py-1.5 text-[11px] text-[#8A94A6]">Clean</button>
+        <button data-overlay-chip="Full Pro" onClick={() => setOverlays(() => PRO_OVERLAYS)} className="shrink-0 rounded-full bg-[#8B5CF6]/16 px-3 py-1.5 text-[11px] text-[#8B5CF6]">Full Pro</button>
+      </div>
+      <div className="pointer-events-none absolute inset-y-0 left-0 w-4 bg-gradient-to-r from-[#05070D] to-transparent" />
+      <div className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-l from-[#05070D] to-transparent" />
     </div>
   )
 }
