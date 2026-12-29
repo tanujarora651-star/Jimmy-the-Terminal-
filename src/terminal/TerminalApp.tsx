@@ -121,6 +121,17 @@ export default function TerminalApp() {
   const snapRef = useRef<VenueSnapshot | null>(snap)
   snapRef.current = snap
 
+  const switchMarket = (nextSym: Sym, nextTf: Timeframe = tf) => {
+    setSym(nextSym)
+    setTf(nextTf)
+    setSelectedSetupId((id) => {
+      const row = scanner.find((item) => item.id === id)
+      return row && row.sym === nextSym && row.tf === nextTf ? id : ''
+    })
+    setSetup((prev) => (prev && prev.sym === nextSym && prev.tf === nextTf ? prev : null))
+    lockRef.current = null
+  }
+
   const persist = (next: PaperBook) => {
     setBook(next)
     saveBook(next)
@@ -449,7 +460,7 @@ export default function TerminalApp() {
   }, [snap, sym])
 
   useEffect(() => {
-    if (!snap || !derived) return
+    if (!snap || !derived || snap.sym !== sym || snap.tf !== tf || !candlesMatchTimeframe(snap.candles, tf)) return
     const dayPnlPct = book.startEquity ? (periodPnl(book.history, 86400000) / book.startEquity) * 100 : 0
     const weekPnlPct = book.startEquity ? (periodPnl(book.history, 7 * 86400000) / book.startEquity) * 100 : 0
     const brains = runDualBrain({
@@ -756,7 +767,11 @@ export default function TerminalApp() {
   }
 
   const signals = SYMS.map((id) => scanner.find((row) => row.sym === id)).filter((row): row is SetupRecord => Boolean(row))
-  const chartSetup = (selectedSetupId && scanner.find((row) => row.id === selectedSetupId && row.sym === sym)) || setup
+  const chartSetup = (() => {
+    const selected = selectedSetupId ? scanner.find((row) => row.id === selectedSetupId && row.sym === sym && row.tf === tf) : null
+    const candidate = selected || setup
+    return candidate && candidate.sym === sym && candidate.tf === tf ? candidate : null
+  })()
   const markFor = (id: Sym) => (id === sym && snap ? snap.last : quotes.find((row) => row.sym === id)?.last)
   const activeRows = signals.filter((row) => {
     const mark = markFor(row.sym)
@@ -764,9 +779,8 @@ export default function TerminalApp() {
     return !classifyEntry(row, mark, book.positions.find((p) => p.sym === row.sym) ?? null).finished
   })
   const openActivePanel = (row: SetupRecord) => {
+    switchMarket(row.sym, row.tf)
     setSelectedSetupId(row.id)
-    setSym(row.sym)
-    setTf(row.tf)
     setMobileTab('Chart')
     setSetup(row)
   }
@@ -784,10 +798,11 @@ export default function TerminalApp() {
   )
   const chartBlock = (
     <div className={`glass relative min-w-0 overflow-hidden rounded-2xl ${chartExpanded ? 'fixed inset-x-3 top-16 z-30 h-[76vh]' : 'h-[46vh] min-h-[340px]'} lg:h-[calc(100dvh-280px)] lg:min-h-[420px]`}>
-      {snap?.candles.length && snap.tf === tf && candlesMatchTimeframe(snap.candles, tf) ? (
+      {snap?.sym === sym && snap.candles.length && snap.tf === tf && candlesMatchTimeframe(snap.candles, tf) ? (
         <ErrorBoundary label="chart" onReload={() => setTf((current) => current)}>
         <ChartPane
           chartKey={`${sym}:${tf}`}
+          chartSym={sym}
           showSubPanes={showSub}
           expanded={chartExpanded}
           onExpand={() => setChartExpanded((v) => !v)}
@@ -839,7 +854,7 @@ export default function TerminalApp() {
           {SYMS.map((id) => {
             const q = quote(id)
             return (
-              <button key={id} onClick={() => setSym(id)} className={`rounded-xl px-3 py-2 text-left ${sym === id ? 'bg-[#101826] shadow-[0_0_16px_rgba(0,217,255,0.18)]' : 'glass'}`}>
+              <button key={id} onClick={() => switchMarket(id)} className={`rounded-xl px-3 py-2 text-left ${sym === id ? 'bg-[#101826] shadow-[0_0_16px_rgba(0,217,255,0.18)]' : 'glass'}`}>
                 <div className="text-xs font-semibold">{id}</div>
                 <div className="num text-xs text-[#8A94A6]">
                   <span data-live-price={id === sym ? '1' : undefined}>{q.last ? formatPrice(id, q.last) : '—'}</span>{' '}
@@ -866,13 +881,13 @@ export default function TerminalApp() {
             <div className="flex items-center gap-2">
               <div className="no-scrollbar flex gap-1 overflow-x-auto">
                 {TFS.map((item) => (
-                  <button key={item.id} data-tf={item.id} onClick={() => setTf(item.id)} className={`rounded-full px-3 py-1.5 text-xs ${tf === item.id ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'glass text-[#8A94A6]'}`}>{item.label}</button>
+                  <button key={item.id} data-tf={item.id} onClick={() => switchMarket(sym, item.id)} className={`rounded-full px-3 py-1.5 text-xs ${tf === item.id ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'glass text-[#8A94A6]'}`}>{item.label}</button>
                 ))}
               </div>
               <button className="ml-auto rounded-full glass px-3 py-1.5 text-xs" onClick={() => setIndicatorsOpen((v) => !v)}>Indicators</button>
             </div>
             <OverlayChips overlays={overlays} setOverlays={setOverlays} />
-            <MtfStrip rows={mtf} active={tf} onPick={setTf} />
+            <MtfStrip rows={mtf} active={tf} onPick={(next) => switchMarket(sym, next)} />
             {indicatorsOpen ? <IndicatorSheet overlays={overlays} setOverlays={setOverlays} showSub={showSub} setShowSub={setShowSub} /> : null}
             {chartBlock}
             {activePanel}
@@ -885,7 +900,7 @@ export default function TerminalApp() {
         {mobileTab === 'Signals' && (
           <div className="space-y-3">
             {signals.map((row) => (
-              <SignalCard key={row.id} row={row} quote={quote(row.sym)} wf={wf} equity={equity} sprint={settings.sprint} onChart={() => { setSym(row.sym); setMobileTab('Chart') }} onTrade={() => openFromSetup(row, quote(row.sym).last ?? row.entry)} />
+              <SignalCard key={row.id} row={row} quote={quote(row.sym)} wf={wf} equity={equity} sprint={settings.sprint} onChart={() => { switchMarket(row.sym, row.tf); setMobileTab('Chart') }} onTrade={() => openFromSetup(row, quote(row.sym).last ?? row.entry)} />
             ))}
             {!signals.length ? <p className="text-sm text-[#8A94A6]">Scanning markets…</p> : null}
           </div>
@@ -922,13 +937,13 @@ export default function TerminalApp() {
         <div className="min-w-0 space-y-3">
           <div className="flex items-center gap-2">
             {TFS.map((item) => (
-              <button key={item.id} data-tf={item.id} onClick={() => setTf(item.id)} className={`rounded-full px-3 py-1.5 text-xs ${tf === item.id ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'glass text-[#8A94A6]'}`}>{item.label}</button>
+              <button key={item.id} data-tf={item.id} onClick={() => switchMarket(sym, item.id)} className={`rounded-full px-3 py-1.5 text-xs ${tf === item.id ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'glass text-[#8A94A6]'}`}>{item.label}</button>
             ))}
             <button className="rounded-full glass px-3 py-1.5 text-xs" onClick={() => setIndicatorsOpen((v) => !v)}>Indicators</button>
             <button className={`rounded-full px-3 py-1.5 text-xs ${showSub ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'glass text-[#8A94A6]'}`} onClick={() => setShowSub((v) => !v)}>Sub-panes</button>
           </div>
           <OverlayChips overlays={overlays} setOverlays={setOverlays} />
-          <MtfStrip rows={mtf} active={tf} onPick={setTf} />
+          <MtfStrip rows={mtf} active={tf} onPick={(next) => switchMarket(sym, next)} />
           {indicatorsOpen ? <IndicatorSheet overlays={overlays} setOverlays={setOverlays} showSub={showSub} setShowSub={setShowSub} /> : null}
           {chartBlock}
           <PulseHud pulse={pulse} last={snap?.last} />
@@ -940,7 +955,7 @@ export default function TerminalApp() {
               ))}
             </div>
             {deskTab === 'Positions' && <div className="space-y-3"><SprintTracker equity={equity} history={book.history} winRate={wf?.winRate ?? 0.45} payoff={Math.max(1.2, wf?.profitFactor ?? 1.8)} riskPct={settings.riskPct} leverage={setup?.governor?.leverage ?? 5} /><PositionsPanel book={book} equity={equity} openPnl={openPnl} winRate={winRate} marks={marks} view={posView} setView={setPosView} onKill={killAll} onUnlock={() => persist({ ...book, locked: false })} onClose={(id) => persist(closePaper(book, id, marks[book.positions.find((p) => p.id === id)?.sym ?? sym] ?? 0, 'MANUAL', setup?.regime ?? ''))} onBe={(id) => persist(moveStopToBe(book, id))} /></div>}
-            {deskTab === 'Signals Scanner' && <div className="grid gap-2">{signals.map((row) => <SignalCard key={row.id} row={row} quote={quote(row.sym)} wf={wf} equity={equity} sprint={settings.sprint} onChart={() => setSym(row.sym)} onTrade={() => openFromSetup(row, quote(row.sym).last ?? row.entry)} />)}</div>}
+            {deskTab === 'Signals Scanner' && <div className="grid gap-2">{signals.map((row) => <SignalCard key={row.id} row={row} quote={quote(row.sym)} wf={wf} equity={equity} sprint={settings.sprint} onChart={() => switchMarket(row.sym, row.tf)} onTrade={() => openFromSetup(row, quote(row.sym).last ?? row.entry)} />)}</div>}
             {deskTab === 'Backtest Lab' && <BacktestCard wf={wf} onRun={runBacktest} />}
             {deskTab === 'History' && <HistoryList book={book} />}
             {deskTab === 'AI Council' && (
@@ -982,7 +997,7 @@ export default function TerminalApp() {
             {SYMS.map((id) => {
               const q = quote(id)
               return (
-                <button key={id} className="flex w-full items-center justify-between rounded-xl bg-[#171E2B] px-3 py-3" onClick={() => { setSym(id); setMarketOpen(false) }}>
+                <button key={id} className="flex w-full items-center justify-between rounded-xl bg-[#171E2B] px-3 py-3" onClick={() => { switchMarket(id); setMarketOpen(false) }}>
                   <span className="font-semibold">{id}/USDT</span>
                   <span className="num text-sm">{q.last ? formatPrice(id, q.last) : '—'}</span>
                 </button>

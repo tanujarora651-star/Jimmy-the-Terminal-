@@ -33,6 +33,7 @@ export interface OverlayFlags {
 
 export function ChartPane({
   chartKey,
+  chartSym,
   candles,
   setup,
   extraSetups = [],
@@ -46,6 +47,7 @@ export function ChartPane({
   onExpand,
 }: {
   chartKey: string
+  chartSym: string
   candles: Candle[]
   setup: SetupRecord | null
   extraSetups?: SetupRecord[]
@@ -104,7 +106,9 @@ export function ChartPane({
         const res = original()
         const locked = setupRef.current
         if (!res?.priceRange || !locked) return res
-        const levels = [locked.entry, locked.sl, locked.tps[0]]
+        const mid = (res.priceRange.minValue + res.priceRange.maxValue) / 2
+        const levels = [locked.entry, locked.sl, locked.tps[0]].filter((price) => mid > 0 && Math.abs(price - mid) / mid <= 0.2)
+        if (!levels.length) return res
         return {
           priceRange: {
             minValue: Math.min(res.priceRange.minValue, ...levels),
@@ -280,10 +284,12 @@ export function ChartPane({
     const clean = sanitizeCandles(candles)
     if (!series || !clean.length) return
     for (const line of series.priceLines()) series.removePriceLine(line)
-    if (overlays.setup && setup) {
+    const lastClose = clean[clean.length - 1]?.close ?? 0
+    const fits = (row: SetupRecord) => lastClose > 0 && row.sym === chartSym && [row.entry, row.sl, row.tps[0]].every((price) => Math.abs(price - lastClose) / lastClose <= 0.2)
+    if (overlays.setup && setup && fits(setup)) {
       zonesRef.current?.setSpec(
         { createdAt: setup.createdAt, entry: setup.entry, sl: setup.sl, tp1: setup.tps[0], tp2: setup.tps[1], tp3: setup.tps[2] },
-        extraSetups.filter((row) => row.id !== setup.id).map((row) => ({ createdAt: row.createdAt, entry: row.entry, sl: row.sl, tp1: row.tps[0], tp2: row.tps[1], tp3: row.tps[2] })),
+        extraSetups.filter((row) => row.id !== setup.id && fits(row)).map((row) => ({ createdAt: row.createdAt, entry: row.entry, sl: row.sl, tp1: row.tps[0], tp2: row.tps[1], tp3: row.tps[2] })),
       )
       series.createPriceLine({ price: setup.entry, color: '#F3F6FA', lineWidth: 1, axisLabelVisible: true, title: 'ENTRY' })
       series.createPriceLine({ price: setup.sl, color: '#FF3B6B', lineWidth: 1, axisLabelVisible: true, title: 'SL' })
@@ -319,11 +325,11 @@ export function ChartPane({
     } catch {
       overlayRef.current?.setModel(null, overlays, clean)
     }
-  }, [candles, setup, extraSetups, liqPrices, overlays])
+  }, [candles, setup, extraSetups, liqPrices, overlays, chartSym, chartKey])
 
   return (
     <div className="relative h-full w-full min-w-0 max-w-full overflow-hidden" style={{ touchAction: 'none' }}>
-      <div ref={wrap} data-chart-pane="1" className="h-full w-full min-w-0 max-w-full overflow-hidden" style={{ touchAction: 'none' }} />
+      <div ref={wrap} data-chart-pane="1" data-chart-sym={chartSym} className="h-full w-full min-w-0 max-w-full overflow-hidden" style={{ touchAction: 'none' }} />
       <div className="absolute left-2 top-2 z-10 flex gap-1" data-chart-toolbar="1">
         <button className="glass h-8 w-8 rounded-full text-[14px] text-[#F3F6FA]" onClick={() => zoomChart(chartRef.current, 1.25)} aria-label="Zoom out">−</button>
         <button className="glass h-8 w-8 rounded-full text-[14px] text-[#F3F6FA]" onClick={() => zoomChart(chartRef.current, 0.75)} aria-label="Zoom in">+</button>
