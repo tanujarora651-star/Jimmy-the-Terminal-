@@ -35,6 +35,7 @@ export function ChartPane({
   chartKey,
   candles,
   setup,
+  extraSetups = [],
   liqPrices,
   cvd,
   oi,
@@ -47,6 +48,7 @@ export function ChartPane({
   chartKey: string
   candles: Candle[]
   setup: SetupRecord | null
+  extraSetups?: SetupRecord[]
   liqPrices: number[]
   cvd: number[]
   oi: { time: number; value: number }[]
@@ -279,7 +281,10 @@ export function ChartPane({
     if (!series || !clean.length) return
     for (const line of series.priceLines()) series.removePriceLine(line)
     if (overlays.setup && setup) {
-      zonesRef.current?.setSpec({ createdAt: setup.createdAt, entry: setup.entry, sl: setup.sl, tp1: setup.tps[0], tp2: setup.tps[1], tp3: setup.tps[2] })
+      zonesRef.current?.setSpec(
+        { createdAt: setup.createdAt, entry: setup.entry, sl: setup.sl, tp1: setup.tps[0], tp2: setup.tps[1], tp3: setup.tps[2] },
+        extraSetups.filter((row) => row.id !== setup.id).map((row) => ({ createdAt: row.createdAt, entry: row.entry, sl: row.sl, tp1: row.tps[0], tp2: row.tps[1], tp3: row.tps[2] })),
+      )
       series.createPriceLine({ price: setup.entry, color: '#F3F6FA', lineWidth: 1, axisLabelVisible: true, title: 'ENTRY' })
       series.createPriceLine({ price: setup.sl, color: '#FF3B6B', lineWidth: 1, axisLabelVisible: true, title: 'SL' })
       series.createPriceLine({ price: setup.tps[0], color: '#00F5A0', lineWidth: 1, axisLabelVisible: true, title: 'TP1' })
@@ -314,7 +319,7 @@ export function ChartPane({
     } catch {
       overlayRef.current?.setModel(null, overlays, clean)
     }
-  }, [candles, setup, liqPrices, overlays])
+  }, [candles, setup, extraSetups, liqPrices, overlays])
 
   return (
     <div className="relative h-full w-full min-w-0 max-w-full overflow-hidden" style={{ touchAction: 'none' }}>

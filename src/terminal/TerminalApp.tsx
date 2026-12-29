@@ -5,7 +5,7 @@ import { buildLevels, estimatedLiquidationLadder } from '../core/levels'
 import { evaluateGates, type GateResult } from '../core/gates'
 import { runCouncil, type AgentVerdict } from '../core/council'
 import { govern, liquidationPrice } from '../core/governor'
-import { buildSetup, refreshLockedSetup, type SetupRecord } from '../core/setup'
+import { buildSetup, classifyEntry, refreshLockedSetup, type LiveEntryStatus, type SetupRecord } from '../core/setup'
 import {
   closePaper,
   loadBook,
@@ -71,6 +71,10 @@ export default function TerminalApp() {
   const [scanner, setScanner] = useState<SetupRecord[]>([])
   const [error, setError] = useState('')
   const [setup, setSetup] = useState<SetupRecord | null>(null)
+  const [selectedSetupId, setSelectedSetupId] = useState('')
+  const [showAllSetups, setShowAllSetups] = useState(false)
+  const [setupHistory, setSetupHistory] = useState<SetupRecord[]>([])
+  const entryStatusRef = useRef<Record<string, LiveEntryStatus>>({})
   const [mobileTab, setMobileTab] = useState<(typeof MOBILE_TABS)[number]>('Chart')
   const [deskTab, setDeskTab] = useState<(typeof DESK_TABS)[number]>('Signals Scanner')
   const [posView, setPosView] = useState<'Open' | 'History' | 'Performance'>('Open')
@@ -366,6 +370,8 @@ export default function TerminalApp() {
             governor,
             regime: regime.name,
             sprint: settings.sprint,
+            tf,
+            mark: snapshot.last,
           })
           if (built && !dead) setScanner((rows) => [built, ...rows.filter((r) => r.sym !== built.sym)].slice(0, 8))
         } catch {
@@ -550,6 +556,34 @@ export default function TerminalApp() {
   }, [setup, settings.chime])
 
   useEffect(() => {
+    setScanner((rows) => rows.map((row) => {
+      const mark = row.sym === sym && snap?.last ? snap.last : quotes.find((q) => q.sym === row.sym)?.last
+      if (!mark) return row
+      return refreshLockedSetup(row, mark, Math.abs(row.entry - row.sl), row.governor, Date.now(), { '1m': 60_000, '5m': 300_000, '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000 }[row.tf] ?? 900_000)
+    }))
+  }, [snap?.last, quotes, sym])
+
+  useEffect(() => {
+    const finished: SetupRecord[] = []
+    for (const row of scanner) {
+      const mark = row.sym === sym && snap?.last ? snap.last : quotes.find((q) => q.sym === row.sym)?.last
+      if (!mark) continue
+      const pos = book.positions.find((p) => p.sym === row.sym) ?? null
+      const view = classifyEntry(row, mark, pos)
+      const previous = entryStatusRef.current[row.id]
+      if (previous && previous !== 'ENTRY OPEN' && view.status === 'ENTRY OPEN') {
+        flash(`ENTRY OPEN — ${row.sym} ${row.side} at ${row.entryZone[0].toFixed(2)}–${row.entryZone[1].toFixed(2)}`)
+        if (settings.chime) playEntryChime()
+      }
+      entryStatusRef.current[row.id] = view.status
+      if (view.finished) finished.push(row)
+    }
+    if (finished.length) {
+      setSetupHistory((rows) => [...finished, ...rows.filter((row) => !finished.some((item) => item.id === row.id))].slice(0, 6))
+    }
+  }, [scanner, snap?.last, quotes, sym, book.positions, settings.chime])
+
+  useEffect(() => {
     const onResize = () => setWide(window.innerWidth >= 1024)
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
@@ -722,6 +756,32 @@ export default function TerminalApp() {
   }
 
   const signals = SYMS.map((id) => scanner.find((row) => row.sym === id)).filter((row): row is SetupRecord => Boolean(row))
+  const chartSetup = (selectedSetupId && scanner.find((row) => row.id === selectedSetupId && row.sym === sym)) || setup
+  const markFor = (id: Sym) => (id === sym && snap ? snap.last : quotes.find((row) => row.sym === id)?.last)
+  const activeRows = signals.filter((row) => {
+    const mark = markFor(row.sym)
+    if (!mark) return true
+    return !classifyEntry(row, mark, book.positions.find((p) => p.sym === row.sym) ?? null).finished
+  })
+  const openActivePanel = (row: SetupRecord) => {
+    setSelectedSetupId(row.id)
+    setSym(row.sym)
+    setTf(row.tf)
+    setMobileTab('Chart')
+    setSetup(row)
+  }
+  const activePanel = (
+    <ActiveSetupsPanel
+      rows={activeRows}
+      history={setupHistory}
+      selectedId={selectedSetupId || chartSetup?.id || ''}
+      showAll={showAllSetups}
+      onShowAll={setShowAllSetups}
+      markFor={markFor}
+      positions={book.positions}
+      onPick={openActivePanel}
+    />
+  )
   const chartBlock = (
     <div className={`glass relative min-w-0 overflow-hidden rounded-2xl ${chartExpanded ? 'fixed inset-x-3 top-16 z-30 h-[76vh]' : 'h-[46vh] min-h-[340px]'} lg:h-[calc(100dvh-280px)] lg:min-h-[420px]`}>
       {snap?.candles.length && snap.tf === tf && candlesMatchTimeframe(snap.candles, tf) ? (
@@ -732,7 +792,8 @@ export default function TerminalApp() {
           expanded={chartExpanded}
           onExpand={() => setChartExpanded((v) => !v)}
           candles={snap.candles}
-          setup={setup}
+          setup={chartSetup}
+          extraSetups={showAllSetups ? scanner.filter((row) => row.sym === sym && row.id !== chartSetup?.id) : []}
           liqPrices={liqPrices}
           cvd={cvdSeries}
           oi={snap.oiHist.length ? snap.oiHist : snap.candles.map((c) => ({ time: c.time, value: snap.oi || 1 }))}
@@ -814,6 +875,7 @@ export default function TerminalApp() {
             <MtfStrip rows={mtf} active={tf} onPick={setTf} />
             {indicatorsOpen ? <IndicatorSheet overlays={overlays} setOverlays={setOverlays} showSub={showSub} setShowSub={setShowSub} /> : null}
             {chartBlock}
+            {activePanel}
             <PulseHud pulse={pulse} last={snap?.last} />
             <LiqHeatmap last={snap?.last} ladder={ladder} />
             <ModeToggle sprint={settings.sprint} onChange={(sprint) => { setSettings((prev) => ({ ...prev, sprint })); setSetupEpoch((n) => n + 1) }} />
@@ -891,7 +953,10 @@ export default function TerminalApp() {
             )}
           </div>
         </div>
-        <BookPanel snap={snap} ladder={ladder} />
+        <div className="space-y-3">
+          {activePanel}
+          <BookPanel snap={snap} ladder={ladder} />
+        </div>
         <div className="space-y-3">
           <ModeToggle sprint={settings.sprint} onChange={(sprint) => { setSettings((prev) => ({ ...prev, sprint })); setSetupEpoch((n) => n + 1) }} />
           <SignalSummary setup={setup} snap={snap} equity={equity} sprint={settings.sprint} onRefresh={() => setSetupEpoch((n) => n + 1)} onTrade={() => setup && snap && openFromSetup(setup, snap.last)} />
@@ -969,6 +1034,79 @@ export default function TerminalApp() {
       ) : null}
       {toast ? <div className="fixed bottom-24 left-1/2 z-50 -translate-x-1/2 rounded-full bg-[#171E2B] px-4 py-2 text-sm lg:bottom-6">{toast}</div> : null}
     </div>
+  )
+}
+
+function ActiveSetupsPanel({
+  rows,
+  history,
+  selectedId,
+  showAll,
+  onShowAll,
+  markFor,
+  positions,
+  onPick,
+}: {
+  rows: SetupRecord[]
+  history: SetupRecord[]
+  selectedId: string
+  showAll: boolean
+  onShowAll: (value: boolean) => void
+  markFor: (id: Sym) => number | undefined
+  positions: PaperBook['positions']
+  onPick: (row: SetupRecord) => void
+}) {
+  return (
+    <section data-active-setups="1" className="glass rounded-2xl p-3">
+      <div className="mb-2 flex items-center gap-2">
+        <h2 className="text-sm font-semibold">Active Setups</h2>
+        <button className={`ml-auto rounded-full px-2 py-1 text-[11px] ${showAll ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#171E2B] text-[#8A94A6]'}`} onClick={() => onShowAll(!showAll)}>
+          Show all on chart
+        </button>
+      </div>
+      <div className="space-y-2">
+        {rows.map((row) => {
+          const mark = markFor(row.sym)
+          const pos = positions.find((p) => p.sym === row.sym) ?? null
+          const view = mark ? classifyEntry(row, mark, pos) : null
+          const glow = view?.status === 'ENTRY OPEN' ? (row.side === 'LONG' ? 'shadow-[0_0_16px_rgba(0,245,160,0.35)]' : 'shadow-[0_0_16px_rgba(255,59,107,0.35)]') : ''
+          return (
+            <button
+              key={row.id}
+              data-setup-row={row.sym}
+              onClick={() => onPick(row)}
+              className={`w-full rounded-xl bg-[#101826] p-2 text-left ${glow} ${selectedId === row.id ? 'ring-1 ring-[#00D9FF]' : ''}`}
+            >
+              <div className="flex items-center gap-2 text-xs">
+                <span className="font-semibold">{row.sym}</span>
+                <span className={row.side === 'LONG' ? 'text-[#00F5A0]' : 'text-[#FF3B6B]'}>{row.side}</span>
+                <span className="text-[#8A94A6]">{row.tf}</span>
+                <span className={`ml-auto font-semibold ${view?.status === 'ENTRY OPEN' ? 'text-[#00F5A0]' : view?.status === 'IN TRADE' ? 'text-[#00D9FF]' : 'text-[#FFB800]'}`}>{view?.status ?? 'SCANNING'}</span>
+              </div>
+              <div className="num mt-1 grid grid-cols-2 gap-x-2 text-[11px] text-[#8A94A6]">
+                <span>Zone {row.entryZone[0].toFixed(2)}–{row.entryZone[1].toFixed(2)}</span>
+                <span>Live {mark ? formatPrice(row.sym, mark) : '—'}</span>
+                <span>SL {row.sl.toFixed(2)}</span>
+                <span>TP {row.tps.map((tp) => tp.toFixed(0)).join(' / ')}</span>
+                {view?.rMultiple != null && pos ? <span>P&L {view.rMultiple >= 0 ? '+' : ''}{view.rMultiple.toFixed(2)}R</span> : null}
+              </div>
+              <p className="mt-1 text-[11px] text-[#8A94A6]">{view?.detail ?? 'Waiting for a live price'}</p>
+            </button>
+          )
+        })}
+        {!rows.length ? <p className="text-xs text-[#8A94A6]">Scanning BTC, ETH, SOL, and XAU…</p> : null}
+      </div>
+      {history.length ? (
+        <div className="mt-3 border-t border-white/5 pt-2">
+          <div className="text-[11px] text-[#8A94A6]">Finished</div>
+          <div className="mt-1 flex flex-wrap gap-1">
+            {history.map((row) => (
+              <span key={row.id} className="rounded-full bg-[#171E2B] px-2 py-1 text-[10px] text-[#8A94A6]">{row.sym} {row.side} · done</span>
+            ))}
+          </div>
+        </div>
+      ) : null}
+    </section>
   )
 }
 

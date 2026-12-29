@@ -330,6 +330,40 @@ test('structural setups keep spaced targets and invalidate on the stop', async (
   assert.equal(live.timing, 'ACTIVE')
 })
 
+test('live entry status follows the zone, the chase, and an open trade', async () => {
+  const { buildSetup, classifyEntry } = await import('./setup.ts')
+  const rows = trend(90, 0.4)
+  const setup = buildSetup({
+    sym: 'ETH',
+    candles: rows,
+    side: 'LONG',
+    spread: 0.05,
+    feeBps: 4,
+    slipBps: 2,
+    funding: 0,
+    similarCount: 0,
+    gates: [],
+    governor: { action: 'APPROVE', leverage: 5, riskPct: 0.5, qty: 1, maxLossUsd: 50, reasons: ['ok'] },
+    regime: 'Trend',
+    tf: '15m',
+    mark: rows.at(-1)!.close,
+  })
+  assert.ok(setup)
+  const mid = (setup.entryZone[0] + setup.entryZone[1]) / 2
+  assert.equal(classifyEntry(setup, mid).status, 'ENTRY OPEN')
+  assert.match(classifyEntry(setup, mid).detail, /Entry still possible/)
+  const risk = Math.abs(setup.entry - setup.sl)
+  const missedMark = setup.side === 'LONG' ? setup.entry + risk * 0.6 : setup.entry - risk * 0.6
+  const missedOutside = setup.side === 'LONG' ? missedMark > setup.entryZone[1] : missedMark < setup.entryZone[0]
+  if (missedOutside && (setup.side === 'LONG' ? missedMark < setup.tps[0] : missedMark > setup.tps[0])) {
+    assert.equal(classifyEntry(setup, missedMark).status, "MISSED · DON'T CHASE")
+  }
+  assert.equal(classifyEntry(setup, setup.sl).status, 'INVALIDATED')
+  const trade = classifyEntry(setup, mid, { side: setup.side, entry: setup.entry, sl: setup.sl, hitTp1: true })
+  assert.equal(trade.status, 'IN TRADE')
+  assert.match(trade.detail, /TP1 hit/)
+})
+
 test('venue loader prefers futures and only then spot', async () => {
   const src = await import('node:fs').then((fs) => fs.readFileSync(new URL('../venues/fetch.ts', import.meta.url), 'utf8'))
   assert.match(src, /futuresHosts/)

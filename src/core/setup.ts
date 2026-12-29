@@ -40,6 +40,64 @@ export interface SetupRecord {
   confluence: number
   distancePct: number
   timing: 'ACTIVE' | 'WAIT' | 'INVALIDATED'
+  tf: Timeframe
+}
+
+export type LiveEntryStatus = 'ENTRY OPEN' | 'WAIT FOR ENTRY' | "MISSED · DON'T CHASE" | 'IN TRADE' | 'INVALIDATED' | 'TP HIT' | 'STOPPED'
+
+export interface LiveEntryView {
+  status: LiveEntryStatus
+  detail: string
+  rMultiple: number | null
+  finished: boolean
+}
+
+export function classifyEntry(
+  setup: SetupRecord,
+  mark: number,
+  position?: { side: 'LONG' | 'SHORT'; entry: number; sl: number; hitTp1?: boolean } | null,
+): LiveEntryView {
+  const zoneLow = Math.min(setup.entryZone[0], setup.entryZone[1])
+  const zoneHigh = Math.max(setup.entryZone[0], setup.entryZone[1])
+  const risk = Math.max(Math.abs(setup.entry - setup.sl), 1e-9)
+  const runR = setup.side === 'LONG' ? (mark - setup.entry) / risk : (setup.entry - mark) / risk
+  const hitSl = setup.side === 'LONG' ? mark <= setup.sl : mark >= setup.sl
+  const hitTp = setup.side === 'LONG' ? mark >= setup.tps[0] : mark <= setup.tps[0]
+  const inZone = mark >= zoneLow && mark <= zoneHigh
+  if (position) {
+    const posRisk = Math.abs(position.entry - position.sl)
+    const posR = posRisk ? (position.side === 'LONG' ? mark - position.entry : position.entry - mark) / posRisk : 0
+    const stopped = position.side === 'LONG' ? mark <= position.sl : mark >= position.sl
+    if (stopped) return { status: 'STOPPED', detail: `Stop ${position.sl.toFixed(2)} hit`, rMultiple: posR, finished: true }
+    if (hitTp && (setup.side === 'LONG' ? mark >= setup.tps[2] : mark <= setup.tps[2])) {
+      return { status: 'TP HIT', detail: 'Final target reached', rMultiple: posR, finished: true }
+    }
+    const be = position.hitTp1 || Math.abs(position.sl - position.entry) <= Math.abs(position.entry) * 1e-6
+    return {
+      status: 'IN TRADE',
+      detail: `${position.hitTp1 ? 'TP1 hit' : 'TP1 open'} · ${be ? 'breakeven' : 'stop live'} · ${posR >= 0 ? '+' : ''}${posR.toFixed(2)}R`,
+      rMultiple: posR,
+      finished: false,
+    }
+  }
+  if (hitSl || setup.state === 'INVALIDATED') {
+    return { status: 'INVALIDATED', detail: `Stop ${setup.sl.toFixed(2)} broke before entry`, rMultiple: runR, finished: true }
+  }
+  if (hitTp) return { status: 'TP HIT', detail: `TP1 ${setup.tps[0].toFixed(2)} reached`, rMultiple: runR, finished: true }
+  if (inZone) {
+    return { status: 'ENTRY OPEN', detail: `Entry still possible at $${zoneLow.toFixed(2)}–$${zoneHigh.toFixed(2)}`, rMultiple: runR, finished: false }
+  }
+  if (runR >= 0.5) {
+    return { status: "MISSED · DON'T CHASE", detail: `Price already ran ${runR.toFixed(2)}R toward TP1`, rMultiple: runR, finished: false }
+  }
+  const trigger = setup.side === 'LONG' ? zoneHigh : zoneLow
+  const distancePct = mark ? (Math.abs(trigger - mark) / mark) * 100 : setup.distancePct
+  return {
+    status: 'WAIT FOR ENTRY',
+    detail: `Trigger ${trigger.toFixed(2)} · ${distancePct.toFixed(2)}% away`,
+    rMultiple: runR,
+    finished: false,
+  }
 }
 
 interface Anchor {
@@ -245,6 +303,7 @@ export function buildSetup(opts: {
     confluence: brains?.consensus ?? 50,
     distancePct,
     timing: active ? 'ACTIVE' : 'WAIT',
+    tf: opts.tf ?? '15m',
   }
 }
 
