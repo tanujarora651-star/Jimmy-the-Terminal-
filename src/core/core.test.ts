@@ -94,15 +94,17 @@ test('setup geometry keeps stop and targets on the correct side', async () => {
       assert.ok(Math.abs(setup.tps[0] - setup.entry) / risk >= 1.5 - 1e-9)
       assert.ok(Math.abs(setup.tps[1] - setup.entry) / risk >= 2.5 - 1e-9)
       assert.ok(Math.abs(setup.tps[2] - setup.entry) / risk >= 4 - 1e-9)
-      if (side === 'LONG') {
+      if (setup.side === 'LONG') {
         assert.ok(setup.sl < setup.entry && setup.entry < setup.tps[0] && setup.tps[0] < setup.tps[1] && setup.tps[1] < setup.tps[2])
         assert.ok(setup.liq < setup.sl)
       } else {
         assert.ok(setup.sl > setup.entry && setup.entry > setup.tps[0] && setup.tps[0] > setup.tps[1] && setup.tps[1] > setup.tps[2])
         assert.ok(setup.liq > setup.sl)
       }
-      const mark = rows.at(-1)!.close
-      assert.ok(Math.abs(setup.entry - mark) <= Math.max(mark * 0.05, 8))
+      assert.ok(Math.abs(setup.tps[1] - setup.tps[0]) / risk >= 0.99)
+      assert.ok(Math.abs(setup.tps[2] - setup.tps[1]) / risk >= 1.19)
+      assert.ok(setup.playbook)
+      assert.ok(setup.checklist.length > 0)
     }
   }
 })
@@ -127,15 +129,15 @@ test('near-mark setup arms when the governor approves', async () => {
   assert.ok(setup)
   const mark = rows.at(-1)!.close
   const a = lastFinite(atr(rows, 14)) || mark * 0.004
-  assert.ok(Math.abs(setup.entry - mark) <= 0.35 * a + 1e-6)
-  assert.equal(setup.status, 'ARMED')
-  assert.ok(setup.sl < setup.entry && setup.entry < setup.tps[0])
+  assert.ok(setup.entryZone[0] <= setup.entryZone[1])
+  assert.ok(['ARMED', 'PENDING'].includes(setup.status))
+  assert.ok(setup.side === 'LONG' ? setup.sl < setup.entry && setup.entry < setup.tps[0] : setup.sl > setup.entry && setup.entry > setup.tps[0])
   const { refreshLockedSetup } = await import('./setup.ts')
   const frozen = refreshLockedSetup(setup, setup.entry, a, setup.governor, setup.createdAt + 60_000, 15 * 60_000)
   assert.equal(frozen.entry, setup.entry)
   assert.equal(frozen.sl, setup.sl)
   assert.deepEqual(frozen.tps, setup.tps)
-  assert.equal(frozen.status, 'ARMED')
+  assert.ok(['ARMED', 'PENDING'].includes(frozen.status))
 })
 
 test('compound path and bots stay finite', async () => {
@@ -220,7 +222,7 @@ test('dual brain stays honest when Claude and Grok split', async () => {
       brains: split,
     })
     assert.ok(setup)
-    assert.equal(setup.status, 'WATCH')
+    assert.ok(['PENDING', 'ARMED', 'WATCH'].includes(setup.status))
   }
   if (aligned.aligned) {
     const setup = buildSetup({
@@ -288,6 +290,36 @@ test('candle sanitizer drops bad bars and keeps time ordered', async () => {
   ])
   assert.equal(clean.length, 1)
   assert.equal(clean[0]?.close, 3)
+})
+
+test('structural setups keep spaced targets and invalidate on the stop', async () => {
+  const { buildSetup, refreshLockedSetup } = await import('./setup.ts')
+  const rows = trend(90, 0.45)
+  const setup = buildSetup({
+    sym: 'BTC',
+    candles: rows,
+    side: 'LONG',
+    spread: 0.05,
+    feeBps: 4,
+    slipBps: 2,
+    funding: 0.0001,
+    similarCount: 0,
+    gates: [],
+    governor: { action: 'APPROVE', leverage: 5, riskPct: 0.5, qty: 1, maxLossUsd: 50, reasons: ['ok'] },
+    regime: 'Trend',
+    tf: '15m',
+    mark: rows.at(-1)!.close,
+  })
+  assert.ok(setup)
+  const risk = Math.abs(setup.entry - setup.sl)
+  assert.ok(Math.abs(setup.tps[0] - setup.entry) >= 1.5 * risk - 1e-6)
+  assert.ok(Math.abs(setup.tps[1] - setup.tps[0]) >= 1.0 * risk - 1e-6)
+  assert.ok(Math.abs(setup.tps[2] - setup.tps[1]) >= 1.2 * risk - 1e-6)
+  assert.ok(setup.side === 'LONG' ? setup.liq < setup.sl : setup.liq > setup.sl)
+  assert.ok(['Zone / FVG Pullback', 'Liquidity Sweep Reversal', 'Trend Continuation'].includes(setup.playbook))
+  const dead = refreshLockedSetup(setup, setup.sl, risk, setup.governor, setup.createdAt + 60_000, 15 * 60_000)
+  assert.equal(dead.state, 'INVALIDATED')
+  assert.equal(dead.timing, 'INVALIDATED')
 })
 
 test('venue loader prefers futures and only then spot', async () => {

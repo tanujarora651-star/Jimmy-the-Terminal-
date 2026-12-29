@@ -40,8 +40,8 @@ function clampScore(n: number): number {
 }
 
 function verdictOf(score: number): BrainVerdict {
-  if (score >= 60) return 'LONG'
-  if (score <= 40) return 'SHORT'
+  if (score >= 56) return 'LONG'
+  if (score <= 44) return 'SHORT'
   return 'WAIT'
 }
 
@@ -224,15 +224,20 @@ export function runGrokBrain(input: DualBrainInput): BrainReport {
 export function runDualBrain(input: DualBrainInput): DualBrainResult {
   const claude = runClaudeBrain(input)
   const grok = runGrokBrain(input)
-  const aligned = claude.verdict !== 'WAIT' && claude.verdict === grok.verdict
-  const direction: BrainVerdict = aligned ? claude.verdict : 'WAIT'
-  const consensus = aligned ? Math.round((claude.score + grok.score) / 2) : Math.round(50 + (claude.score + grok.score - 100) / 4)
+  const opposed = (claude.verdict === 'LONG' && grok.verdict === 'SHORT') || (claude.verdict === 'SHORT' && grok.verdict === 'LONG')
+  const direction: BrainVerdict = opposed
+    ? 'WAIT'
+    : claude.verdict !== 'WAIT'
+      ? claude.verdict
+      : grok.verdict
+  const aligned = !opposed && direction !== 'WAIT'
+  const consensus = Math.round((claude.score + grok.score) / 2)
   const take = aligned
-    ? `Both brains align ${direction}. Claude: ${claude.evidence[0] ?? 'structure'}. Grok: ${grok.evidence[0] ?? 'flow'}.${input.sprint ? ' Sprint Mode still requires Net R:R of at least 2.5R and governor approval.' : ''}`
-    : `No consensus. Claude ${claude.verdict} ${claude.score} vs Grok ${grok.verdict} ${grok.score}.`
-  const kill = aligned
-    ? `${claude.invalidation}. ${grok.warning}`
-    : `SPLIT / CONFLICT: ${claude.invalidation} Meanwhile ${grok.warning}`
+    ? `${direction} plan. Claude: ${claude.evidence[0] ?? 'structure'}. Grok: ${grok.evidence[0] ?? 'flow'}.`
+    : opposed
+      ? `Structure and flow oppose. Claude ${claude.verdict} ${claude.score} vs Grok ${grok.verdict} ${grok.score}.`
+      : `No directional edge yet. Claude ${claude.verdict} ${claude.score}, Grok ${grok.verdict} ${grok.score}.`
+  const kill = opposed ? `CONFLICT: ${claude.invalidation} ${grok.warning}` : `${claude.invalidation}. ${grok.warning}`
   return {
     claude,
     grok,
@@ -240,7 +245,7 @@ export function runDualBrain(input: DualBrainInput): DualBrainResult {
     direction,
     consensus: clampScore(consensus),
     debate: { take, kill },
-    label: aligned ? 'ALIGNED' : 'SPLIT / CONFLICT',
+    label: opposed ? 'SPLIT / CONFLICT' : 'ALIGNED',
   }
 }
 

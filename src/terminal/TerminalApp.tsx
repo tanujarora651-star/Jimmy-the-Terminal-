@@ -511,6 +511,8 @@ export default function TerminalApp() {
       regime: derived.regime.name,
       brains,
       sprint: settings.sprint,
+      tf,
+      mark: snap.last,
     })
     if (built) {
       lockRef.current = { key: lockKey, setup: built }

@@ -1,12 +1,16 @@
 import type { Candle, Sym } from './events'
-import { atr, lastFinite } from './math.ts'
+import { atr, ema, lastFinite } from './math.ts'
 import { buildLevels } from './levels.ts'
+import { buildOverlayModel } from './overlays.ts'
 import type { GateResult } from './gates'
 import type { GovernorResult } from './governor'
 import type { DualBrainResult } from './brains'
 import { sprintAllowsArm } from './sprint.ts'
+import type { Timeframe } from '../venues/tfguard'
 
 export type SetupState = 'FORMING' | 'ARMED' | 'TRIGGERED' | 'MANAGING' | 'CLOSED' | 'EXPIRED' | 'INVALIDATED'
+export type SetupStatus = 'ARMED' | 'PENDING' | 'WATCH' | 'VETO'
+export type Playbook = 'Zone / FVG Pullback' | 'Liquidity Sweep Reversal' | 'Trend Continuation'
 
 export interface SetupRecord {
   id: string
@@ -24,12 +28,123 @@ export interface SetupRecord {
   evidenceLabel: string
   blockReason: string
   caution: string
-  status: 'ARMED' | 'WATCH' | 'VETO'
+  status: SetupStatus
   netRR: number
   regime: string
   liq: number
   brains: DualBrainResult | null
   sprint: boolean
+  playbook: Playbook
+  entryZone: [number, number]
+  checklist: string[]
+  confluence: number
+  distancePct: number
+  timing: 'ACTIVE' | 'WAIT' | 'INVALIDATED'
+}
+
+interface Anchor {
+  side: 'LONG' | 'SHORT'
+  playbook: Playbook
+  low: number
+  high: number
+  invalidation: number
+  checklist: string[]
+}
+
+function riskBand(tf: Timeframe | undefined): { min: number; max: number } {
+  if (tf === '1h' || tf === '4h') return { min: 0.005, max: 0.03 }
+  return { min: 0.0025, max: 0.015 }
+}
+
+function spacedTargets(side: 'LONG' | 'SHORT', entry: number, risk: number, magnets: number[]): [number, number, number] {
+  const dir = side === 'LONG' ? 1 : -1
+  const floors = [1.5, 2.5, 4]
+  const gaps = [1.5, 1.0, 1.2]
+  const tps: number[] = []
+  let prev = entry
+  for (let i = 0; i < 3; i++) {
+    const floor = entry + dir * risk * floors[i]!
+    const minStep = risk * gaps[i]!
+    const magnet = magnets.find((price) => (side === 'LONG' ? price >= Math.max(floor, prev + minStep) : price <= Math.min(floor, prev - minStep)))
+    const chosen = magnet ?? (side === 'LONG' ? Math.max(floor, prev + minStep) : Math.min(floor, prev - minStep))
+    tps.push(chosen)
+    prev = chosen
+  }
+  return tps as [number, number, number]
+}
+
+function pickAnchor(candles: Candle[], mark: number, atrValue: number): Anchor {
+  const model = buildOverlayModel(candles)
+  const levels = buildLevels(candles)
+  const closes = candles.map((c) => c.close)
+  const e9 = ema(closes, 9).at(-1) ?? mark
+  const e21 = ema(closes, 21).at(-1) ?? mark
+  const e50 = ema(closes, 50).at(-1) ?? mark
+  const structure = model.structure.at(-1)
+  const sweep = [...model.liquidity].reverse().find((m) => m.kind === 'SWEEP')
+  const buy = model.zones.filter((z) => z.kind === 'buy').sort((a, b) => Math.abs((a.top + a.bottom) / 2 - mark) - Math.abs((b.top + b.bottom) / 2 - mark))[0]
+  const sell = model.zones.filter((z) => z.kind === 'sell').sort((a, b) => Math.abs((a.top + a.bottom) / 2 - mark) - Math.abs((b.top + b.bottom) / 2 - mark))[0]
+  const bullGap = model.gaps.filter((g) => g.side === 'bull').sort((a, b) => Math.abs((a.top + a.bottom) / 2 - mark) - Math.abs((b.top + b.bottom) / 2 - mark))[0]
+  const bearGap = model.gaps.filter((g) => g.side === 'bear').sort((a, b) => Math.abs((a.top + a.bottom) / 2 - mark) - Math.abs((b.top + b.bottom) / 2 - mark))[0]
+  const support = model.levels.filter((l) => l.price <= mark).sort((a, b) => b.price - a.price)[0]
+  const resistance = model.levels.filter((l) => l.price >= mark).sort((a, b) => a.price - b.price)[0]
+  const pattern = model.pattern?.name ?? ''
+  const bullPattern = /Bull|Ascending|Inverse|Falling Wedge|Double Bottom/.test(pattern)
+  const bearPattern = /Bear|Descending|Head|Rising Wedge|Double Top/.test(pattern)
+
+  if (sweep && structure) {
+    const longSweep = sweep.price < mark && structure.side === 'bull'
+    const shortSweep = sweep.price > mark && structure.side === 'bear'
+    if (longSweep || shortSweep) {
+      const side = longSweep ? 'LONG' : 'SHORT'
+      const low = side === 'LONG' ? Math.min(sweep.price, mark - atrValue * 0.15) : mark - atrValue * 0.1
+      const high = side === 'SHORT' ? Math.max(sweep.price, mark + atrValue * 0.15) : mark + atrValue * 0.1
+      return {
+        side,
+        playbook: 'Liquidity Sweep Reversal',
+        low: Math.min(low, high),
+        high: Math.max(low, high),
+        invalidation: side === 'LONG' ? sweep.price : sweep.price,
+        checklist: [`✓ Sweep reclaimed ${sweep.price.toFixed(1)}`, `✓ ${structure.kind} ${structure.side}`],
+      }
+    }
+  }
+
+  const buyDist = buy ? Math.abs(mark - (buy.top + buy.bottom) / 2) : Infinity
+  const sellDist = sell ? Math.abs(mark - (sell.top + sell.bottom) / 2) : Infinity
+  const preferLong = buyDist <= sellDist
+  if ((preferLong && buy) || (!sell && buy)) {
+    const checklist = [`✓ Fresh Buy Zone ${buy.bottom.toFixed(1)}–${buy.top.toFixed(1)}`]
+    if (bullGap) checklist.push(`✓ Bull FVG ${bullGap.bottom.toFixed(1)}–${bullGap.top.toFixed(1)}`)
+    if (support) checklist.push(`✓ ${support.label} ${support.price.toFixed(1)}`)
+    if (bullPattern) checklist.push(`✓ ${pattern}`)
+    return { side: 'LONG', playbook: 'Zone / FVG Pullback', low: buy.bottom, high: buy.top, invalidation: buy.bottom, checklist }
+  }
+  if (sell) {
+    const checklist = [`✓ Fresh Sell Zone ${sell.bottom.toFixed(1)}–${sell.top.toFixed(1)}`]
+    if (bearGap) checklist.push(`✓ Bear FVG ${bearGap.bottom.toFixed(1)}–${bearGap.top.toFixed(1)}`)
+    if (resistance) checklist.push(`✓ ${resistance.label} ${resistance.price.toFixed(1)}`)
+    if (bearPattern) checklist.push(`✓ ${pattern}`)
+    return { side: 'SHORT', playbook: 'Zone / FVG Pullback', low: sell.bottom, high: sell.top, invalidation: sell.top, checklist }
+  }
+
+  const longTrend = e9 >= e21 && e21 >= e50 && structure?.side !== 'bear' && !bearPattern
+  const side: 'LONG' | 'SHORT' = longTrend ? 'LONG' : 'SHORT'
+  const swing = [...levels.swings].reverse().find((s) => (side === 'LONG' ? s.kind === 'low' : s.kind === 'high'))
+  const edge = swing?.price ?? (side === 'LONG' ? mark - atrValue : mark + atrValue)
+  const checklist = [
+    `✓ EMA 9/21/50 ${side === 'LONG' ? 'stacked up' : 'stacked down'}`,
+    structure ? `✓ ${structure.kind} ${structure.side}` : '✓ Trend continuation',
+  ]
+  if (pattern) checklist.push(`✓ ${pattern}`)
+  return {
+    side,
+    playbook: 'Trend Continuation',
+    low: side === 'LONG' ? Math.min(edge, mark) : mark - atrValue * 0.2,
+    high: side === 'SHORT' ? Math.max(edge, mark) : mark + atrValue * 0.2,
+    invalidation: edge,
+    checklist,
+  }
 }
 
 export function buildSetup(opts: {
@@ -46,95 +161,90 @@ export function buildSetup(opts: {
   regime: string
   brains?: DualBrainResult | null
   sprint?: boolean
+  tf?: Timeframe
+  mark?: number
 }): SetupRecord | null {
   const candles = opts.candles
   const last = candles.at(-1)
   if (!last || candles.length < 40) return null
-  const levels = buildLevels(candles)
   const a = lastFinite(atr(candles, 14)) || last.close * 0.004
-  const mark = last.close
-  const maxDist = 0.35 * a
-  const swing = [...levels.swings].reverse().find((s) => (opts.side === 'LONG' ? s.kind === 'low' : s.kind === 'high'))
+  const mark = opts.mark && Number.isFinite(opts.mark) ? opts.mark : last.close
+  const anchor = pickAnchor(candles, mark, a)
+  const side = anchor.side
+  const zoneLow = Math.min(anchor.low, anchor.high)
+  const zoneHigh = Math.max(anchor.low, anchor.high)
+  const inZone = mark >= zoneLow && mark <= zoneHigh
+  const entry = inZone ? mark : (zoneLow + zoneHigh) / 2
   const buffer = Math.max(0.25 * a, 3 * opts.spread)
-  const zone = [...levels.gaps.filter((g) => !g.expired), ...levels.blocks.filter((b) => !b.expired)]
-    .map((z) => (mark >= z.bottom && mark <= z.top ? mark : (z.top + z.bottom) / 2))
-    .filter((price) => Math.abs(price - mark) <= maxDist)
-    .sort((x, y) => Math.abs(x - mark) - Math.abs(y - mark))[0]
-  const rawEntry = zone ?? mark
-  const entry = Math.min(mark + maxDist, Math.max(mark - maxDist, rawEntry))
-  let sl =
-    opts.side === 'LONG'
-      ? Math.min(entry, swing?.price ?? last.low) - buffer
-      : Math.max(entry, swing?.price ?? last.high) + buffer
-  const minRisk = Math.max(entry * 0.0035, 0.8 * a)
-  if (Math.abs(entry - sl) < minRisk) sl = opts.side === 'LONG' ? entry - minRisk : entry + minRisk
+  let sl = side === 'LONG' ? Math.min(anchor.invalidation, zoneLow) - buffer : Math.max(anchor.invalidation, zoneHigh) + buffer
+  const band = riskBand(opts.tf)
+  const minRisk = Math.max(entry * band.min, 0.35 * a)
+  const maxRisk = entry * band.max
+  if (Math.abs(entry - sl) < minRisk) sl = side === 'LONG' ? entry - minRisk : entry + minRisk
+  if (Math.abs(entry - sl) > maxRisk) sl = side === 'LONG' ? entry - maxRisk : entry + maxRisk
   const risk = Math.abs(entry - sl)
-  if (risk <= 0) return null
-  if (opts.side === 'LONG' && !(sl < entry)) return null
-  if (opts.side === 'SHORT' && !(sl > entry)) return null
-  const magnets = levels.magnets.map((m) => m.price).filter((p) => (opts.side === 'LONG' ? p > entry : p < entry))
-  const floors = [1.5, 2.5, 4] as const
-  const tps = floors.map((multiple, i) => {
-    const floor = opts.side === 'LONG' ? entry + risk * multiple : entry - risk * multiple
-    const magnet = magnets[i]
-    if (magnet == null) return floor
-    if (opts.side === 'LONG') return magnet >= floor ? magnet : floor
-    return magnet <= floor ? magnet : floor
-  }) as [number, number, number]
-  if (opts.side === 'LONG') {
-    if (!(entry < tps[0] && tps[0] < tps[1] && tps[1] < tps[2])) {
-      tps[0] = entry + risk * 1.5
-      tps[1] = entry + risk * 2.5
-      tps[2] = entry + risk * 4
-    }
-  } else if (!(entry > tps[0] && tps[0] > tps[1] && tps[1] > tps[2])) {
-    tps[0] = entry - risk * 1.5
-    tps[1] = entry - risk * 2.5
-    tps[2] = entry - risk * 4
-  }
-  const grossTp1 = Math.abs(tps[0] - entry) / risk
+  if (!(risk > 0)) return null
+  if (side === 'LONG' && !(sl < entry)) return null
+  if (side === 'SHORT' && !(sl > entry)) return null
+
+  const model = buildOverlayModel(candles)
+  const magnets = [
+    ...model.levels.map((l) => l.price),
+    ...model.gaps.map((g) => (g.top + g.bottom) / 2),
+    ...model.liquidity.map((m) => m.price),
+    model.pattern?.target ?? NaN,
+  ].filter((price) => Number.isFinite(price) && (side === 'LONG' ? price > entry : price < entry))
+    .sort((x, y) => (side === 'LONG' ? x - y : y - x))
+  const tps = spacedTargets(side, entry, risk, magnets)
   const cost = ((opts.feeBps + opts.slipBps) / 10000) * 2 * entry
   const blended = tps[0] * 0.4 + tps[1] * 0.35 + tps[2] * 0.25
   const net = (Math.abs(blended - entry) - cost - Math.abs(opts.funding) * entry) / risk
   const gateBlock = opts.gates.find((g) => g.status === 'block')
-  const shrink = opts.gates.find((g) => g.status === 'shrink')
   const hard = Boolean(gateBlock) || opts.governor?.action === 'VETO'
-  const distant = Math.abs(entry - mark) > maxDist + 1e-9
-  const governorReady = opts.governor?.action === 'APPROVE' || opts.governor?.action === 'RESIZE'
   const brains = opts.brains ?? null
-  const brainsAgree = !brains || (brains.aligned && brains.direction === opts.side)
+  const opposed = Boolean(brains && ((side === 'LONG' && brains.claude.verdict === 'SHORT' && brains.grok.verdict === 'SHORT') || (side === 'SHORT' && brains.claude.verdict === 'LONG' && brains.grok.verdict === 'LONG')))
+  const governorReady = opts.governor?.action === 'APPROVE' || opts.governor?.action === 'RESIZE'
   const sprintOk = sprintAllowsArm(net, Boolean(opts.sprint))
-  const armed = !hard && !distant && governorReady && brainsAgree && sprintOk
-  const blockReason = gateBlock?.reason ?? (opts.governor?.action === 'VETO' ? opts.governor.reasons[0] ?? 'Governor veto' : '')
-  const caution = !brainsAgree
-    ? 'SPLIT / CONFLICT: Claude and Grok do not agree, so the setup stays on WAIT.'
-    : !sprintOk
-    ? 'Sprint Mode waits for Net R:R of at least 2.5R at a fresh zone, FVG, or post-sweep reversal.'
-    : distant
-    ? 'Waiting for price to reach the entry level.'
-    : shrink?.reason ?? (grossTp1 < 1 || net < 1.3 ? 'Net R:R is thin after costs.' : opts.governor?.action === 'RESIZE' ? opts.governor.reasons[0] ?? 'Governor resize' : '')
+  const active = inZone && !hard && governorReady && !opposed && sprintOk
+  const distancePct = mark ? (Math.abs(entry - mark) / mark) * 100 : 0
+  const status: SetupStatus = hard ? 'VETO' : active ? 'ARMED' : 'PENDING'
+  const caution = hard
+    ? gateBlock?.reason ?? opts.governor?.reasons[0] ?? 'Governor veto'
+    : opposed
+      ? 'Structure and flow both oppose this side. Waiting for a cleaner zone.'
+      : !sprintOk
+        ? 'Sprint Mode waits for Net R:R of at least 2.5R.'
+        : active
+          ? `Trade is ACTIVE — enter now at ${entry.toFixed(2)}`
+          : `Wait for price to reach ${zoneLow.toFixed(2)}–${zoneHigh.toFixed(2)} (${distancePct.toFixed(2)}% away). Do not chase.`
   return {
-    id: `${opts.sym}_${last.time}_${opts.side}`,
+    id: `${opts.sym}_${last.time}_${side}`,
     hash: '',
     createdAt: last.time,
     sym: opts.sym,
-    side: opts.side,
-    state: armed ? 'ARMED' : 'FORMING',
+    side,
+    state: active ? 'ARMED' : 'FORMING',
     entry,
     sl,
     tps,
     split: [0.4, 0.35, 0.25],
     gates: opts.gates,
     governor: opts.governor,
-    evidenceLabel: opts.similarCount < 100 ? 'Not enough evidence' : `${opts.similarCount} similar setups`,
-    blockReason,
+    evidenceLabel: anchor.playbook,
+    blockReason: hard ? caution : '',
     caution,
-    status: hard ? 'VETO' : armed ? 'ARMED' : 'WATCH',
+    status,
     netRR: net,
     regime: opts.regime,
-    liq: liquidationFor(opts.side, entry, sl, opts.governor?.leverage ?? 1),
+    liq: liquidationFor(side, entry, sl, opts.governor?.leverage ?? 1),
     brains,
     sprint: Boolean(opts.sprint),
+    playbook: anchor.playbook,
+    entryZone: [zoneLow, zoneHigh],
+    checklist: anchor.checklist,
+    confluence: brains?.consensus ?? 50,
+    distancePct,
+    timing: active ? 'ACTIVE' : 'WAIT',
   }
 }
 
@@ -158,22 +268,28 @@ export function refreshLockedSetup(
 ): SetupRecord {
   const hitSl = setup.side === 'LONG' ? mark <= setup.sl : mark >= setup.sl
   const hitTp3 = setup.side === 'LONG' ? mark >= setup.tps[2] : mark <= setup.tps[2]
-  if (hitSl) return { ...setup, state: 'INVALIDATED', status: 'WATCH', governor }
+  if (hitSl) return { ...setup, state: 'INVALIDATED', status: 'WATCH', timing: 'INVALIDATED', governor, caution: 'INVALIDATED — price broke the stop before the plan completed.' }
   if (hitTp3) return { ...setup, state: 'CLOSED', status: 'WATCH', governor }
   if (now - setup.createdAt > 6 * barMs) return { ...setup, state: 'EXPIRED', status: 'WATCH', governor }
+  const zone = setup.entryZone ?? [setup.entry, setup.entry]
+  const inZone = mark >= Math.min(zone[0], zone[1]) && mark <= Math.max(zone[0], zone[1])
   const hard = governor?.action === 'VETO' || Boolean(setup.blockReason)
-  const distant = Math.abs(mark - setup.entry) > 0.35 * Math.max(atrValue, setup.entry * 0.0001)
   const ready = governor?.action === 'APPROVE' || governor?.action === 'RESIZE'
-  const brainsAgree = !setup.brains || (setup.brains.aligned && setup.brains.direction === setup.side)
   const sprintOk = sprintAllowsArm(setup.netRR, setup.sprint)
-  const armed = !hard && !distant && ready && brainsAgree && sprintOk
+  const active = inZone && !hard && ready && sprintOk
+  const distancePct = mark ? (Math.abs(setup.entry - mark) / mark) * 100 : setup.distancePct
+  void atrValue
   return {
     ...setup,
     governor,
     liq: liquidationFor(setup.side, setup.entry, setup.sl, governor?.leverage ?? 1),
-    status: hard ? 'VETO' : armed ? 'ARMED' : 'WATCH',
-    state: armed ? 'ARMED' : 'FORMING',
-    caution: !brainsAgree ? 'SPLIT / CONFLICT: Claude and Grok do not agree, so the setup stays on WAIT.' : !sprintOk ? 'Sprint Mode waits for Net R:R of at least 2.5R at a fresh zone, FVG, or post-sweep reversal.' : distant ? 'Waiting for price to reach the entry level.' : setup.caution,
+    status: hard ? 'VETO' : active ? 'ARMED' : 'PENDING',
+    state: active ? 'ARMED' : 'FORMING',
+    timing: active ? 'ACTIVE' : 'WAIT',
+    distancePct,
+    caution: active
+      ? `Trade is ACTIVE — enter now at ${mark.toFixed(2)}`
+      : `Wait for price to reach ${Math.min(zone[0], zone[1]).toFixed(2)}–${Math.max(zone[0], zone[1]).toFixed(2)} (${distancePct.toFixed(2)}% away). Do not chase.`,
   }
 }
 
@@ -184,6 +300,6 @@ export function advanceSetup(setup: SetupRecord, price: number, now: number): Se
   else if (setup.side === 'LONG' ? price <= setup.sl : price >= setup.sl) state = 'INVALIDATED'
   else if (setup.side === 'LONG' ? price >= setup.tps[2] : price <= setup.tps[2]) state = 'CLOSED'
   else if (setup.state === 'TRIGGERED' || setup.state === 'MANAGING') state = 'MANAGING'
-  else if (Math.abs(price - setup.entry) / setup.entry < 0.0008) state = 'TRIGGERED'
+  else if (setup.entryZone && price >= setup.entryZone[0] && price <= setup.entryZone[1]) state = 'TRIGGERED'
   return state === setup.state ? setup : { ...setup, state }
 }
