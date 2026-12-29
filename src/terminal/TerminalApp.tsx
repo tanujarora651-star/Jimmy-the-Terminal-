@@ -610,13 +610,19 @@ export default function TerminalApp() {
 
   useEffect(() => {
     let dead = false
+    setMtf(TFS.map((item) => ({ tf: item.id, bias: '…' as const, score: null })))
     const pull = async () => {
       const rows = await Promise.all(TFS.map(async (item) => {
         try {
-          const snapshot = item.id === tf && snapRef.current?.candles.length ? snapRef.current : await loadVenue(sym, item.id)
+          const current = snapRef.current
+          const reuse = item.id === tf && current?.sym === sym && current.tf === item.id && candlesMatchTimeframe(current.candles, item.id)
+          const snapshot = reuse && current ? current : await loadVenue(sym, item.id)
+          if (snapshot.sym !== sym || snapshot.tf !== item.id || !candlesMatchTimeframe(snapshot.candles, item.id) || snapshot.candles.length < 30) {
+            return { tf: item.id, bias: '…' as const, score: null }
+          }
           return { tf: item.id, ...timeframeBias(snapshot.candles) }
         } catch {
-          return { tf: item.id, bias: 'Flat' as const, score: 50 }
+          return { tf: item.id, bias: '…' as const, score: null }
         }
       }))
       if (!dead) setMtf(rows)
@@ -1474,13 +1480,13 @@ function OverlayChips({ overlays, setOverlays }: { overlays: OverlayFlags; setOv
   )
 }
 
-function MtfStrip({ rows, active, onPick }: { rows: { tf: Timeframe; bias: 'Bull' | 'Bear' | 'Flat'; score: number }[]; active: Timeframe; onPick: (tf: Timeframe) => void }) {
+function MtfStrip({ rows, active, onPick }: { rows: { tf: Timeframe; bias: 'Bull' | 'Bear' | 'Flat' | '…'; score: number | null }[]; active: Timeframe; onPick: (tf: Timeframe) => void }) {
   return (
     <div className="no-scrollbar flex gap-1 overflow-x-auto" data-mtf="1">
-      {(rows.length ? rows : TFS.map((item) => ({ tf: item.id, bias: 'Flat' as const, score: 50 }))).map((row) => (
-        <button key={row.tf} type="button" data-mtf-tf={row.tf} onClick={() => onPick(row.tf)} className={`glass shrink-0 rounded-full px-3 py-1 text-[11px] ${active === row.tf ? 'shadow-[0_0_12px_rgba(0,217,255,0.25)]' : ''}`}>
+      {(rows.length ? rows : TFS.map((item) => ({ tf: item.id, bias: '…' as const, score: null }))).map((row) => (
+        <button key={row.tf} type="button" data-mtf-tf={row.tf} data-mtf-score={row.score ?? ''} onClick={() => onPick(row.tf)} className={`glass shrink-0 rounded-full px-3 py-1 text-[11px] ${active === row.tf ? 'shadow-[0_0_12px_rgba(0,217,255,0.25)]' : ''}`}>
           <span className="text-[#8A94A6]">{row.tf === '1h' ? '1H' : row.tf === '4h' ? '4H' : row.tf}</span>
-          <span className={`ml-2 ${row.bias === 'Bull' ? 'text-[#00F5A0]' : row.bias === 'Bear' ? 'text-[#FF3B6B]' : 'text-[#00D9FF]'}`}>{row.bias} {row.score}</span>
+          <span className={`ml-2 ${row.bias === 'Bull' ? 'text-[#00F5A0]' : row.bias === 'Bear' ? 'text-[#FF3B6B]' : 'text-[#00D9FF]'}`}>{row.score == null ? '…' : `${row.bias} ${row.score}`}</span>
         </button>
       ))}
     </div>
