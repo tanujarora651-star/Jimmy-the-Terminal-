@@ -73,7 +73,7 @@ export function startStreams(sym: Sym, tf: Timeframe, handlers: StreamHandlers):
   const markLive = (eventTime: number) => {
     handlers.onStatus?.({ live: true, latencyMs: Math.max(0, Date.now() - eventTime) })
   }
-  const futHosts = ['wss://fstream.binancefuture.com', 'wss://fstream.binance.com']
+  const futHosts = ['wss://fstream.binance.com', 'wss://fstream.binancefuture.com']
   const openFutures = (index: number) => {
     if (!live || futLive || index >= futHosts.length) return
     const fut = openSocket(`${futHosts[index]}/stream?streams=${perp}@aggTrade/${perp}@kline_${tf}/${perp}@depth20@100ms`, (raw) => {

@@ -42,6 +42,7 @@ export interface VenueSnapshot {
   latencyMs: number
   ts: number
   live?: boolean
+  market: 'PERP' | 'SPOT'
 }
 
 export interface TickerQuote {
@@ -115,6 +116,7 @@ async function loadPerp(host: string, sym: Sym, tf: Timeframe): Promise<VenueSna
     liquidations: [],
     latencyMs: Math.round(performance.now() - t0),
     ts: Date.now(),
+    market: 'PERP',
   }
 }
 
@@ -152,6 +154,7 @@ async function loadVision(sym: Sym, tf: Timeframe): Promise<VenueSnapshot> {
     liquidations: [],
     latencyMs: Math.round(performance.now() - t0),
     ts: Date.now(),
+    market: 'SPOT',
   }
 }
 
@@ -191,12 +194,15 @@ export async function enrichHistory(snap: VenueSnapshot): Promise<VenueSnapshot>
 }
 
 export async function loadVenue(sym: Sym, tf: Timeframe = '15m'): Promise<VenueSnapshot> {
-  const racers = [loadPerp('https://www.binance.com', sym, tf), loadVision(sym, tf)]
-  try {
-    return await Promise.any(racers)
-  } catch {
-    return loadVision(sym, tf)
+  const futuresHosts = ['https://www.binance.com', 'https://fapi.binance.com']
+  for (const host of futuresHosts) {
+    try {
+      return await loadPerp(host, sym, tf)
+    } catch {
+      /* try the next futures host before any spot fallback */
+    }
   }
+  return loadVision(sym, tf)
 }
 
 export async function loadTickerStrip(): Promise<TickerQuote[]> {

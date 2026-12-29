@@ -290,6 +290,14 @@ test('candle sanitizer drops bad bars and keeps time ordered', async () => {
   assert.equal(clean[0]?.close, 3)
 })
 
+test('venue loader prefers futures and only then spot', async () => {
+  const src = await import('node:fs').then((fs) => fs.readFileSync(new URL('../venues/fetch.ts', import.meta.url), 'utf8'))
+  assert.match(src, /futuresHosts/)
+  assert.doesNotMatch(src, /Promise\.any/)
+  assert.match(src, /market: 'PERP'/)
+  assert.match(src, /market: 'SPOT'/)
+})
+
 test('paper book opens and closes a stop', async () => {
   const { closePaper, emptyBook, openPaper } = await import('./paper.ts')
   const opened = openPaper(emptyBook(), {

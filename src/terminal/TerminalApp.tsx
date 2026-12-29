@@ -258,11 +258,21 @@ export default function TerminalApp() {
     const id = window.setInterval(() => {
       const current = snapRef.current
       if (!current || current.live || current.sym !== sym || current.tf !== tf || !current.candles.length) return
-      const symbol = current.sym === 'XAU' ? 'PAXGUSDT' : `${current.sym}USDT`
-      void fetch(`https://data-api.binance.vision/api/v3/ticker/price?symbol=${symbol}`, { cache: 'no-store' })
+      const perp = current.sym === 'XAU' ? 'XAUUSDT' : `${current.sym}USDT`
+      const spot = current.sym === 'XAU' ? 'PAXGUSDT' : `${current.sym}USDT`
+      const preferSpot = current.market === 'SPOT'
+      const url = preferSpot
+        ? `https://data-api.binance.vision/api/v3/ticker/price?symbol=${spot}`
+        : `https://www.binance.com/fapi/v1/ticker/price?symbol=${perp}`
+      void fetch(url, { cache: 'no-store' })
         .then((res) => (res.ok ? res.json() : null))
-        .then((row: { price?: string } | null) => {
-          const price = Number(row?.price)
+        .then(async (row: { price?: string } | null) => {
+          let price = Number(row?.price)
+          if (!Number.isFinite(price) || price <= 0) {
+            if (preferSpot) return
+            const fallback = await fetch(`https://data-api.binance.vision/api/v3/ticker/price?symbol=${spot}`, { cache: 'no-store' }).then((res) => (res.ok ? res.json() : null)).catch(() => null)
+            price = Number(fallback?.price)
+          }
           if (!Number.isFinite(price) || price <= 0) return
           setSnap((prev) => (prev && !prev.live && prev.sym === sym && prev.tf === tf ? applyTrade(prev, { price, qty: 0, side: 'buy', time: Date.now(), venue: 'BIN' }) : prev))
         })
@@ -718,6 +728,7 @@ export default function TerminalApp() {
           <button className="glass flex min-w-0 items-center gap-2 rounded-xl px-3 py-2" onClick={() => setMarketOpen(true)}>
             <span className="text-sm font-semibold">{sym}/USDT</span>
             <span data-live-price="1" className={`num text-sm ${priceFlash === 'up' ? 'flash-up' : priceFlash === 'down' ? 'flash-down' : ''}`}>{snap ? formatPrice(sym, snap.last) : '—'}</span>
+            <span data-market-badge="1" className="rounded-full bg-[#00D9FF]/12 px-1.5 py-0.5 text-[10px] text-[#00D9FF]">{snap?.market ?? 'PERP'}</span>
             <span className={`num rounded-full px-2 py-0.5 text-[11px] ${(snap?.changePct ?? 0) >= 0 ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#FF3B6B]/12 text-[#FF3B6B]'}`}>
               {snap && Number.isFinite(snap.changePct) ? `${snap.changePct.toFixed(2)}%` : '—'}
             </span>
@@ -746,6 +757,7 @@ export default function TerminalApp() {
                 <div className="text-xs font-semibold">{id}</div>
                 <div className="num text-xs text-[#8A94A6]">
                   <span data-live-price={id === sym ? '1' : undefined}>{q.last ? formatPrice(id, q.last) : '—'}</span>{' '}
+                  {id === sym ? <span data-market-badge="1" className="text-[10px] text-[#00D9FF]">{snap?.market ?? 'PERP'}</span> : null}{' '}
                   <span className={(q.change ?? 0) >= 0 ? 'text-[#00F5A0]' : 'text-[#FF3B6B]'}>{q.change == null ? '' : `${q.change.toFixed(2)}%`}</span>
                 </div>
               </button>
