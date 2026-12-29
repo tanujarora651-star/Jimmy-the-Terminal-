@@ -87,7 +87,7 @@ export default function TerminalApp() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [gatewayHealth, setGatewayHealth] = useState('Not checked')
   const [overlays, setOverlays] = useState<OverlayFlags>({ zones: true, fvg: true, levels: true, trendlines: true, patterns: true, liquidity: false, volProfile: false, ema: false, setup: true })
-  const [mtf, setMtf] = useState<{ tf: Timeframe; bias: 'Bull' | 'Bear' | 'Flat'; score: number }[]>([])
+  const [mtf, setMtf] = useState<{ tf: Timeframe; bias: 'Bull' | 'Bear' | 'Flat' | '…'; score: number | null }[]>([])
   const [priceFlash, setPriceFlash] = useState<'up' | 'down' | ''>('')
   const prevLast = useRef<number | null>(null)
   const [showSub, setShowSub] = useState(false)
@@ -823,7 +823,7 @@ export default function TerminalApp() {
   )
 
   return (
-    <div className="min-h-dvh w-full max-w-[100vw] overflow-x-hidden pb-[calc(92px+env(safe-area-inset-bottom))] text-[#F3F6FA] lg:pb-4">
+    <div className="min-h-dvh w-full max-w-[100vw] overflow-x-hidden pb-[calc(7.5rem+env(safe-area-inset-bottom))] text-[#F3F6FA] lg:pb-4">
       <header className="sticky top-0 z-20 border-b border-[rgba(148,163,184,0.14)] bg-[#05070D]/80 px-3 py-2 backdrop-blur-xl lg:px-4">
         <div className="flex h-[52px] items-center gap-2 lg:hidden">
           <button className="glass flex min-w-0 items-center gap-2 rounded-xl px-3 py-2" onClick={() => setMarketOpen(true)}>
@@ -875,7 +875,7 @@ export default function TerminalApp() {
 
       {error ? <div className="px-3 py-2 text-sm text-[#FFB800]">{error}</div> : null}
 
-      {!wide ? <div className="px-3 pt-3">
+      {!wide ? <div className="px-3 pt-3 pb-[calc(1.5rem+env(safe-area-inset-bottom))]" data-mobile-scroll="1">
         {mobileTab === 'Chart' && (
           <div className="space-y-3">
             <div className="flex items-center gap-2">
@@ -980,7 +980,7 @@ export default function TerminalApp() {
       </div> : null}
 
       <nav className="fixed inset-x-3 bottom-3 z-30 lg:hidden">
-        <div className="glass grid h-16 grid-cols-5 rounded-2xl pb-[env(safe-area-inset-bottom)]">
+        <div className="glass grid h-16 grid-cols-5 rounded-2xl" data-bottom-nav="1">
           {MOBILE_TABS.map((tab) => (
             <button key={tab} onClick={() => setMobileTab(tab)} className={`relative flex flex-col items-center justify-center gap-1 text-[10px] ${mobileTab === tab ? 'text-[#00F5A0]' : 'text-[#8A94A6]'}`}>
               {mobileTab === tab ? <span className="absolute inset-x-3 top-1 h-8 rounded-full bg-[#00F5A0]/12 shadow-[0_0_18px_rgba(0,245,160,0.35)]" /> : null}
