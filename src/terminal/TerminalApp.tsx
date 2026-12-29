@@ -130,6 +130,12 @@ export default function TerminalApp() {
     })
     setSetup((prev) => (prev && prev.sym === nextSym && prev.tf === nextTf ? prev : null))
     lockRef.current = null
+    const cached = readCache(nextSym, nextTf)
+    if (cached && cached.sym === nextSym && (!cached.tf || cached.tf === nextTf) && candlesMatchTimeframe(cached.candles, nextTf)) {
+      setSnap({ ...cached, tf: nextTf, live: false })
+    } else {
+      setSnap(null)
+    }
   }
 
   const persist = (next: PaperBook) => {
@@ -222,6 +228,23 @@ export default function TerminalApp() {
       window.clearInterval(poll)
     }
   }, [sym, tf])
+
+  useEffect(() => {
+    if (!snap?.candles.length) return
+    let dead = false
+    const timer = window.setTimeout(() => {
+      for (const id of SYMS) {
+        if (id === sym || dead) continue
+        void loadVenue(id, tf).then((snapshot) => {
+          if (!dead) writeCache(snapshot, tf)
+        }).catch(() => undefined)
+      }
+    }, 300)
+    return () => {
+      dead = true
+      window.clearTimeout(timer)
+    }
+  }, [sym, tf, snap?.candles.length])
 
   useEffect(() => {
     let frame = 0

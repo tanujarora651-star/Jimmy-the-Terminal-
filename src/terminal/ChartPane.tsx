@@ -300,6 +300,7 @@ export function ChartPane({
     if (overlays.liquidity) {
       for (const px of liqPrices) series.createPriceLine({ price: px, color: '#FFB800', lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: '' })
     }
+    const overlayTimer = window.setTimeout(() => {
     try {
       const model = buildOverlayModel(clean)
       overlayRef.current?.setModel(model, overlays, clean)
@@ -325,6 +326,8 @@ export function ChartPane({
     } catch {
       overlayRef.current?.setModel(null, overlays, clean)
     }
+    }, 0)
+    return () => window.clearTimeout(overlayTimer)
   }, [candles, setup, extraSetups, liqPrices, overlays, chartSym, chartKey])
 
   return (
