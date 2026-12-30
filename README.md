@@ -107,3 +107,9 @@ Signals and paper trades persist in IndexedDB. Export/import JSON from the Journ
 ## Disclaimer
 
 Markets can gap through stops. Leverage can liquidate an account. Past or simulated results are not future results.
+
+## Black Box
+
+At least three tight, overlapping candles form a box. A strong close outside it sets the direction, and the entry is the **tap**: price coming back to touch the box. The stop goes beyond the cluster and the target is 2R. Only closed candles are used, so finished boxes never repaint. The card tests the same rule on up to 4,000 past candles for the chosen market and timeframe, after fees, and says so when the rule lost money.
+
+These are Jimmy's own rules, not a copy of anyone's indicator.
