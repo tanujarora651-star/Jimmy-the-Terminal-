@@ -140,6 +140,7 @@ function spacedTargets(side: 'LONG' | 'SHORT', entry: number, risk: number, magn
 export function entryBlock(setup: Pick<SetupRecord, 'side' | 'brains' | 'blockReason' | 'governor' | 'netRR' | 'sprint'>): string {
   if (setup.blockReason) return setup.blockReason
   if (setup.governor?.action === 'VETO') return setup.governor.reasons[0] ?? 'The risk governor blocked this trade.'
+  if (setup.brains?.label === 'SPLIT / CONFLICT') return 'The two brains point in opposite directions.'
   if (brainsDisagree(setup.side, setup.brains)) return `The brains lean ${setup.brains!.direction}, against this ${setup.side}.`
   if (!sprintAllowsArm(setup.netRR, setup.sprint)) return 'Sprint Mode waits for Net R:R of at least 2.5R.'
   return ''
@@ -283,7 +284,8 @@ export function buildSetup(opts: {
   const gateBlock = opts.gates.find((g) => g.status === 'block')
   const hard = Boolean(gateBlock) || opts.governor?.action === 'VETO'
   const brains = opts.brains ?? null
-  const opposed = brainsDisagree(side, brains)
+  const split = brains?.label === 'SPLIT / CONFLICT'
+  const opposed = split || brainsDisagree(side, brains)
   const governorReady = opts.governor?.action === 'APPROVE' || opts.governor?.action === 'RESIZE'
   const sprintOk = sprintAllowsArm(net, Boolean(opts.sprint))
   const active = inZone && !hard && governorReady && !opposed && sprintOk
@@ -292,7 +294,9 @@ export function buildSetup(opts: {
   const caution = hard
     ? gateBlock?.reason ?? opts.governor?.reasons[0] ?? 'Governor veto'
     : opposed
-      ? `The brains lean ${brains!.direction}, against this ${side}. Waiting for them to agree.`
+      ? split
+        ? 'The two brains point in opposite directions. Waiting for them to agree.'
+        : `The brains lean ${brains!.direction}, against this ${side}. Waiting for them to agree.`
       : !sprintOk
         ? 'Sprint Mode waits for Net R:R of at least 2.5R.'
         : active

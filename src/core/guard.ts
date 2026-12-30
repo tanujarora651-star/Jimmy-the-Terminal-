@@ -137,6 +137,7 @@ export function testSetups(rows: Candle[], tf: Timeframe): RuleTest {
     const mark = seen.at(-1)!.close
     const cvd = seen.slice(-40).reduce((s, c) => s + (c.buyVolume != null ? 2 * c.buyVolume - c.volume : 0), 0)
     const brains = runDualBrain({ candles: seen, imbalance: 0, cvd, funding: 0, oiChange: 0, regime: 'Range', newsBias: 0, highImpactNews: false })
+    if (brains.label === 'SPLIT / CONFLICT') return null
     const setup = buildSetup({
       sym: 'BTC',
       candles: seen,
