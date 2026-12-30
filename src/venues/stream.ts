@@ -20,6 +20,8 @@ const STALE_MS = 20_000
 /** A socket this quiet is treated as dead (phone sleep, network change) and reopened. */
 const SILENT_MS = 60_000
 const MAX_BACKOFF_MS = 15_000
+/** Phones freeze sockets in the background. On return, anything quiet for this long is reopened at once. */
+const WAKE_SILENT_MS = 4000
 
 /**
  * Binance routes futures trades and candles through /market and the order book through /public.
@@ -36,6 +38,7 @@ export function futuresStreamUrls(symbol: string, tf: Timeframe): { market: stri
 interface ManagedSocket {
   close: () => void
   reopenIfSilent: (now: number) => void
+  wake: () => void
 }
 
 /** Keeps one socket open, rotating through urls and backing off after each drop. */
@@ -102,6 +105,13 @@ function keepOpen(urls: string[], onMessage: (data: unknown) => void, subscribe?
       if (stopped || !ws || now - lastActivity < SILENT_MS) return
       drop()
       retry()
+    },
+    wake: () => {
+      if (stopped || (ws && Date.now() - lastActivity < WAKE_SILENT_MS)) return
+      clearTimeout(timer)
+      drop()
+      failures = 0
+      open()
     },
   }
 }
@@ -215,9 +225,18 @@ export function startStreams(sym: Sym, tf: Timeframe, handlers: StreamHandlers):
     for (const socket of [market, book, bybit, spotSocket]) socket?.reopenIfSilent(now)
   }, 2000)
 
+  const onVisible = () => {
+    if (document.visibilityState !== 'visible') return
+    if (Date.now() - lastTrade > STALE_MS) markStale()
+    for (const socket of [market, book, bybit, spotSocket]) socket?.wake()
+  }
+  const page = typeof document === 'undefined' ? null : document
+  page?.addEventListener('visibilitychange', onVisible)
+
   return () => {
     live = false
     clearInterval(watchdog)
+    page?.removeEventListener('visibilitychange', onVisible)
     market.close()
     book.close()
     bybit.close()

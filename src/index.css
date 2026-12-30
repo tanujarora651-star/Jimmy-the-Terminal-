@@ -80,3 +80,12 @@ body {
   height: 160px;
   background: inherit;
 }
+
+/* Phone behaviour: no double-tap zoom on buttons, no text selection on controls, and no zoom when a field is focused. */
+@media (pointer: coarse) {
+  button { touch-action: manipulation; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+  input:not([type="range"]):not([type="checkbox"]) { font-size: 16px; }
+}
+@media (display-mode: standalone) {
+  html, body { overscroll-behavior-y: none; }
+}

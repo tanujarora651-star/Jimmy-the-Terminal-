@@ -895,7 +895,7 @@ export default function TerminalApp() {
 
   return (
     <div className="min-h-dvh w-full max-w-[100vw] overflow-x-hidden pb-[calc(9rem+env(safe-area-inset-bottom))] text-[#F3F6FA] lg:pb-4">
-      <header className="sticky top-0 z-20 border-b border-[rgba(148,163,184,0.14)] bg-[#05070D]/80 px-3 py-2 backdrop-blur-xl lg:px-4">
+      <header className="sticky top-0 z-20 border-b border-[rgba(148,163,184,0.14)] bg-[#05070D]/80 px-3 pb-2 pt-[calc(0.5rem+env(safe-area-inset-top))] backdrop-blur-xl lg:px-4">
         <div className="flex h-[52px] items-center gap-2 lg:hidden">
           <button className="glass flex min-w-0 items-center gap-2 rounded-xl px-3 py-2" onClick={() => setMarketOpen(true)}>
             <span className="text-sm font-semibold">{sym}/USDT</span>
@@ -1360,9 +1360,9 @@ function TradeTicket(props: { side: 'LONG' | 'SHORT'; setSide: (s: 'LONG' | 'SHO
       {props.lev > cap ? <p className="mt-2 text-xs text-[#FFB800]">Risk Guard caps leverage at {cap}x.</p> : null}
       <div className="mt-3 flex gap-1">{[0.25, 0.5, 1, 2].map((n) => <button key={n} onClick={() => props.setRisk(n)} className={`rounded-full px-2 py-1 text-[11px] ${props.risk === n ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#171E2B] text-[#8A94A6]'}`}>{n}%</button>)}</div>
       <div className="mt-3 grid grid-cols-3 gap-2">
-        <input className="num h-10 rounded-xl bg-[#171E2B] px-2 text-xs" value={props.entry} onChange={(e) => props.setEntry(e.target.value)} />
-        <input className="num h-10 rounded-xl bg-[#171E2B] px-2 text-xs" value={props.sl} onChange={(e) => props.setSl(e.target.value)} />
-        <input className="num h-10 rounded-xl bg-[#171E2B] px-2 text-xs" value={props.tp} onChange={(e) => props.setTp(e.target.value)} />
+        <input className="num h-10 rounded-xl bg-[#171E2B] px-2 text-xs" inputMode="decimal" aria-label="Entry price" value={props.entry} onChange={(e) => props.setEntry(e.target.value)} />
+        <input className="num h-10 rounded-xl bg-[#171E2B] px-2 text-xs" inputMode="decimal" aria-label="Stop loss" value={props.sl} onChange={(e) => props.setSl(e.target.value)} />
+        <input className="num h-10 rounded-xl bg-[#171E2B] px-2 text-xs" inputMode="decimal" aria-label="Take profit" value={props.tp} onChange={(e) => props.setTp(e.target.value)} />
       </div>
       <p className="num mt-2 text-xs text-[#00D9FF]" data-ticket-mark="1">Live mark {props.liveMark}</p>
       <p className="mt-1 text-xs text-[#8A94A6]">Governor {props.setup?.governor?.action ?? '—'}</p>
