@@ -69,7 +69,7 @@ const DESK_TABS = ['Positions', 'Signals Scanner', 'Backtest Lab', 'History', 'A
 
 interface Settings {
   riskPct: number
-  /** The person set the risk. Without this an old default of 0.5% is lowered, since two rules now run together. */
+  /** The person set the risk. Without this the current default is used, not an older, higher one. */
   riskChosen?: boolean
   maxLev: number
   dailyLock: number
@@ -82,12 +82,12 @@ interface Settings {
   sprint: boolean
 }
 
-const DEFAULT_SETTINGS: Settings = { riskPct: 0.25, maxLev: 50, dailyLock: -2, alerts: true, chime: true, gateway: '', riskGuard: true, guard: true, challenge: false, sprint: false }
+const DEFAULT_SETTINGS: Settings = { riskPct: 0.1, maxLev: 50, dailyLock: -2, alerts: true, chime: true, gateway: '', riskGuard: true, guard: true, challenge: false, sprint: false }
 
 function loadSettings(): Settings {
   try {
     const saved = { ...DEFAULT_SETTINGS, ...(JSON.parse(localStorage.getItem('jimmy.settings') || '{}') as Partial<Settings>) }
-    return saved.riskPct === 0.5 && !saved.riskChosen ? { ...saved, riskPct: DEFAULT_SETTINGS.riskPct } : saved
+    return !saved.riskChosen ? { ...saved, riskPct: DEFAULT_SETTINGS.riskPct } : saved
   } catch {
     return DEFAULT_SETTINGS
   }
@@ -148,7 +148,7 @@ export default function TerminalApp() {
   const [auditBusy, setAuditBusy] = useState(false)
   const [ticketSide, setTicketSide] = useState<'LONG' | 'SHORT'>('LONG')
   const [ticketLev, setTicketLev] = useState(12)
-  const [ticketRisk, setTicketRisk] = useState(0.25)
+  const [ticketRisk, setTicketRisk] = useState(0.1)
   const [ticketEntry, setTicketEntry] = useState('')
   const [ticketSl, setTicketSl] = useState('')
   const [ticketTp, setTicketTp] = useState('')
