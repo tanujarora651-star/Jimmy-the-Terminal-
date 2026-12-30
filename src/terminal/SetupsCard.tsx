@@ -14,7 +14,8 @@ export interface CoinCall {
 export type CallKey = `${Sym}:${RuleId}`
 export type Calls = Partial<Record<CallKey, CoinCall>>
 
-const IDS: RuleId[] = ['fast', 'slow']
+const IDS: RuleId[] = ['scalp', 'fast', 'slow']
+const NAME: Record<RuleId, string> = { scalp: 'Scalps (practice)', fast: 'Fast trades', slow: 'Big trades' }
 
 /** An answer is used until half a candle after the next one was due. */
 export const isFresh = (call: Call, now = Date.now()) => now - call.decidedAt < RULES[call.rule].step * 1.5
@@ -58,9 +59,9 @@ export function SetupsCard({ rows, loading, coins, calls, sym, rule, riskPct, on
   return (
     <section data-setups="1" className="rounded-2xl border border-white/20 bg-[#0B1220] p-3">
       <div className="flex items-center gap-2">
-        <h2 className="text-sm font-semibold">{rule === 'slow' ? 'Big trades' : 'Fast trades'}</h2>
+        <h2 className="text-sm font-semibold">{NAME[rule]}</h2>
         <span className="text-[11px] text-[#8A94A6]">{loading ? `checking ${loading} more…` : 'all coins'}</span>
-        <span className={`ml-auto text-sm font-bold ${open.length ? 'text-[#00F5A0]' : 'text-[#FFB800]'}`}>{open.length ? `${open.length} OPEN NOW` : 'NONE OPEN'}</span>
+        <span className={`ml-auto text-sm font-bold ${open.length && rule !== 'scalp' ? 'text-[#00F5A0]' : 'text-[#FFB800]'}`}>{open.length ? `${open.length} OPEN NOW` : 'NONE OPEN'}</span>
       </div>
       <div className="mt-2 space-y-1">
         {(all ? rows : rows.slice(0, Math.max(SHOWN, open.length))).map((r) => (
@@ -68,7 +69,7 @@ export function SetupsCard({ rows, loading, coins, calls, sym, rule, riskPct, on
             <span className="flex items-center gap-2">
               <span className="font-semibold">{r.sym}</span>
               <span className={`font-semibold ${r.call.side === 'LONG' ? 'text-[#00F5A0]' : 'text-[#FF3B6B]'}`}>{sideWord(r.call.side)}</span>
-              <span className={`ml-auto font-semibold ${r.status === 'NOW' ? 'text-[#00F5A0]' : r.status === 'COME BACK' || r.status === 'WAITING' ? 'text-[#FFB800]' : 'text-[#8A94A6]'}`}>{statusText(r.call, r.status)}</span>
+              <span className={`ml-auto font-semibold ${r.status === 'NOW' && rule !== 'scalp' ? 'text-[#00F5A0]' : r.status === 'NOW' || r.status === 'COME BACK' || r.status === 'WAITING' ? 'text-[#FFB800]' : 'text-[#8A94A6]'}`}>{statusText(r.call, r.status)}</span>
             </span>
             <span className="num mt-0.5 flex justify-between gap-2 text-[11px] text-[#8A94A6]">
               <span>Zone {formatPrice(r.sym, r.call.zone[0])}–{formatPrice(r.sym, r.call.zone[1])}</span>
@@ -109,10 +110,10 @@ function Record({ rule, coins, calls, riskPct, onRisk }: { rule: RuleId; coins: 
         ))}
       </div>
       <p className="mt-2 text-[#C5CCD8]">
-        Taking every {rule === 'slow' ? 'big' : 'fast'} trade on {coins.length} coins for {years.toFixed(1)} years, about {(fills.length / years / 52).toFixed(0)} a week, risking {riskPct}% each: $100 became ${(100 * run.growth).toFixed(0)}, about {perYear >= 0 ? '+' : ''}{perYear.toFixed(0)}% a year after fees.
+        Taking every {rule === 'slow' ? 'big trade' : rule === 'fast' ? 'fast trade' : 'scalp'} on {coins.length} coins for {years.toFixed(1)} years, about {(fills.length / years / 52).toFixed(0)} a week, risking {riskPct}% each: $100 became ${(100 * run.growth).toFixed(0)}, about {perYear >= 0 ? '+' : ''}{perYear.toFixed(0)}% a year after fees.
       </p>
       <p className="mt-1 text-[#FFB800]">Worst fall on the way: {(run.worst * 100).toFixed(0)}%. Best month {(run.best * 100).toFixed(0)}%, worst month {(run.worstMonth * 100).toFixed(0)}%.</p>
-      <p className="mt-1 text-[11px] text-[#8A94A6]">Taking fast and big trades together makes the worst fall bigger. Past results, not a promise. $100 to $10,000 in a month is far beyond this. Practice with paper money.</p>
+      <p className="mt-1 text-[11px] text-[#8A94A6]">{rule === 'scalp' ? 'No scalp rule we tested made money, so use these to practice only.' : 'Taking fast and big trades together makes the worst fall bigger.'} Past results, not a promise. $100 to $10,000 in a month is far beyond this. Practice with paper money.</p>
     </div>
   )
 }

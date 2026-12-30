@@ -2,7 +2,7 @@ import type { Sym } from './events'
 
 export interface PaperPosition {
   /** Opened from the Final answer, so it also ends when that rule's trend breaks. Older trades hold `true` for slow. */
-  trail?: boolean | 'slow' | 'fast'
+  trail?: boolean | 'slow' | 'fast' | 'scalp'
   id: string
   sym: Sym
   side: 'LONG' | 'SHORT'

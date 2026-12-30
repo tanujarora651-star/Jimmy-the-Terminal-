@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { REPLAY_FROM, RULES, callRecord, makeCall as makeRuleCall, portfolio, sizeFor, testRecord } from './call.ts'
-import { FAST_TESTED_UNTIL, fastRecord, fastTest } from './fastRecord.ts'
+import { REPLAY_FROM, RULES, callRecord, makeCall as makeRuleCall, leverageCheck, portfolio, sizeFor, testRecord } from './call.ts'
+import { FAST_TESTED_UNTIL, savedRecord, savedTest } from './fastRecord.ts'
 import type { Candle } from './events.ts'
 import { closePaper, emptyBook, markBook, openPaper } from './paper.ts'
 
@@ -106,11 +106,51 @@ test('the fast rule trades only with the 4-hour trend, and a short window gives 
 test('the saved record of the fast rule is complete and in order', () => {
   assert.equal(new Date(FAST_TESTED_UNTIL).getUTCFullYear(), 2026)
   for (const sym of ['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'ADA', 'DOGE', 'AVAX', 'LINK', 'DOT'] as const) {
-    const { fills } = fastRecord(sym)
+    const { fills } = savedRecord(sym, 'fast')
     assert.ok(fills.length > 100)
     assert.ok(fills.every((f, i) => f.close > f.open && (i === 0 || f.open >= fills[i - 1]!.close)))
   }
-  assert.equal(fastTest('BTC').verdict, 'PROVEN')
-  assert.equal(fastTest('XRP').verdict, 'LOSING')
-  assert.notEqual(fastTest('XAU').verdict, 'PROVEN')
+  assert.equal(savedTest('BTC', 'fast').verdict, 'PROVEN')
+  assert.equal(savedTest('XRP', 'fast').verdict, 'LOSING')
+  assert.notEqual(savedTest('XAU', 'fast').verdict, 'PROVEN')
+})
+
+test('a scalp follows a 24-hour breakout with the 4-hour trend and ends within a day', () => {
+  const rows = market(16000, 5, 0.00005).map((c, i) => ({ ...c, time: REPLAY_FROM + i * RULES.scalp.step }))
+  const big: Candle[] = []
+  for (let i = 0; i + 16 <= rows.length; i += 16) {
+    const part = rows.slice(i, i + 16)
+    big.push({ time: part[0]!.time, open: part[0]!.open, high: Math.max(...part.map((c) => c.high)), low: Math.min(...part.map((c) => c.low)), close: part[15]!.close, volume: 1 })
+  }
+  const { fills } = callRecord(rows, RULES.scalp)
+  assert.ok(fills.length > 30)
+  assert.ok(fills.every((f) => f.close - f.open <= RULES.scalp.maxHold! * RULES.scalp.step && f.r < 2))
+  // Separate 4-hour candles and a short window must give the same answer as the full history.
+  let live = 0
+  for (let n = 14000; n < 16000; n += 37) {
+    const full = makeRuleCall(rows.slice(0, n), RULES.scalp)!
+    const now = rows[n - 1]!.time + RULES.scalp.step
+    const part = makeRuleCall(rows.slice(n - 2000, n), RULES.scalp, big.filter((c) => c.time + RULES.slow.step <= now).slice(-1000))!
+    assert.deepEqual([part.state, part.since, part.side, part.entry], [full.state, full.since, full.side, full.entry])
+    if (full.state !== 'WAITING') live += 1
+    if (full.state === 'SIGNAL') assert.ok(full.side === 'LONG' ? full.close > full.channel[1] : full.close < full.channel[0])
+  }
+  assert.ok(live > 10)
+})
+
+test('leverage that would be liquidated before the stop is refused', () => {
+  const wide = leverageCheck('BTC', 60, 'SHORT', 48000, 48720)
+  assert.ok(wide.beforeStop && wide.liquidation < 48720 && wide.stopLoss === 1)
+  assert.equal(leverageCheck('BTC', wide.safe, 'SHORT', 48000, 48720).beforeStop, false)
+  const near = leverageCheck('BTC', 60, 'LONG', 48000, 47616)
+  assert.equal(near.beforeStop, false)
+  assert.ok(near.liquidation < 47616 && Math.abs(near.stopLoss - 60 * 0.0092) < 1e-9)
+})
+
+test('no scalp counts as proven, even on a coin where it happened to win', () => {
+  for (const sym of ['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'ADA', 'DOGE', 'AVAX', 'LINK', 'DOT'] as const) {
+    assert.ok(savedRecord(sym, 'scalp').fills.length > 300)
+    assert.notEqual(savedTest(sym, 'scalp').verdict, 'PROVEN')
+  }
+  assert.equal(savedTest('ETH', 'fast').verdict, 'PROVEN')
 })
