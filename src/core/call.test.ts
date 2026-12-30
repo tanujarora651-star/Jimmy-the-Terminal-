@@ -115,7 +115,7 @@ test('the saved record of the fast rule is complete and in order', () => {
   assert.notEqual(savedTest('XAU', 'fast').verdict, 'PROVEN')
 })
 
-test('a scalp follows a 24-hour breakout with the 4-hour trend and ends within a day', () => {
+test('a scalp waits at the trend line, is filled only when price trades through it, and ends within a day', () => {
   const rows = market(16000, 5, 0.00005).map((c, i) => ({ ...c, time: REPLAY_FROM + i * RULES.scalp.step }))
   const big: Candle[] = []
   for (let i = 0; i + 16 <= rows.length; i += 16) {
@@ -126,16 +126,20 @@ test('a scalp follows a 24-hour breakout with the 4-hour trend and ends within a
   assert.ok(fills.length > 30)
   assert.ok(fills.every((f) => f.close - f.open <= RULES.scalp.maxHold! * RULES.scalp.step && f.r < 2))
   // Separate 4-hour candles and a short window must give the same answer as the full history.
-  let live = 0
-  for (let n = 14000; n < 16000; n += 37) {
+  const seen = { SIGNAL: 0, READY: 0, RUNNING: 0, WAITING: 0 }
+  for (let n = 14000; n < 16000; n += 13) {
     const full = makeRuleCall(rows.slice(0, n), RULES.scalp)!
     const now = rows[n - 1]!.time + RULES.scalp.step
     const part = makeRuleCall(rows.slice(n - 2000, n), RULES.scalp, big.filter((c) => c.time + RULES.slow.step <= now).slice(-1000))!
-    assert.deepEqual([part.state, part.since, part.side, part.entry], [full.state, full.since, full.side, full.entry])
-    if (full.state !== 'WAITING') live += 1
-    if (full.state === 'SIGNAL') assert.ok(full.side === 'LONG' ? full.close > full.channel[1] : full.close < full.channel[0])
+    assert.deepEqual([part.state, part.since, part.side], [full.state, full.since, full.side])
+    assert.ok(Math.abs(part.entry / full.entry - 1) < 1e-9)
+    seen[full.state] += 1
+    const dir = full.side === 'LONG' ? 1 : -1
+    assert.ok((full.target - full.entry) * dir > 0 && (full.entry - full.stop) * dir > 0)
+    // A waiting order sits on the far side of price, never at market.
+    if (full.state === 'READY' && full.since === full.decidedAt) assert.ok((full.close - full.entry) * dir > 0 && full.checks.every((c) => c.ok))
   }
-  assert.ok(live > 10)
+  assert.ok(seen.READY > 5 && seen.RUNNING > 5 && seen.WAITING > 5, JSON.stringify(seen))
 })
 
 test('leverage that would be liquidated before the stop is refused', () => {

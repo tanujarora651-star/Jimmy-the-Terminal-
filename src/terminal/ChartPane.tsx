@@ -79,6 +79,8 @@ export function ChartPane({
   const planRef = useRef<PlanOverlay | null>(null)
   const setupRef = useRef(setup)
   setupRef.current = setup
+  const setupLinesRef = useRef(overlays.setup)
+  setupLinesRef.current = overlays.setup
   const wrap = useRef<HTMLDivElement>(null)
   const chartRef = useRef<IChartApi | null>(null)
   const candleRef = useRef<ISeriesApi<'Candlestick'> | null>(null)
@@ -130,7 +132,8 @@ export function ChartPane({
       borderVisible: false,
       autoscaleInfoProvider: (original: () => { priceRange: { minValue: number; maxValue: number } } | null) => {
         const res = original()
-        const locked = setupRef.current
+        // A setup whose lines are switched off must not stretch the scale either.
+        const locked = setupLinesRef.current ? setupRef.current : null
         const next = planSpecRef.current
         if (!res?.priceRange || (!locked && !next)) return res
         const mid = (res.priceRange.minValue + res.priceRange.maxValue) / 2
@@ -140,7 +143,7 @@ export function ChartPane({
           const { minValue, maxValue } = res.priceRange
           const room = (maxValue - minValue) * 1.7
           let [low, high] = [minValue, maxValue]
-          for (const price of [...next.zone, next.stop]) {
+          for (const price of [...next.zone, next.stop, next.first ?? next.target]) {
             const [l, h] = [Math.min(low, price), Math.max(high, price)]
             if (h - l > room) continue
             ;[low, high] = [l, h]
@@ -349,7 +352,7 @@ export function ChartPane({
   }, [chartSym, showSubPanes])
 
   // The plan sits to the right of the last candle and moves only when the plan or the last candle does.
-  const planKey = planShown ? [planShown.side, ...planShown.zone, planShown.stop, planShown.target, planShown.targetName, planShown.active].join('|') : ''
+  const planKey = planShown ? [planShown.side, ...planShown.zone, planShown.stop, planShown.target, planShown.targetName, planShown.first, planShown.active].join('|') : ''
   useEffect(() => {
     planRef.current?.setPlan(planShown, sanitizeCandles(candles).length - 1)
   }, [planKey, planShown?.price, candles.length, candles.at(-1)?.time, chartKey, showSubPanes])

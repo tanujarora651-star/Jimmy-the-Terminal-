@@ -34,7 +34,7 @@ export function proofText(test: RuleTest): string {
     : newest.netR <= 0 ? `newest part ${signed(newest.netR)}`
     : older.trades < MIN_OLDER ? `only ${older.trades} of ${MIN_OLDER} older trades`
     : newest.trades < MIN_NEWEST ? `only ${newest.trades} of ${MIN_NEWEST} newest trades`
-    : test.verdict !== 'PROVEN' ? 'but it lost over all coins'
+    : test.verdict !== 'PROVEN' ? 'but not over all coins'
     : ''
   return `${trades} trades, ${signed(older.netR + newest.netR)} after fees${why ? `, ${why}` : ''}`
 }
@@ -72,8 +72,8 @@ export function CallCard({ sym, call, test, failed, pause, guardOn, mark, riskPc
   const checks = !call ? [] : started
     ? [
         call.checks[0]!,
-        { name: `Entry confirmed ${when(call.since!)}`, ok: true, detail: '' },
-        { name: 'Entry still valid', ok: status !== 'TOO LATE' && status !== 'STOPPED OUT', detail: `Until ${when(call.joinUntil!)}` },
+        { name: `${call.state === 'READY' ? 'Order ready since' : 'Entry confirmed'} ${when(call.since!)}`, ok: true, detail: '' },
+        { name: call.state === 'READY' ? 'Order still valid' : 'Entry still valid', ok: status !== 'TOO LATE' && status !== 'STOPPED OUT', detail: `Until ${when(call.joinUntil!)}` },
         { name: 'Price inside the zone', ok: Boolean(mark && mark >= call.zone[0] && mark <= call.zone[1]), detail: mark ? price(mark) : '' },
       ]
     : call.checks
@@ -117,14 +117,15 @@ function Plan({ sym, call, status, locked, mark, riskPct, leverage, onLeverage, 
     'COME BACK': `Do not enter yet. Price must ${mark && mark > call.zone[1] ? 'drop' : 'rise'} into ${zone}.`,
     WAITING: `Do not enter yet. ${call.waitingFor}.`,
     LOCKED: `Do not enter. This coin is locked: ${locked}.`,
-    'TOO LATE': `This entry is more than ${scalp ? '2 hours' : call.rule === 'fast' ? '2 days' : '3 days'} old. Wait for the next one.`,
+    'TOO LATE': `This entry is more than ${scalp ? 'an hour' : call.rule === 'fast' ? '2 days' : '3 days'} old. Wait for the next one.`,
     'STOPPED OUT': `Price passed the stop. The next plan comes after this ${candle} candle closes.`,
   }
   const rows = [
     [`${word} zone`, about + zone],
     ['Stop (get out, small loss)', about + price(call.stop)],
+    ...(call.first == null ? [] : [['Target 1 (optional)', about + price(call.first)]]),
     [scalp ? 'Target' : 'Big target', about + price(call.target)],
-    ...(waiting ? (scalp ? [['Close it within', '24 hours']] : []) : scalp ? [['Close it by', when(call.closeBy!)]] : [[`Get out if a ${candle} candle closes ${long ? 'below' : 'above'}`, price(call.exitLine)]]),
+    ...(waiting || call.state === 'READY' ? (scalp ? [['Close it within', '24 hours']] : []) : scalp ? [['Close it by', when(call.closeBy!)]] : [[`Get out if a ${candle} candle closes ${long ? 'below' : 'above'}`, price(call.exitLine)]]),
   ]
   return (
     <div data-plan="1" className="mt-3 border-t border-white/10 pt-3">
@@ -142,8 +143,9 @@ function Plan({ sym, call, status, locked, mark, riskPct, leverage, onLeverage, 
         ))}
       </dl>
       <p className="mt-2 text-xs text-[#C5CCD8]">
-        With a ${ACCOUNT} account at {riskPct}% risk: position {usd(size.position)}. Stop loses about {usd(size.loss)}, the target makes about {usd(size.gain)}.
+        With a ${ACCOUNT} account at {riskPct}% risk: position {usd(size.position)}. Stop loses about {usd(size.loss)}, {call.first == null ? 'the target' : 'the big target'} makes about {usd(size.gain)}.
       </p>
+      {call.first != null ? <p className="mt-1 text-xs text-[#8A94A6]">Target 1 is where you could close a third to feel safer. In tests that earned about 40% less, so the rule holds everything.</p> : null}
       <div data-leverage="1" className={`mt-2 rounded-xl p-2 text-xs ${lev.beforeStop ? 'bg-[#FF3B6B]/12' : 'bg-[#101826]'}`}>
         <div className="flex items-center gap-1">
           <span className="mr-auto font-semibold">Leverage</span>

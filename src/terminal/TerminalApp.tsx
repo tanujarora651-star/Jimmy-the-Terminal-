@@ -43,7 +43,7 @@ const SYMS: Sym[] = ['BTC', 'ETH', 'SOL', 'XAU', 'BNB', 'XRP', 'ADA', 'DOGE', 'A
 const SCANNED: Sym[] = ['BTC', 'ETH', 'SOL', 'XAU']
 /** Coins the Final answer rule was tested on. Gold has too little history. */
 const COINS: Sym[] = SYMS.filter((id) => id !== 'XAU')
-const CALLS_KEY = 'jimmy.calls.v3'
+const CALLS_KEY = 'jimmy.calls.v4'
 /** Every coin with every rule. */
 const JOBS: { sym: Sym; rule: RuleId }[] = (['scalp', 'fast', 'slow'] as const).flatMap((rule) => SYMS.map((id) => ({ sym: id, rule })))
 
@@ -1076,7 +1076,7 @@ export default function TerminalApp() {
   }, [calls, book, quotes])
 
   const planSpec = freshCall && callLive && callNow !== 'STOPPED OUT' && callNow !== 'TOO LATE'
-    ? { side: freshCall.side, zone: freshCall.zone, stop: freshCall.stop, target: freshCall.target, price: callLive, active: callNow === 'NOW' && ruleId !== 'scalp', targetName: ruleId === 'scalp' ? 'TARGET' : 'BIG TARGET' }
+    ? { side: freshCall.side, zone: freshCall.zone, stop: freshCall.stop, target: freshCall.target, price: callLive, active: callNow === 'NOW' && ruleId !== 'scalp', targetName: ruleId === 'scalp' ? 'TARGET' : 'BIG TARGET', first: freshCall.first }
     : null
 
   const setupsCard = (
@@ -1190,7 +1190,8 @@ export default function TerminalApp() {
           overlays={overlays}
           plan={planSpec}
           planStatus={freshCall && callNow ? (callNow === 'NOW' ? `${statusText(freshCall, callNow)} · in zone` : `${sideWord(freshCall.side)} · ${statusText(freshCall, callNow)}`) : ''}
-          boxStatus={latestBox ? boxStatusText(latestBox, snap.last, Boolean(guardBlock('box', sym, tf))) : ''}
+          // A box for the other side would argue with the plan, so its text is left out.
+          boxStatus={latestBox && (!freshCall || (latestBox.box.state === 'BUY') === (freshCall.side === 'LONG')) ? boxStatusText(latestBox, snap.last, Boolean(guardBlock('box', sym, tf))) : ''}
         />
         </ErrorBoundary>
       ) : (
