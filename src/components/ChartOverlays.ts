@@ -193,24 +193,13 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
 
       if (flags.blackbox) {
         this.owner.hits = []
-        // The two zones first, then the dark box where they overlap, as one would draw it by hand.
+        // The box runs from the first turn, with a mark at every place price turned before.
         for (const box of [...model.boxes].reverse()) {
           const y1 = yOf(box.top)
           const y2 = yOf(box.bottom)
           if (y1 == null || y2 == null) continue
           const color = box.state === 'BUY' ? '#00F5A0' : '#FF3B6B'
           const picked = this.owner.pickedBox === box.id
-          for (const zone of box.zones) {
-            const zt = yOf(zone.top)
-            const zb = yOf(zone.bottom)
-            if (zt == null || zb == null) continue
-            const zx = Math.max(0, xOf(zone.from) ?? 0)
-            ctx.fillStyle = box.state === 'BUY' ? 'rgba(0,245,160,0.13)' : 'rgba(255,59,107,0.13)'
-            ctx.fillRect(zx, zt, width - zx, Math.max(2 * vpr, zb - zt))
-            ctx.strokeStyle = box.state === 'BUY' ? 'rgba(0,245,160,0.45)' : 'rgba(255,59,107,0.45)'
-            ctx.lineWidth = hpr
-            ctx.strokeRect(zx, zt, width - zx, Math.max(2 * vpr, zb - zt))
-          }
           const left = Math.max(0, xOf(box.from) ?? 0)
           const h = Math.max(6 * vpr, y2 - y1)
           ctx.fillStyle = 'rgba(0,0,0,0.88)'
@@ -230,7 +219,16 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
             ctx.fill()
             ctx.stroke()
           }
-          pill(tapX != null ? `${box.state} TAP` : 'BOX', left + 4 * hpr, y1 + h / 2, tapX != null ? color : '#FFFFFF')
+          for (const turn of box.turns) {
+            const tx = xOf(turn.time)
+            const ty = yOf(turn.price)
+            if (tx == null || ty == null) continue
+            ctx.fillStyle = '#FFFFFF'
+            ctx.beginPath()
+            ctx.arc(tx, ty, 3 * hpr, 0, Math.PI * 2)
+            ctx.fill()
+          }
+          pill(tapX != null ? `${box.state} TAP` : `BLACK BOX · ${box.turns.length} turns`, width - 150 * hpr, box.state === 'BUY' ? y1 + h + 11 * vpr : y1 - 11 * vpr, tapX != null ? color : '#FFFFFF')
         }
       }
       if (flags.zones) {
