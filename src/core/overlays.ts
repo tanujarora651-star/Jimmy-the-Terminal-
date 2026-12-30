@@ -1,7 +1,7 @@
 import type { Candle } from './events'
 import { confirmedSwings, fairValueGaps, volumeProfile } from './levels.ts'
 import { atr, ema, lastFinite } from './math.ts'
-import { detectBlackBoxes, type BlackBox } from './blackbox.ts'
+import { boxesInPlay, type BlackBox } from './blackbox.ts'
 
 export interface ZoneBand {
   kind: 'buy' | 'sell'
@@ -348,7 +348,7 @@ export function buildOverlayModel(candles: Candle[]): OverlayModel {
   const closes = candles.map((c) => c.close)
   const profile = volumeProfile(candles)
   return {
-    boxes: detectBlackBoxes(candles).slice(-4),
+    boxes: boxesInPlay(candles).map((row) => row.box),
     zones: detectZones(candles),
     gaps: detectGaps(candles),
     levels: detectLevels(candles),

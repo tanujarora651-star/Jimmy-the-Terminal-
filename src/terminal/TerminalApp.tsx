@@ -24,9 +24,9 @@ import { candlesAreStale, formatPrice } from '../venues/tfguard'
 import { readCache, writeCache } from '../venues/cache'
 import { applyCandle, applyTrade, mergeCandles, startStreams } from '../venues/stream'
 import { ChartPane, type OverlayFlags } from './ChartPane'
-import { BlackBoxCard } from './BlackBoxCard'
+import { BlackBoxCard, headline, isTouching } from './BlackBoxCard'
 import { guardMessage, MoneyGuardCard } from './MoneyGuardCard'
-import { currentBox } from '../core/blackbox'
+import { currentBox, type BlackBox, type BoxOutcome } from '../core/blackbox'
 import { ErrorBoundary } from '../components/ErrorBoundary'
 import { compoundPlan, loadHeadlines, macroRadar, runBots, type BotReport, type NewsHeadline } from '../core/intel'
 import { biasGauge, buildOverlayModel, nearest, timeframeBias } from '../core/overlays'
@@ -890,9 +890,9 @@ export default function TerminalApp() {
   // Alert on the live touch, not when the candle closes later.
   useEffect(() => {
     const box = latestBox?.box
-    if (!box || box.state === 'FORMING' || latestBox?.outcome !== 'WAITING' || !snap?.live || snap.sym !== sym) return
+    if (!box || latestBox?.outcome !== 'WAITING' || !snap?.live || snap.sym !== sym) return
     const tapped = box.state === 'BUY' ? snap.last <= box.entry && snap.last > box.stop : snap.last >= box.entry && snap.last < box.stop
-    if (tapped) alertOnce(`box:${sym}:${tf}:${box.id}`, `Black Box ${box.state} tap: ${sym} ${tf} at ${formatPrice(sym, box.entry)}`, settings.chime, guardRef.current('box', sym, tf))
+    if (tapped) alertOnce(`box:${sym}:${tf}:${box.id}`, `Black Box ${box.state} tap (now active): ${sym} ${tf} at ${formatPrice(sym, box.entry)}`, settings.chime, guardRef.current('box', sym, tf))
   }, [latestBox, snap?.last, snap?.live])
 
   const goTo = (tab: (typeof MOBILE_TABS)[number]) => {
@@ -983,6 +983,7 @@ export default function TerminalApp() {
           oi={snap.oiHist.length ? snap.oiHist : snap.candles.map((c) => ({ time: c.time, value: snap.oi || 1 }))}
           funding={snap.fundingHist.length ? snap.fundingHist : [{ time: snap.candles.at(-1)!.time, value: snap.funding }]}
           overlays={overlays}
+          boxStatus={latestBox ? boxStatusText(latestBox, snap.last, Boolean(guardBlock('box', sym, tf))) : ''}
         />
         </ErrorBoundary>
       ) : (
@@ -1228,6 +1229,11 @@ export default function TerminalApp() {
       {toast ? <div className="pointer-events-none fixed left-1/2 top-[calc(4.75rem+env(safe-area-inset-top))] z-50 w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-xl border border-white/10 bg-[#171E2B] px-4 py-2 text-center text-sm shadow-xl lg:bottom-6 lg:top-auto">{toast}</div> : null}
     </div>
   )
+}
+
+function boxStatusText(now: { box: BlackBox; outcome: BoxOutcome }, mark: number, locked: boolean): string {
+  const { text } = headline(now.box, now.outcome, isTouching(now.box, mark), locked)
+  return text === 'NOT ACTIVE' ? `NOT ACTIVE · wait for ${now.box.state} box tap` : text === 'WAIT' ? '' : text
 }
 
 function ActiveSetupsPanel({

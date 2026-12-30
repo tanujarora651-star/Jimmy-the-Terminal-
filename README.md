@@ -110,9 +110,9 @@ Markets can gap through stops. Leverage can liquidate an account. Past or simula
 
 ## Black Box
 
-At least three tight, overlapping candles form a box. A strong close outside it sets the direction, and the entry is the **tap**: price coming back to touch the box. The stop goes beyond the cluster and the target is 2R. Only closed candles are used, so finished boxes never repaint. The card tests the same rule on up to 4,000 past candles for the chosen market and timeframe, after fees, and says so when the rule lost money.
+The Black Box is the overlap of two demand zones (buy) or two supply zones (sell). Zones are price gaps and order blocks left by a strong candle, on the chart's timeframe and the next one up. The plan is **not active** until price comes back and taps the box. Entry is the near edge, the stop is just past the far edge and the target is 2R. Boxes are built from closed candles in order, so they do not change after they appear.
 
-These are Jimmy's own rules, not a copy of anyone's indicator.
+These are Jimmy's own rules, inferred from how such boxes are commonly drawn, and not a copy of anyone's indicator.
 
 ## Money Guard
 

@@ -41,7 +41,7 @@ function sec(ms: number): UTCTimestamp {
 }
 
 /** Height of the zoom buttons that sit over the top of the chart. */
-const TOOLBAR_PX = 54
+const TOOLBAR_PX = 78
 
 interface OverlayLabel {
   text: string
@@ -193,39 +193,33 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
 
       if (flags.blackbox) {
         this.owner.hits = []
-        const step = candles.length > 1 ? (xOf(candles[candles.length - 1]!.time) ?? 0) - (xOf(candles[candles.length - 2]!.time) ?? 0) : 0
-        for (const box of model.boxes) {
-          const x1 = xOf(box.from)
-          const x2 = xOf(box.to)
+        // The two zones first, then the dark box where they overlap, as one would draw it by hand.
+        for (const box of [...model.boxes].reverse()) {
           const y1 = yOf(box.top)
           const y2 = yOf(box.bottom)
-          if (x1 == null || x2 == null || y1 == null || y2 == null) continue
-          const half = Math.max(3 * hpr, step / 2)
-          const h = Math.max(10 * vpr, Math.abs(y2 - y1))
-          const top = (y1 + y2) / 2 - h / 2
-          const color = box.state === 'BUY' ? '#00F5A0' : box.state === 'SELL' ? '#FF3B6B' : '#F3F6FA'
+          if (y1 == null || y2 == null) continue
+          const color = box.state === 'BUY' ? '#00F5A0' : '#FF3B6B'
           const picked = this.owner.pickedBox === box.id
-          const tapX = box.tapTime == null ? null : xOf(box.tapTime)
-          // The box stays in play until price comes back to it.
-          if (box.state !== 'FORMING') {
-            ctx.save()
-            ctx.globalAlpha = 0.55
-            ctx.fillStyle = '#000000'
-            ctx.strokeStyle = color
+          for (const zone of box.zones) {
+            const zt = yOf(zone.top)
+            const zb = yOf(zone.bottom)
+            if (zt == null || zb == null) continue
+            const zx = Math.max(0, xOf(zone.from) ?? 0)
+            ctx.fillStyle = box.state === 'BUY' ? 'rgba(0,245,160,0.13)' : 'rgba(255,59,107,0.13)'
+            ctx.fillRect(zx, zt, width - zx, Math.max(2 * vpr, zb - zt))
+            ctx.strokeStyle = box.state === 'BUY' ? 'rgba(0,245,160,0.45)' : 'rgba(255,59,107,0.45)'
             ctx.lineWidth = hpr
-            ctx.setLineDash([4 * hpr, 3 * hpr])
-            const right = tapX ?? width
-            ctx.fillRect(x2 + half, top, Math.max(0, right - x2 - half), h)
-            ctx.strokeRect(x2 + half, top, Math.max(0, right - x2 - half), h)
-            ctx.restore()
+            ctx.strokeRect(zx, zt, width - zx, Math.max(2 * vpr, zb - zt))
           }
-          ctx.fillStyle = '#000000'
+          const left = Math.max(0, xOf(box.from) ?? 0)
+          const h = Math.max(6 * vpr, y2 - y1)
+          ctx.fillStyle = 'rgba(0,0,0,0.88)'
+          ctx.fillRect(left, y1, width - left, h)
           ctx.strokeStyle = '#FFFFFF'
-          ctx.lineWidth = (picked ? 3.5 : 2) * hpr
-          roundRect(ctx, x1 - half, top, x2 - x1 + half * 2, h, 2 * vpr)
-          ctx.fill()
-          ctx.stroke()
-          this.owner.hits.push({ id: box.id, left: (x1 - half) / hpr, right: (tapX ?? width) / hpr, top: top / vpr, bottom: (top + h) / vpr })
+          ctx.lineWidth = (picked ? 3 : 1.5) * hpr
+          ctx.strokeRect(left, y1, width - left, h)
+          this.owner.hits.push({ id: box.id, left: left / hpr, right: width / hpr, top: y1 / vpr, bottom: (y1 + h) / vpr })
+          const tapX = box.tapTime == null ? null : xOf(box.tapTime)
           const edge = yOf(box.entry)
           if (tapX != null && edge != null) {
             ctx.fillStyle = color
@@ -236,7 +230,7 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
             ctx.fill()
             ctx.stroke()
           }
-          pill(box.state === 'FORMING' ? 'BOX' : tapX != null ? `${box.state} TAP` : `${box.state} BOX`, tapX != null ? tapX - 24 * hpr : x1 - half, box.state === 'SELL' ? top - 13 * vpr : top + h + 13 * vpr, color)
+          pill(tapX != null ? `${box.state} TAP` : 'BOX', left + 4 * hpr, y1 + h / 2, tapX != null ? color : '#FFFFFF')
         }
       }
       if (flags.zones) {
