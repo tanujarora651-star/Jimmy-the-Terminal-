@@ -26,10 +26,10 @@ export function candlesAreStale(candles: { time: number }[], tf: Timeframe, now 
   return !last || now - last.time > TIMEFRAME_MS[tf] * 2
 }
 
+const DIGITS: Record<string, number> = { ETH: 2, XAU: 2, BNB: 2, SOL: 3, AVAX: 3, LINK: 3, DOT: 4, XRP: 4, ADA: 5, DOGE: 5 }
+
 export function priceDigits(sym: string): number {
-  if (sym === 'SOL') return 3
-  if (sym === 'ETH' || sym === 'XAU') return 2
-  return 1
+  return DIGITS[sym] ?? 1
 }
 
 export function formatPrice(sym: string, price: number): string {

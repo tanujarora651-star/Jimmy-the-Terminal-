@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { CALL_STEP, REPLAY_FROM, makeCall, sizeFor, testCall } from './call.ts'
+import { CALL_STEP, REPLAY_FROM, callFills, makeCall, portfolio, sizeFor, testCall } from './call.ts'
 import type { Candle } from './events.ts'
 import { closePaper, emptyBook, markBook, openPaper } from './paper.ts'
 
@@ -57,7 +57,7 @@ test('a market with no trend does not pass as proven', () => {
 })
 
 test('the size risks 1% at the stop, fees included', () => {
-  const size = sizeFor(100, 48000, 46500, 60000)
+  const size = sizeFor(100, 0.01, 48000, 46500, 60000)
   assert.ok(Math.abs(size.position * (1500 / 48000 + 0.0012) - 1) < 1e-9)
   assert.ok(size.gain > 7 && size.gain < 8)
 })
@@ -68,4 +68,18 @@ test('a paper trade from the Final answer closes whole at its one target', () =>
   assert.equal(done.positions.length, 0)
   assert.equal(done.history[0]!.reason, 'TARGET')
   assert.equal(closePaper(book, 'a', 95, 'TREND EXIT', '').history[0]!.reason, 'TREND EXIT')
+})
+
+test('one account over several coins counts every trade once', () => {
+  const rows = market(4000, 21, 0.0005)
+  const fills = callFills(rows)
+  const rs = testCall(rows).equity
+  assert.equal(fills.length, rs.length - 1)
+  assert.ok(fills.every((f) => f.close > f.open))
+  // One coin holds one trade at a time, so this must equal plain compounding.
+  const plain = fills.reduce((e, f) => e * (1 + 0.01 * f.r), 1)
+  assert.ok(Math.abs(portfolio(fills, 0.01).growth - plain) < 1e-9)
+  // Two losing trades open together both come off the account.
+  const both = portfolio([{ open: 1, close: 5, r: -1 }, { open: 2, close: 5, r: -1 }], 0.1)
+  assert.ok(Math.abs(both.growth - 0.8) < 1e-9 && Math.abs(both.worst - 0.2) < 1e-9)
 })

@@ -1,3 +1,4 @@
+import { px } from '../core/math'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { BrainCircuit, CandlestickChart, Radar, Settings as SettingsIcon, SlidersHorizontal, Wallet, ArrowLeftRight } from 'lucide-react'
 import type { Sym } from '../core/events'
@@ -25,8 +26,9 @@ import { readCache, writeCache } from '../venues/cache'
 import { applyCandle, applyTrade, mergeCandles, startStreams } from '../venues/stream'
 import { ChartPane, type OverlayFlags } from './ChartPane'
 import { BlackBoxCard, headline, isTouching } from './BlackBoxCard'
-import { CallCard, callIsOpen, callStatus, sideWord } from './CallCard'
-import { CALL_PAGES, CALL_STEP, type Call } from '../core/call'
+import { CallCard, callStatus, sideWord, statusText } from './CallCard'
+import { SetupsCard, rankSetups, type CoinCall } from './SetupsCard'
+import { CALL_PAGES, CALL_STEP } from '../core/call'
 import { guardMessage, MoneyGuardCard } from './MoneyGuardCard'
 import { currentBox, type BlackBox, type BoxOutcome } from '../core/blackbox'
 import { ErrorBoundary } from '../components/ErrorBoundary'
@@ -36,7 +38,22 @@ import { newsBias, runDualBrain, type DualBrainResult } from '../core/brains'
 import { compoundingImpact, SCALE_RULE, sprintProgress, winStreak } from '../core/sprint'
 import { loadLlmKeys, runLiveAudit, saveLlmKeys, type LlmAudit } from '../core/llmAudit'
 
-const SYMS: Sym[] = ['BTC', 'ETH', 'SOL', 'XAU']
+const SYMS: Sym[] = ['BTC', 'ETH', 'SOL', 'XAU', 'BNB', 'XRP', 'ADA', 'DOGE', 'AVAX', 'LINK', 'DOT']
+/** Markets the single-chart scanner reads on every timeframe. */
+const SCANNED: Sym[] = ['BTC', 'ETH', 'SOL', 'XAU']
+/** Coins the Final answer rule was tested on. Gold has too little history. */
+const COINS: Sym[] = SYMS.filter((id) => id !== 'XAU')
+const CALLS_KEY = 'jimmy.calls.v1'
+
+/** Answers are kept until the next 4-hour candle, so opening the app again does not load years of prices again. */
+function loadCalls(): Partial<Record<Sym, CoinCall>> {
+  try {
+    const saved = JSON.parse(localStorage.getItem(CALLS_KEY) || '{}') as Partial<Record<Sym, CoinCall>>
+    return Object.fromEntries(Object.entries(saved).filter(([, row]) => row?.call && row.test && Array.isArray(row.fills) && Date.now() < row.call.decidedAt + CALL_STEP))
+  } catch {
+    return {}
+  }
+}
 const TFS: { id: Timeframe; label: string }[] = [
   { id: '1m', label: '1m' },
   { id: '5m', label: '5m' },
@@ -284,7 +301,7 @@ export default function TerminalApp() {
     if (!snap?.candles.length) return
     let dead = false
     const timer = window.setTimeout(() => {
-      for (const id of SYMS) {
+      for (const id of SCANNED) {
         if (id === sym || dead) continue
         void loadVenue(id, tf).then((snapshot) => {
           if (!dead) writeCache(snapshot, tf)
@@ -387,7 +404,7 @@ export default function TerminalApp() {
   useEffect(() => {
     let dead = false
     const scan = async () => {
-      for (const id of SYMS) {
+      for (const id of SCANNED) {
         if (id === sym) continue
         try {
           const snapshot = await loadVenue(id, tf)
@@ -638,9 +655,9 @@ export default function TerminalApp() {
       setSetup(built)
       setScanner((rows) => [built, ...rows.filter((r) => r.sym !== built.sym)].slice(0, 8))
       setTicketSide(built.side)
-      setTicketEntry(built.entry.toFixed(2))
-      setTicketSl(built.sl.toFixed(2))
-      setTicketTp(built.tps[0].toFixed(2))
+      setTicketEntry(px(built.entry, 2))
+      setTicketSl(px(built.sl, 2))
+      setTicketTp(px(built.tps[0], 2))
       setTicketLev(built.governor?.leverage ?? 12)
     }
   }, [snap, derived, sym, tf, setupEpoch, wf, book, settings, news])
@@ -654,10 +671,10 @@ export default function TerminalApp() {
     const previous = timingRef.current
     timingRef.current = setup.timing
     if (previous === 'WAIT' && setup.timing === 'ACTIVE') {
-      alertOnce(`${setup.id}:open`, `Entry open: ${setup.sym} ${setup.side} at ${setup.entry.toFixed(2)}`, settings.chime, guardRef.current('setups', setup.sym, setup.tf))
+      alertOnce(`${setup.id}:open`, `Entry open: ${setup.sym} ${setup.side} at ${px(setup.entry, 2)}`, settings.chime, guardRef.current('setups', setup.sym, setup.tf))
     }
     if (setup.timing === 'INVALIDATED' && previous && previous !== 'INVALIDATED') {
-      alertOnce(`${setup.id}:invalid`, `Setup ended: ${setup.sym} broke ${setup.sl.toFixed(2)} before entry`, false)
+      alertOnce(`${setup.id}:invalid`, `Setup ended: ${setup.sym} broke ${px(setup.sl, 2)} before entry`, false)
     }
   }, [setup, settings.chime])
 
@@ -678,7 +695,7 @@ export default function TerminalApp() {
       const view = classifyEntry(row, mark, pos)
       const previous = entryStatusRef.current[row.id]
       if (previous && previous !== 'ENTRY OPEN' && view.status === 'ENTRY OPEN') {
-        alertOnce(`${row.id}:open`, `Entry open: ${row.sym} ${row.side} at ${row.entryZone[0].toFixed(2)}–${row.entryZone[1].toFixed(2)}`, settings.chime, guardRef.current('setups', row.sym, row.tf))
+        alertOnce(`${row.id}:open`, `Entry open: ${row.sym} ${row.side} at ${px(row.entryZone[0], 2)}–${px(row.entryZone[1], 2)}`, settings.chime, guardRef.current('setups', row.sym, row.tf))
       }
       entryStatusRef.current[row.id] = view.status
       if (view.finished) finished.push(row)
@@ -805,7 +822,7 @@ export default function TerminalApp() {
       return
     }
     if (book.locked || !row.governor || row.governor.action === 'VETO' || row.status === 'VETO' || row.timing !== 'ACTIVE') {
-      flash(book.locked ? 'Trading is locked' : row.timing === 'INVALIDATED' ? 'INVALIDATED — stop broke before entry' : row.timing === 'WAIT' ? entryBlock(row) || `WAIT FOR ENTRY — trigger ${row.entryZone[0].toFixed(2)}–${row.entryZone[1].toFixed(2)}` : 'Setup is not executable')
+      flash(book.locked ? 'Trading is locked' : row.timing === 'INVALIDATED' ? 'INVALIDATED — stop broke before entry' : row.timing === 'WAIT' ? entryBlock(row) || `WAIT FOR ENTRY — trigger ${px(row.entryZone[0], 2)}–${px(row.entryZone[1], 2)}` : 'Setup is not executable')
       return
     }
     persist(
@@ -924,95 +941,148 @@ export default function TerminalApp() {
     />
   )
 
-  const [calls, setCalls] = useState<Partial<Record<Sym, { call: Call | null; test: RuleTest | null }>>>({})
-  const [callFailed, setCallFailed] = useState('')
-  // The answer always comes from the same 4H candles, so it does not depend on the chart being viewed.
+  const [calls, setCalls] = useState<Partial<Record<Sym, CoinCall>>>(loadCalls)
+  const [callFailed, setCallFailed] = useState<Partial<Record<Sym, boolean>>>({})
+  const callsRef = useRef(calls)
+  callsRef.current = calls
+  const symRef = useRef(sym)
+  symRef.current = sym
+  // Every coin is read from the same 4H candles, so the answers do not depend on the chart being viewed.
   useEffect(() => {
     let dead = false
-    let decidedAt = 0
-    let worker: Worker | null = null
     let timer = 0
-    const think = () => {
-      let wait = CALL_STEP - (Date.now() % CALL_STEP) + 4000
-      loadHistory(sym, '4h', CALL_PAGES)
-        .then((candles) => {
-          if (dead) return
-          worker ??= new Worker(new URL('../workers/call.worker.ts', import.meta.url), { type: 'module' })
-          worker.onmessage = (ev: MessageEvent<{ sym: Sym; call: Call | null; test: RuleTest }>) => {
-            if (dead) return
-            setCallFailed(ev.data.call ? '' : sym)
-            decidedAt = ev.data.call?.decidedAt ?? 0
-            setCalls((prev) => ({ ...prev, [ev.data.sym]: { call: ev.data.call, test: ev.data.test } }))
-          }
-          worker.onerror = () => setCallFailed(sym)
-          worker.postMessage({ sym, candles })
-        })
-        .catch(() => {
-          wait = 60_000
-          if (!dead) setCallFailed(sym)
-        })
-        .finally(() => {
-          if (dead) return
-          // Think again just after the next 4-hour candle closes, or in a minute if loading failed.
-          timer = window.setTimeout(think, wait)
-        })
+    const busy = new Set<Sym>()
+    const retryAt: Partial<Record<Sym, number>> = {}
+    const worker = new Worker(new URL('../workers/call.worker.ts', import.meta.url), { type: 'module' })
+    const fresh = (id: Sym) => Date.now() < (callsRef.current[id]?.call?.decidedAt ?? 0) + CALL_STEP
+    const fail = (id: Sym) => {
+      busy.delete(id)
+      retryAt[id] = Date.now() + 60_000
+      if (!dead) setCallFailed((prev) => ({ ...prev, [id]: true }))
     }
-    const first = window.setTimeout(think, 600)
-    // Timers sleep with the phone, so an old answer is renewed as soon as the app is opened again.
-    const onVisible = () => {
-      if (document.visibilityState !== 'visible') return
-      if (Date.now() < decidedAt + CALL_STEP) return
+    // The coin on screen goes first, and two load at a time.
+    const next = () => {
+      if (dead) return
       window.clearTimeout(timer)
-      timer = window.setTimeout(think, 300)
+      for (const id of [symRef.current, ...SYMS]) {
+        if (busy.size >= 2) break
+        if (busy.has(id) || fresh(id) || Date.now() < (retryAt[id] ?? 0)) continue
+        busy.add(id)
+        loadHistory(id, '4h', CALL_PAGES).then((candles) => !dead && worker.postMessage({ sym: id, candles })).catch(() => {
+          fail(id)
+          next()
+        })
+      }
+      // Look again just after the next 4-hour candle closes, or sooner if a coin failed to load.
+      const missing = SYMS.some((id) => !fresh(id))
+      timer = window.setTimeout(next, missing ? 15_000 : CALL_STEP - (Date.now() % CALL_STEP) + 4000)
     }
+    worker.onmessage = (ev: MessageEvent<{ sym: Sym } & CoinCall>) => {
+      if (dead) return
+      const { sym: id, ...row } = ev.data
+      if (!row.call || Date.now() >= row.call.decidedAt + CALL_STEP) fail(id)
+      else {
+        busy.delete(id)
+        setCallFailed((prev) => ({ ...prev, [id]: false }))
+      }
+      callsRef.current = { ...callsRef.current, [id]: row }
+      setCalls(callsRef.current)
+      try {
+        localStorage.setItem(CALLS_KEY, JSON.stringify(callsRef.current))
+      } catch {
+        /* storage full or blocked: the answers are loaded again next time */
+      }
+      next()
+    }
+    timer = window.setTimeout(next, 600)
+    // Timers sleep with the phone, so old answers are renewed as soon as the app is opened again.
+    const onVisible = () => document.visibilityState === 'visible' && next()
     document.addEventListener('visibilitychange', onVisible)
     return () => {
       dead = true
-      window.clearTimeout(first)
       window.clearTimeout(timer)
       document.removeEventListener('visibilitychange', onVisible)
-      worker?.terminate()
+      worker.terminate()
     }
-  }, [sym])
+  }, [])
 
   const rawCall = calls[sym]?.call ?? null
   // An answer more than one candle old is not an answer.
   const freshCall = rawCall && Date.now() - rawCall.decidedAt < CALL_STEP * 1.5 ? rawCall : null
   const callTest = calls[sym]?.test ?? null
   const callLive = snap?.sym === sym ? snap.last : undefined
-  const callOpen = callIsOpen(freshCall, callTest, pause, settings.guard, callLive)
+  const callNow = freshCall ? callStatus(freshCall, callTest, pause, settings.guard, callLive) : null
+  const openSetups = rankSetups(SYMS, calls, marks, pause, settings.guard).filter((row) => row.status === 'NOW')
+  const openKey = openSetups.map((row) => `${row.sym}:${row.call.since}`).join()
+  const announced = useRef(new Set<string>())
   useEffect(() => {
-    if (!freshCall || !callOpen || !settings.guard) return
-    alertOnce(`call:${sym}:${freshCall.since}`, `Final answer: ${sym} ${sideWord(freshCall.side)}`, settings.chime)
-  }, [freshCall, callOpen])
+    if (!settings.guard) return
+    for (const row of openSetups) {
+      const key = `${row.sym}:${row.call.since}`
+      if (announced.current.has(key)) continue
+      announced.current.add(key)
+      alertOnce(`call:${key}`, `Setup open: ${row.sym} ${sideWord(row.call.side)}`, settings.chime)
+    }
+  }, [openKey, settings.guard])
+
+  // Stops and targets are watched on every coin with a paper trade, not only the one on screen.
+  useEffect(() => {
+    setBook((prev) => {
+      const next = markBook(prev, marks, '')
+      if (next !== prev) saveBook(next)
+      return next
+    })
+  }, [quotes])
 
   // A paper trade opened from the Final answer ends the way the rule was tested: on a 4H close beyond the exit line.
   useEffect(() => {
-    if (!freshCall || !callLive) return
-    const [low, high] = freshCall.channel
     let next = book
     for (const pos of book.positions) {
-      if (!pos.trail || pos.sym !== sym || freshCall.decidedAt <= pos.openedAt) continue
-      if (pos.side === 'LONG' ? freshCall.close < low : freshCall.close > high) next = closePaper(next, pos.id, callLive, 'TREND EXIT', '')
+      const call = calls[pos.sym]?.call
+      const mark = marks[pos.sym]
+      if (!pos.trail || !call || !mark || call.decidedAt <= pos.openedAt) continue
+      if (pos.side === 'LONG' ? call.close < call.channel[0] : call.close > call.channel[1]) next = closePaper(next, pos.id, mark, 'TREND EXIT', '')
     }
     if (next !== book) persist(next)
-  }, [freshCall, book, callLive])
+  }, [calls, book, quotes])
 
-  const callNow = freshCall ? callStatus(freshCall, callOpen, callLive) : ''
-  const planSpec = freshCall && callLive && callNow !== 'STOPPED OUT'
-    ? { side: freshCall.side, zone: freshCall.zone, stop: freshCall.stop, target: freshCall.target, price: callLive, active: callOpen, running: freshCall.state === 'RUNNING' }
+  const planSpec = freshCall && callLive && callNow !== 'STOPPED OUT' && callNow !== 'TOO LATE'
+    ? { side: freshCall.side, zone: freshCall.zone, stop: freshCall.stop, target: freshCall.target, price: callLive, active: callNow === 'NOW' }
     : null
+
+  const setupsCard = (
+    <SetupsCard
+      syms={SYMS}
+      coins={COINS}
+      calls={calls}
+      marks={marks}
+      pause={pause}
+      guardOn={settings.guard}
+      sym={sym}
+      riskPct={settings.riskPct}
+      onRisk={(riskPct) => {
+        setSettings((prev) => ({ ...prev, riskPct }))
+        setTicketRisk(riskPct)
+      }}
+      onOpen={(id) => {
+        switchMarket(id)
+        goTo('Chart')
+      }}
+    />
+  )
 
   const callCard = (
     <CallCard
       sym={sym}
       call={freshCall}
       test={callTest}
-      failed={callFailed === sym}
+      failed={Boolean(callFailed[sym])}
       pause={pause}
       guardOn={settings.guard}
-      mark={snap?.sym === sym ? snap.last : undefined}
+      mark={callLive}
+      riskPct={settings.riskPct}
       onUse={(call) => {
+        setTicketRisk(settings.riskPct)
         setTicketSide(call.side)
         setTicketEntry(formatPrice(sym, snap?.last ?? call.entry))
         setTicketSl(formatPrice(sym, call.stop))
@@ -1035,7 +1105,7 @@ export default function TerminalApp() {
     />
   )
 
-  const signals = SYMS.map((id) => scanner.find((row) => row.sym === id)).filter((row): row is SetupRecord => Boolean(row))
+  const signals = SCANNED.map((id) => scanner.find((row) => row.sym === id)).filter((row): row is SetupRecord => Boolean(row))
   const chartSetup = (() => {
     const selected = selectedSetupId ? scanner.find((row) => row.id === selectedSetupId && row.sym === sym && row.tf === tf) : null
     const candidate = selected || setup
@@ -1087,7 +1157,7 @@ export default function TerminalApp() {
           funding={snap.fundingHist.length ? snap.fundingHist : [{ time: snap.candles.at(-1)!.time, value: snap.funding }]}
           overlays={overlays}
           plan={planSpec}
-          planStatus={freshCall ? (callOpen ? `${sideWord(freshCall.side)} NOW · 4H trend` : `${freshCall.state === 'WAITING' ? 'NEXT' : 'PLAN'}: ${sideWord(freshCall.side)} · ${callNow}`) : ''}
+          planStatus={freshCall && callNow ? (callNow === 'NOW' ? `${sideWord(freshCall.side)} NOW · in zone` : `${sideWord(freshCall.side)} · ${statusText(freshCall, callNow)}`) : ''}
           boxStatus={latestBox ? boxStatusText(latestBox, snap.last, Boolean(guardBlock('box', sym, tf))) : ''}
         />
         </ErrorBoundary>
@@ -1171,6 +1241,7 @@ export default function TerminalApp() {
             {indicatorsOpen ? <IndicatorSheet overlays={overlays} setOverlays={setOverlays} showSub={showSub} setShowSub={setShowSub} /> : null}
             {chartBlock}
             {callCard}
+            {setupsCard}
             {guardCard}
             {boxCard}
             {activePanel}
@@ -1182,6 +1253,8 @@ export default function TerminalApp() {
         )}
         {mobileTab === 'Signals' && (
           <div className="space-y-3">
+            {setupsCard}
+            <h2 className="pt-1 text-sm font-semibold">Ideas from single charts</h2>
             {signals.map((row) => (
               <SignalCard key={row.id} locked={guardBlock('setups', row.sym, row.tf ?? tf)} row={row} quote={quote(row.sym)} wf={tests[`${row.sym}:${row.tf}`]?.setups ?? null} equity={equity} sprint={settings.sprint} onChart={() => openActivePanel(row)} onTrade={() => openFromSetup(row, quote(row.sym).last ?? row.entry)} />
             ))}
@@ -1253,6 +1326,7 @@ export default function TerminalApp() {
         </div>
         <div className="space-y-3">
           {callCard}
+          {setupsCard}
           {guardCard}
           {boxCard}
           {activePanel}
@@ -1279,7 +1353,7 @@ export default function TerminalApp() {
 
       {marketOpen ? (
         <div className="fixed inset-0 z-40 bg-black/60 p-4" onClick={() => setMarketOpen(false)}>
-          <div className="glass mt-16 space-y-2 rounded-2xl p-3" onClick={(e) => e.stopPropagation()}>
+          <div className="glass mt-10 max-h-[80dvh] space-y-2 overflow-y-auto rounded-2xl p-3" onClick={(e) => e.stopPropagation()}>
             {SYMS.map((id) => {
               const q = quote(id)
               return (
@@ -1395,10 +1469,10 @@ function ActiveSetupsPanel({
                 <span className={`ml-auto font-semibold ${view?.status === 'ENTRY OPEN' ? 'text-[#00F5A0]' : view?.status === 'IN TRADE' ? 'text-[#00D9FF]' : 'text-[#FFB800]'}`}>{view?.status ?? 'SCANNING'}</span>
               </div>
               <div className="num mt-1 grid grid-cols-2 gap-x-2 text-[11px] text-[#8A94A6]">
-                <span>Zone {row.entryZone[0].toFixed(2)}–{row.entryZone[1].toFixed(2)}</span>
+                <span>Zone {px(row.entryZone[0], 2)}–{px(row.entryZone[1], 2)}</span>
                 <span>Live {mark ? formatPrice(row.sym, mark) : '—'}</span>
-                <span>SL {row.sl.toFixed(2)}</span>
-                <span>TP {row.tps.map((tp) => (tp >= 1000 ? tp.toFixed(0) : tp.toFixed(2))).join(' / ')}</span>
+                <span>SL {px(row.sl, 2)}</span>
+                <span>TP {row.tps.map((tp) => (tp >= 1000 ? px(tp, 0) : px(tp, 2))).join(' / ')}</span>
                 {view?.rMultiple != null && pos ? <span>P&L {view.rMultiple >= 0 ? '+' : ''}{view.rMultiple.toFixed(2)}R</span> : null}
               </div>
               <p className="mt-1 text-[11px] text-[#8A94A6]">{view?.detail ?? 'Waiting for a live price'}</p>
@@ -1483,12 +1557,12 @@ function EntryTiming({ setup, mark, locked }: { setup: SetupRecord; mark?: numbe
         {setup.timing === 'ACTIVE' && locked
           ? `Price is in the zone, but do not enter. ${locked}`
           : setup.timing === 'ACTIVE'
-          ? `Price is inside ${low.toFixed(2)}–${high.toFixed(2)}. Enter now.`
+          ? `Price is inside ${px(low, 2)}–${px(high, 2)}. Enter now.`
           : setup.timing === 'INVALIDATED'
-            ? `Stop ${setup.sl.toFixed(2)} broke before the entry zone.`
+            ? `Stop ${px(setup.sl, 2)} broke before the entry zone.`
             : outside === 0 && entryBlock(setup)
               ? entryBlock(setup)
-              : `Trigger zone ${low.toFixed(2)}–${high.toFixed(2)}. Wait for price to reach it.`}
+              : `Trigger zone ${px(low, 2)}–${px(high, 2)}. Wait for price to reach it.`}
       </p>
     </div>
   )
@@ -1512,19 +1586,19 @@ function SignalSummary({ setup, snap, equity, sprint, locked, onRefresh, onTrade
         {setup.checklist.map((line) => <li key={line}>{line}</li>)}
       </ul>
       <div className="mt-3 grid grid-cols-3 gap-2 text-xs">
-        <Metric label="Entry" value={setup.entry.toFixed(2)} />
-        <Metric label="Stop Loss (-1R)" value={setup.sl.toFixed(2)} />
-        <Metric label="TP1 / TP2 / TP3" value={setup.tps.map((tp) => (tp >= 1000 ? tp.toFixed(0) : tp.toFixed(2))).join(' / ')} />
+        <Metric label="Entry" value={px(setup.entry, 2)} />
+        <Metric label="Stop Loss (-1R)" value={px(setup.sl, 2)} />
+        <Metric label="TP1 / TP2 / TP3" value={setup.tps.map((tp) => (tp >= 1000 ? px(tp, 0) : px(tp, 2))).join(' / ')} />
       </div>
       <div className="num mt-3 flex justify-between text-xs text-[#8A94A6]">
         <span>Net R:R {setup.netRR.toFixed(2)}R</span>
-        <span>Max safe lev {setup.governor?.leverage ?? '—'}x · Liq {setup.liq.toFixed(0)}</span>
+        <span>Max safe lev {setup.governor?.leverage ?? '—'}x · Liq {px(setup.liq, 0)}</span>
       </div>
       <p className="mt-2 text-xs text-[#8A94A6]">{locked || setup.caution}</p>
       <button onClick={onTrade} className={`mt-3 h-12 w-full rounded-xl text-sm font-semibold ${locked ? 'bg-[#171E2B] text-[#8A94A6]' : `text-[#05070D] ${long ? 'bg-[#00F5A0]' : 'bg-[#FF3B6B]'}`}`}>
         {locked ? 'Locked by Money Guard' : <>{setup.timing === 'ACTIVE' ? 'Enter Now' : setup.timing === 'INVALIDATED' ? 'Setup Invalidated' : 'Waiting for Entry'} (${setup.governor?.maxLossUsd.toFixed(0) ?? '50'} risk · {setup.governor?.leverage ?? 0}x)</>}
       </button>
-      {snap ? <p className="mt-2 text-xs text-[#8A94A6]">Mark {snap.last.toFixed(2)}. Levels stay locked until the setup ends.</p> : null}
+      {snap ? <p className="mt-2 text-xs text-[#8A94A6]">Mark {px(snap.last, 2)}. Levels stay locked until the setup ends.</p> : null}
     </div>
   )
 }
@@ -1539,7 +1613,7 @@ function SignalCard({ row, quote, wf, equity, sprint, locked, onChart, onTrade }
       <div className="flex items-center justify-between">
         <div>
           <div className="font-semibold">{row.sym}/USDT</div>
-          <div className="num text-xs text-[#8A94A6]">{quote.last ? quote.last.toFixed(2) : row.entry.toFixed(2)}</div>
+          <div className="num text-xs text-[#8A94A6]">{quote.last ? px(quote.last, 2) : px(row.entry, 2)}</div>
         </div>
         <div className="flex gap-1">
           <span className={`rounded-full px-2 py-1 text-[11px] ${row.side === 'LONG' ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#FF3B6B]/12 text-[#FF3B6B]'}`}>{row.side}</span>
@@ -1547,9 +1621,9 @@ function SignalCard({ row, quote, wf, equity, sprint, locked, onChart, onTrade }
         </div>
       </div>
       <div className="num mt-3 grid grid-cols-2 gap-2 text-xs text-[#8A94A6]">
-        <span>Entry {row.entry.toFixed(2)}</span><span>SL {row.sl.toFixed(2)}</span>
-        <span>TP1 {row.tps[0].toFixed(2)}</span><span>TP2 {row.tps[1].toFixed(2)}</span>
-        <span>TP3 {row.tps[2].toFixed(2)}</span><span>Lev {row.governor?.leverage ?? '—'}x</span>
+        <span>Entry {px(row.entry, 2)}</span><span>SL {px(row.sl, 2)}</span>
+        <span>TP1 {px(row.tps[0], 2)}</span><span>TP2 {px(row.tps[1], 2)}</span>
+        <span>TP3 {px(row.tps[2], 2)}</span><span>Lev {row.governor?.leverage ?? '—'}x</span>
         <span>Net R:R {row.netRR.toFixed(2)}R</span><span>{wf ? `Tested win ${(wf.winRate * 100).toFixed(0)}% · ${wf.older.netR + wf.newest.netR >= 0 ? '+' : ''}${(wf.older.netR + wf.newest.netR).toFixed(1)}R` : 'Not tested: open its chart'}</span>
       </div>
       <div className="mt-3 h-2 overflow-hidden rounded-full bg-[#101826]">
@@ -1559,7 +1633,7 @@ function SignalCard({ row, quote, wf, equity, sprint, locked, onChart, onTrade }
       {sprint ? <SprintImpact setup={row} equity={equity} /> : null}
       <EntryTiming setup={row} mark={quote.last} locked={locked} />
       <p className="mt-2 text-xs">{row.playbook}. {row.checklist[0] ?? row.regime}</p>
-      <p className="mt-1 text-xs text-[#8A94A6]">Invalidation: price trades through {row.sl.toFixed(2)}.</p>
+      <p className="mt-1 text-xs text-[#8A94A6]">Invalidation: price trades through {px(row.sl, 2)}.</p>
       <div className="mt-3 grid grid-cols-2 gap-2">
         <button className="h-10 rounded-xl bg-[#171E2B] text-sm" onClick={onChart}>View Chart</button>
         <button className={`h-10 rounded-xl text-sm font-semibold ${row.timing === 'ACTIVE' && !locked ? 'bg-[#00F5A0] text-[#05070D]' : 'bg-[#171E2B] text-[#8A94A6]'}`} onClick={onTrade}>{locked && row.timing !== 'INVALIDATED' ? 'Locked' : row.timing === 'ACTIVE' ? 'Paper Trade' : row.timing === 'INVALIDATED' ? 'Setup ended' : 'Not ready yet'}</button>
@@ -1583,7 +1657,7 @@ function TradeTicket(props: { side: 'LONG' | 'SHORT'; setSide: (s: 'LONG' | 'SHO
       <label className="mt-3 block text-xs text-[#8A94A6]">Leverage {lev}x
         <input className="mt-2 w-full" type="range" min={1} max={50} value={props.lev} onChange={(e) => props.setLev(Number(e.target.value))} />
       </label>
-      <div className="num mt-2 grid grid-cols-3 gap-2 text-[11px] text-[#8A94A6]"><span>Liq {liq ? liq.toFixed(1) : '—'}</span><span>Risk ${riskUsd.toFixed(0)}</span><span>Cap {cap}x</span></div>
+      <div className="num mt-2 grid grid-cols-3 gap-2 text-[11px] text-[#8A94A6]"><span>Liq {liq ? px(liq, 1) : '—'}</span><span>Risk ${riskUsd.toFixed(0)}</span><span>Cap {cap}x</span></div>
       {props.lev > cap ? <p className="mt-2 text-xs text-[#FFB800]">Risk Guard caps leverage at {cap}x.</p> : null}
       <div className="mt-3 flex gap-1">{[0.25, 0.5, 1, 2].map((n) => <button key={n} onClick={() => props.setRisk(n)} className={`rounded-full px-2 py-1 text-[11px] ${props.risk === n ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#171E2B] text-[#8A94A6]'}`}>{n}%</button>)}</div>
       <div className="mt-3 grid grid-cols-3 gap-2">
@@ -1604,15 +1678,15 @@ function BookPanel({ snap, ladder }: { snap: VenueSnapshot | null; ladder: Retur
     <div className="glass rounded-2xl p-3">
       <div className="text-xs text-[#8A94A6]">Live order book</div>
       {(snap?.asks ?? []).slice(0, 6).reverse().map((l) => (
-        <div key={`a${l.price}`} className="relative mt-1 flex h-6 items-center justify-between px-2 text-xs"><span className="absolute inset-y-0 right-0 rounded bg-[#FF3B6B]/25 shadow-[0_0_12px_rgba(255,59,107,0.25)]" style={{ width: `${(l.qty / maxQty) * 100}%` }} /><span className="num relative text-[#FF3B6B]">{l.price.toFixed(2)}</span><span className="num relative">{l.qty.toFixed(3)}</span></div>
+        <div key={`a${l.price}`} className="relative mt-1 flex h-6 items-center justify-between px-2 text-xs"><span className="absolute inset-y-0 right-0 rounded bg-[#FF3B6B]/25 shadow-[0_0_12px_rgba(255,59,107,0.25)]" style={{ width: `${(l.qty / maxQty) * 100}%` }} /><span className="num relative text-[#FF3B6B]">{px(l.price, 2)}</span><span className="num relative">{l.qty.toFixed(3)}</span></div>
       ))}
       {(snap?.bids ?? []).slice(0, 6).map((l) => (
-        <div key={`b${l.price}`} className="relative mt-1 flex h-6 items-center justify-between px-2 text-xs"><span className="absolute inset-y-0 right-0 rounded bg-[#00F5A0]/25 shadow-[0_0_12px_rgba(0,245,160,0.25)]" style={{ width: `${(l.qty / maxQty) * 100}%` }} /><span className="num relative text-[#00F5A0]">{l.price.toFixed(2)}</span><span className="num relative">{l.qty.toFixed(3)}</span></div>
+        <div key={`b${l.price}`} className="relative mt-1 flex h-6 items-center justify-between px-2 text-xs"><span className="absolute inset-y-0 right-0 rounded bg-[#00F5A0]/25 shadow-[0_0_12px_rgba(0,245,160,0.25)]" style={{ width: `${(l.qty / maxQty) * 100}%` }} /><span className="num relative text-[#00F5A0]">{px(l.price, 2)}</span><span className="num relative">{l.qty.toFixed(3)}</span></div>
       ))}
       <div className="mt-3 text-xs text-[#8A94A6]">Recent trades</div>
-      {(snap?.trades ?? []).slice(0, 5).map((t, i) => <div key={`${t.time}-${t.price}-${t.qty}-${i}`} className={`num flex justify-between text-xs ${t.side === 'buy' ? 'text-[#00F5A0]' : 'text-[#FF3B6B]'}`}><span>{t.price.toFixed(2)}</span><span>{t.qty.toFixed(3)}</span></div>)}
+      {(snap?.trades ?? []).slice(0, 5).map((t, i) => <div key={`${t.time}-${t.price}-${t.qty}-${i}`} className={`num flex justify-between text-xs ${t.side === 'buy' ? 'text-[#00F5A0]' : 'text-[#FF3B6B]'}`}><span>{px(t.price, 2)}</span><span>{t.qty.toFixed(3)}</span></div>)}
       <div className="mt-3 text-xs text-[#FFB800]">Estimated liquidation clusters</div>
-      {ladder.map((row) => <div key={row.leverage} className="num mt-1 flex justify-between text-[11px] text-[#8A94A6]"><span>{row.leverage}x</span><span>{row.longLiq.toFixed(0)} / {row.shortLiq.toFixed(0)}</span></div>)}
+      {ladder.map((row) => <div key={row.leverage} className="num mt-1 flex justify-between text-[11px] text-[#8A94A6]"><span>{row.leverage}x</span><span>{px(row.longLiq, 0)} / {px(row.shortLiq, 0)}</span></div>)}
     </div>
   )
 }
@@ -1755,7 +1829,7 @@ function CompoundCard({ start, winRate, payoff, riskPct, leverage, equity }: { s
       <div className="font-semibold">Compounding path</div>
       <p className="mt-1 text-xs text-[#8A94A6]">Start ${start.toFixed(0)} · target $10,000 · 30 days. Live equity ${equity.toFixed(0)}.</p>
       <p className="num mt-2 text-sm">Required daily rate {plan.required.toFixed(1)}%</p>
-      <p className="num text-sm">Simulated survival {(plan.survival * 100).toFixed(0)}%</p>
+      <p className="num text-sm">Simulated months that reach $10,000: {(plan.reached * 100).toFixed(0)}%</p>
       {plan.warnings.map((w) => <p key={w} className="mt-1 text-xs text-[#FFB800]">{w}</p>)}
     </div>
   )
@@ -1816,8 +1890,8 @@ function PulseHud({ pulse, last }: { pulse: { buy?: { bottom: number; top: numbe
         <div className="num mt-1 text-[#00D9FF]">{pulse.gauge}/100</div>
       </div>
       <div><div className="text-[10px] text-[#8A94A6]">Active Pattern</div><div className="mt-1 text-[#8B5CF6]">{pulse.pattern}</div></div>
-      <div><div className="text-[10px] text-[#8A94A6]">Nearest Buy Zone</div><div className="num mt-1 text-[#00F5A0]">{pulse.buy ? `${pulse.buy.bottom.toFixed(1)}–${pulse.buy.top.toFixed(1)}` : '—'}</div></div>
-      <div><div className="text-[10px] text-[#8A94A6]">Nearest Sell Zone</div><div className="num mt-1 text-[#FF3B6B]">{pulse.sell ? `${pulse.sell.bottom.toFixed(1)}–${pulse.sell.top.toFixed(1)}` : '—'}</div></div>
+      <div><div className="text-[10px] text-[#8A94A6]">Nearest Buy Zone</div><div className="num mt-1 text-[#00F5A0]">{pulse.buy ? `${px(pulse.buy.bottom, 1)}–${px(pulse.buy.top, 1)}` : '—'}</div></div>
+      <div><div className="text-[10px] text-[#8A94A6]">Nearest Sell Zone</div><div className="num mt-1 text-[#FF3B6B]">{pulse.sell ? `${px(pulse.sell.bottom, 1)}–${px(pulse.sell.top, 1)}` : '—'}</div></div>
       <div><div className="text-[10px] text-[#8A94A6]">Liq Magnet</div><div className="num mt-1 text-[#FFB800]">{pulse.magnet && last ? pulse.magnet.toFixed(1) : '—'}</div></div>
     </div>
   )
@@ -1835,7 +1909,7 @@ function LiqHeatmap({ last, ladder }: { last?: number; ladder: ReturnType<typeof
         <div className="w-1 rounded bg-[#F3F6FA]" />
         {shorts.map((px, i) => <div key={`s${px}`} className="flex-1 rounded-t bg-[#FF3B6B]/70" style={{ height: `${70 - i * 10}%` }} title={`Short liq ${px.toFixed(1)}`} />)}
       </div>
-      <div className="num mt-1 flex justify-between text-[10px] text-[#8A94A6]"><span>Longs {Math.min(...longs).toFixed(0)}</span><span>{last.toFixed(1)}</span><span>Shorts {Math.max(...shorts).toFixed(0)}</span></div>
+      <div className="num mt-1 flex justify-between text-[10px] text-[#8A94A6]"><span>Longs {px(Math.min(...longs), 0)}</span><span>{px(last, 1)}</span><span>Shorts {px(Math.max(...shorts), 0)}</span></div>
     </div>
   )
 }
@@ -1989,7 +2063,7 @@ function SprintTracker({ equity, history, winRate, payoff, riskPct, leverage }: 
       </div>
       {equity >= 10000 ? <p className="mt-2 text-xs text-[#8A94A6]">This paper book is already at $10,000. Reset equity to $100 in Settings to run the sprint from the seed.</p> : null}
       <p className="mt-2 text-xs text-[#FFB800]">$100 to $10,000 in 30 days needs about {plan.required.toFixed(1)}% compounded per day. That is a required rate, not a forecast.</p>
-      <p className="mt-1 text-xs text-[#8A94A6]">Simulated survival {(plan.survival * 100).toFixed(0)}% using the current win rate. One oversized loss can end the sprint. The governor, daily brake, and kill switch stay on.</p>
+      <p className="mt-1 text-xs text-[#8A94A6]">Simulated months that reach $10,000 at this risk: {(plan.reached * 100).toFixed(0)}%. One oversized loss can end the sprint. The governor, daily brake, and kill switch stay on.</p>
     </div>
   )
 }

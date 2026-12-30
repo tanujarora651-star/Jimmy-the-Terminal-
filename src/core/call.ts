@@ -34,6 +34,8 @@ export interface Call {
   /** Lowest low and highest high of the 40 candles before the last one. */
   channel: [number, number]
   close: number
+  /** The entry stays valid until then, while price is inside the zone. */
+  joinUntil: number | null
   /** Close time of the 4-hour candle this was decided on. */
   decidedAt: number
 }
@@ -50,7 +52,15 @@ export const CALL_PAGES = 12
 const ROUND_TRIP = 0.0012
 /** Funding for one 4-hour candle, always counted as a cost. */
 const FUNDING = 0.00005
-export const PLAN_RISK = 0.01
+/** Half the zone's height, as a share of the risk, and how many candles an entry stays valid. Both were tested. */
+export const ZONE_R = 0.15
+const JOIN_CANDLES = 18
+
+export interface Fill {
+  open: number
+  close: number
+  r: number
+}
 
 interface Open {
   side: 1 | -1
@@ -85,7 +95,7 @@ function replay(rows: Candle[]) {
   const fast = ema(closes, 50)
   const slow = ema(closes, 200)
   const range = wilder(rows)
-  const trades: { r: number; at: number }[] = []
+  const trades: { r: number; at: number; end: number }[] = []
   let open: Open | null = null
   let start = WARMUP
   while (start < rows.length && rows[start]!.time < REPLAY_FROM && rows.length - start > 1000) start += 1
@@ -103,7 +113,7 @@ function replay(rows: Candle[]) {
         if (side > 0 ? c.close < low : c.close > high) exit = c.close
       }
       if (exit == null) continue
-      trades.push({ r: ((exit - entry) * side - entry * (ROUND_TRIP + FUNDING * (i - open.at))) / risk, at: open.at })
+      trades.push({ r: ((exit - entry) * side - entry * (ROUND_TRIP + FUNDING * (i - open.at))) / risk, at: open.at, end: i })
       open = null
     }
     const up = fast[i]! > slow[i]!
@@ -133,9 +143,9 @@ export function makeCall(rows: Candle[]): Call | null {
   const side: Side = dir > 0 ? 'LONG' : 'SHORT'
   const entry = open ? open.entry : line
   const risk = STOP_ATR * range[i]!
-  const half = 0.25 * range[i]!
+  const half = ZONE_R * (open ? Math.abs(open.entry - open.stop) : risk)
   const state = open ? (open.at === i ? 'SIGNAL' : 'RUNNING') : 'WAITING'
-  const n = (v: number) => v.toLocaleString('en-US', { maximumFractionDigits: v < 1000 ? 2 : 0 })
+  const n = (v: number) => v.toLocaleString('en-US', { maximumFractionDigits: v >= 1000 ? 0 : v >= 20 ? 2 : v >= 1 ? 3 : 5 })
   return {
     state,
     side,
@@ -145,6 +155,7 @@ export function makeCall(rows: Candle[]): Call | null {
     target: open ? open.target : line + dir * TARGET_R * risk,
     exitLine: dir > 0 ? next[0] : next[1],
     since: open ? rows[open.at]!.time + CALL_STEP : null,
+    joinUntil: open ? rows[open.at]!.time + CALL_STEP * (1 + JOIN_CANDLES) : null,
     checks: [
       { name: '4H trend', ok: true, detail: up ? 'Up' : 'Down' },
       { name: 'Price back at the trend line', ok: touched, detail: `Line ${n(line)}` },
@@ -174,9 +185,48 @@ export function testCall(rows: Candle[]): RuleTest {
   return summarize(trades.map((t) => t.r), older, newest, Math.max(0, rows.length - start))
 }
 
-/** Position size that loses `PLAN_RISK` of the account at the stop, fees included. */
-export function sizeFor(account: number, entry: number, stop: number, target: number): { position: number; loss: number; gain: number } {
-  const loss = account * PLAN_RISK
+/** The same trades with their times, so several coins can be put on one account. */
+export function callFills(rows: Candle[]): Fill[] {
+  return replay(rows).trades.map((t) => ({ open: rows[t.at]!.time + CALL_STEP, close: rows[t.end]!.time + CALL_STEP, r: t.r }))
+}
+
+/** One account taking every trade, each risking `share` of the account at the time it opens. */
+export function portfolio(fills: Fill[], share: number): { growth: number; worst: number; best: number; worstMonth: number } {
+  const events = fills.flatMap((f, id) => [{ at: f.open, id, open: true }, { at: f.close, id, open: false }]).sort((a, b) => a.at - b.at || Number(a.open) - Number(b.open))
+  const staked = new Map<number, number>()
+  let equity = 1
+  let peak = 1
+  let worst = 0
+  let month = -1
+  let monthStart = 1
+  let best = 0
+  let worstMonth = 0
+  const closeMonth = () => {
+    best = Math.max(best, equity / monthStart - 1)
+    worstMonth = Math.min(worstMonth, equity / monthStart - 1)
+  }
+  for (const e of events) {
+    const d = new Date(e.at)
+    const now = d.getUTCFullYear() * 12 + d.getUTCMonth()
+    if (now !== month) {
+      if (month >= 0) closeMonth()
+      month = now
+      monthStart = equity
+    }
+    if (e.open) staked.set(e.id, equity * share)
+    else {
+      equity = Math.max(1e-9, equity + (staked.get(e.id) ?? 0) * fills[e.id]!.r)
+      peak = Math.max(peak, equity)
+      worst = Math.max(worst, 1 - equity / peak)
+    }
+  }
+  if (month >= 0) closeMonth()
+  return { growth: equity, worst, best, worstMonth }
+}
+
+/** Position size that loses `share` of the account at the stop, fees included. */
+export function sizeFor(account: number, share: number, entry: number, stop: number, target: number): { position: number; loss: number; gain: number } {
+  const loss = account * share
   const position = loss / (Math.abs(entry - stop) / entry + ROUND_TRIP)
   return { position, loss, gain: position * (Math.abs(target - entry) / entry - ROUND_TRIP) }
 }

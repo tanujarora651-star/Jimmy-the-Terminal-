@@ -20,7 +20,7 @@ import { PlanOverlay, type PlanSpec } from '../components/PlanOverlay'
 import { ChartOverlays } from '../components/ChartOverlays'
 import { buildOverlayModel } from '../core/overlays'
 import { sanitizeCandles } from '../venues/bars'
-import { formatPrice } from '../venues/tfguard'
+import { formatPrice, priceDigits } from '../venues/tfguard'
 
 const PLAN_LINE = 'plan'
 
@@ -135,8 +135,18 @@ export function ChartPane({
         if (!res?.priceRange || (!locked && !next)) return res
         const mid = (res.priceRange.minValue + res.priceRange.maxValue) / 2
         const levels = (locked ? [locked.entry, locked.sl, locked.tps[0]] : []).filter((price) => mid > 0 && Math.abs(price - mid) / mid <= 0.2)
-        // A plan far from price would flatten the candles, so only nearby parts stretch the scale.
-        if (next) levels.push(...[...next.zone, next.stop].filter((price) => mid > 0 && Math.abs(price - mid) / mid <= 0.025))
+        // The candles come first: a plan level stretches the scale only while they keep most of the height.
+        if (next) {
+          const { minValue, maxValue } = res.priceRange
+          const room = (maxValue - minValue) * 1.7
+          let [low, high] = [minValue, maxValue]
+          for (const price of [...next.zone, next.stop]) {
+            const [l, h] = [Math.min(low, price), Math.max(high, price)]
+            if (h - l > room) continue
+            ;[low, high] = [l, h]
+            levels.push(price)
+          }
+        }
         if (!levels.length) return res
         return {
           priceRange: {
@@ -332,8 +342,14 @@ export function ChartPane({
     }
   }, [picked, showSubPanes])
 
+  // Cheap coins need more decimals on the price axis.
+  useEffect(() => {
+    const precision = Math.max(2, priceDigits(chartSym))
+    candleRef.current?.applyOptions({ priceFormat: { type: 'price', precision, minMove: Number((10 ** -precision).toFixed(precision)) } })
+  }, [chartSym, showSubPanes])
+
   // The plan sits to the right of the last candle and moves only when the plan or the last candle does.
-  const planKey = planShown ? [planShown.side, ...planShown.zone, planShown.stop, planShown.target, planShown.active, planShown.running].join('|') : ''
+  const planKey = planShown ? [planShown.side, ...planShown.zone, planShown.stop, planShown.target, planShown.active].join('|') : ''
   useEffect(() => {
     planRef.current?.setPlan(planShown, sanitizeCandles(candles).length - 1)
   }, [planKey, planShown?.price, candles.length, candles.at(-1)?.time, chartKey, showSubPanes])
@@ -482,9 +498,9 @@ export function ChartPane({
   return (
     <div className="relative h-full w-full min-w-0 max-w-full overflow-hidden">
       <div ref={wrap} data-chart-pane="1" data-chart-sym={chartSym} data-page-pan={pagePan ? '1' : '0'} className="h-full w-full min-w-0 max-w-full overflow-hidden" />
-      {(planShown && planStatus) || (boxStatus && overlays.blackbox) ? (
+      {(overlays.plan && planStatus) || (boxStatus && overlays.blackbox) ? (
         <div data-box-status="1" className={`pointer-events-none absolute left-2 z-10 rounded-md bg-black/75 px-2 py-1 text-[11px] font-semibold leading-tight text-[#F3F6FA] ${expanded ? 'top-[calc(3rem+env(safe-area-inset-top))]' : 'top-12'}`}>
-          {planShown && planStatus ? <div data-plan-status="1">{planStatus}</div> : null}
+          {overlays.plan && planStatus ? <div data-plan-status="1">{planStatus}</div> : null}
           {boxStatus && overlays.blackbox ? <div className="mt-0.5 font-normal text-[#8A94A6]">{planShown ? 'Box: ' : ''}{boxStatus}</div> : null}
         </div>
       ) : null}

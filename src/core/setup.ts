@@ -1,5 +1,5 @@
 import type { Candle, Sym } from './events'
-import { atr, ema, lastFinite } from './math.ts'
+import { atr, ema, lastFinite, px } from './math.ts'
 import { buildLevels } from './levels.ts'
 import { buildOverlayModel } from './overlays.ts'
 import type { GateResult } from './gates'
@@ -70,7 +70,7 @@ export function classifyEntry(
     const posRisk = Math.abs(position.entry - position.sl)
     const posR = posRisk ? (position.side === 'LONG' ? mark - position.entry : position.entry - mark) / posRisk : 0
     const stopped = position.side === 'LONG' ? mark <= position.sl : mark >= position.sl
-    if (stopped) return { status: 'STOPPED', detail: `Stop ${position.sl.toFixed(2)} hit`, rMultiple: posR, finished: true }
+    if (stopped) return { status: 'STOPPED', detail: `Stop ${px(position.sl, 2)} hit`, rMultiple: posR, finished: true }
     if (hitTp && (setup.side === 'LONG' ? mark >= setup.tps[2] : mark <= setup.tps[2])) {
       return { status: 'TP HIT', detail: 'Final target reached', rMultiple: posR, finished: true }
     }
@@ -83,14 +83,14 @@ export function classifyEntry(
     }
   }
   if (hitSl || setup.state === 'INVALIDATED') {
-    return { status: 'INVALIDATED', detail: `Stop ${setup.sl.toFixed(2)} broke before entry`, rMultiple: runR, finished: true }
+    return { status: 'INVALIDATED', detail: `Stop ${px(setup.sl, 2)} broke before entry`, rMultiple: runR, finished: true }
   }
   const touched = Boolean(setup.touched)
-  if (touched && hitTp) return { status: 'TP HIT', detail: `TP1 ${setup.tps[0].toFixed(2)} reached`, rMultiple: runR, finished: true }
+  if (touched && hitTp) return { status: 'TP HIT', detail: `TP1 ${px(setup.tps[0], 2)} reached`, rMultiple: runR, finished: true }
   const blocked = inZone ? entryBlock(setup) : ''
   if (blocked) return { status: 'BLOCKED', detail: blocked, rMultiple: runR, finished: false }
   if (inZone) {
-    return { status: 'ENTRY OPEN', detail: `Entry still possible at $${zoneLow.toFixed(2)}–$${zoneHigh.toFixed(2)}`, rMultiple: runR, finished: false }
+    return { status: 'ENTRY OPEN', detail: `Entry still possible at $${px(zoneLow, 2)}–$${px(zoneHigh, 2)}`, rMultiple: runR, finished: false }
   }
   if (touched && runR >= 0.5) {
     return { status: "MISSED · DON'T CHASE", detail: `Price already ran ${runR.toFixed(2)}R toward TP1`, rMultiple: runR, finished: false }
@@ -99,7 +99,7 @@ export function classifyEntry(
   const distancePct = mark ? (Math.abs(trigger - mark) / mark) * 100 : setup.distancePct
   return {
     status: 'WAIT FOR ENTRY',
-    detail: `Trigger ${trigger.toFixed(2)} · ${distancePct.toFixed(2)}% away`,
+    detail: `Trigger ${px(trigger, 2)} · ${distancePct.toFixed(2)}% away`,
     rMultiple: runR,
     finished: false,
   }
@@ -185,7 +185,7 @@ function pickAnchor(candles: Candle[], mark: number, atrValue: number, prefer: '
         low: Math.min(low, high),
         high: Math.max(low, high),
         invalidation: side === 'LONG' ? sweep.price : sweep.price,
-        checklist: [`✓ Sweep reclaimed ${sweep.price.toFixed(1)}`, `✓ ${structure.kind} ${structure.side}`],
+        checklist: [`✓ Sweep reclaimed ${px(sweep.price, 1)}`, `✓ ${structure.kind} ${structure.side}`],
       }
     }
   }
@@ -195,16 +195,16 @@ function pickAnchor(candles: Candle[], mark: number, atrValue: number, prefer: '
   const takeLong = Boolean(buy) && (prefer === 'LONG' || (prefer !== 'SHORT' && buyDist <= sellDist))
   const takeShort = Boolean(sell) && !takeLong && prefer !== 'LONG'
   if (takeLong && buy) {
-    const checklist = [`✓ Fresh Buy Zone ${buy.bottom.toFixed(1)}–${buy.top.toFixed(1)}`]
-    if (bullGap) checklist.push(`✓ Bull FVG ${bullGap.bottom.toFixed(1)}–${bullGap.top.toFixed(1)}`)
-    if (support) checklist.push(`✓ ${support.label} ${support.price.toFixed(1)}`)
+    const checklist = [`✓ Fresh Buy Zone ${px(buy.bottom, 1)}–${px(buy.top, 1)}`]
+    if (bullGap) checklist.push(`✓ Bull FVG ${px(bullGap.bottom, 1)}–${px(bullGap.top, 1)}`)
+    if (support) checklist.push(`✓ ${support.label} ${px(support.price, 1)}`)
     if (bullPattern) checklist.push(`✓ ${pattern}`)
     return { side: 'LONG', playbook: 'Zone / FVG Pullback', low: buy.bottom, high: buy.top, invalidation: buy.bottom, checklist }
   }
   if (takeShort && sell) {
-    const checklist = [`✓ Fresh Sell Zone ${sell.bottom.toFixed(1)}–${sell.top.toFixed(1)}`]
-    if (bearGap) checklist.push(`✓ Bear FVG ${bearGap.bottom.toFixed(1)}–${bearGap.top.toFixed(1)}`)
-    if (resistance) checklist.push(`✓ ${resistance.label} ${resistance.price.toFixed(1)}`)
+    const checklist = [`✓ Fresh Sell Zone ${px(sell.bottom, 1)}–${px(sell.top, 1)}`]
+    if (bearGap) checklist.push(`✓ Bear FVG ${px(bearGap.bottom, 1)}–${px(bearGap.top, 1)}`)
+    if (resistance) checklist.push(`✓ ${resistance.label} ${px(resistance.price, 1)}`)
     if (bearPattern) checklist.push(`✓ ${pattern}`)
     return { side: 'SHORT', playbook: 'Zone / FVG Pullback', low: sell.bottom, high: sell.top, invalidation: sell.top, checklist }
   }
@@ -300,8 +300,8 @@ export function buildSetup(opts: {
       : !sprintOk
         ? 'Sprint Mode waits for Net R:R of at least 2.5R.'
         : active
-          ? `Trade is ACTIVE — enter now at ${entry.toFixed(2)}`
-          : `Wait for price to reach ${zoneLow.toFixed(2)}–${zoneHigh.toFixed(2)} (${distancePct.toFixed(2)}% away). Do not chase.`
+          ? `Trade is ACTIVE — enter now at ${px(entry, 2)}`
+          : `Wait for price to reach ${px(zoneLow, 2)}–${px(zoneHigh, 2)} (${distancePct.toFixed(2)}% away). Do not chase.`
   return {
     id: `${opts.sym}_${last.time}_${side}`,
     hash: '',
@@ -378,7 +378,7 @@ export function refreshLockedSetup(
     timing: active ? 'ACTIVE' : 'WAIT',
     distancePct,
     caution: active
-      ? `Trade is ACTIVE — enter now at ${mark.toFixed(2)}`
+      ? `Trade is ACTIVE — enter now at ${px(mark, 2)}`
       : inZone && blocked
         ? blocked
         : `Wait for price to reach ${Math.min(zone[0], zone[1]).toFixed(2)}–${Math.max(zone[0], zone[1]).toFixed(2)} (${distancePct.toFixed(2)}% away). Do not chase.`,

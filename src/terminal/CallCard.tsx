@@ -1,26 +1,25 @@
-import { CALL_STEP, PLAN_RISK, sizeFor, type Call, type Side } from '../core/call'
+import { sizeFor, type Call, type Side } from '../core/call'
 import { MIN_NEWEST, MIN_OLDER, type RuleTest } from '../core/guard'
 import { formatPrice } from '../venues/tfguard'
 
 export const sideWord = (side: Side) => (side === 'LONG' ? 'BUY' : 'SELL')
 
-/** True only for a fresh entry that the guard allows and that price has not already run through. */
-export function callIsOpen(call: Call | null, test: RuleTest | null, pause: string, guardOn: boolean, mark?: number): boolean {
-  if (!call || call.state !== 'SIGNAL') return false
-  if (guardOn && (test?.verdict !== 'PROVEN' || pause)) return false
-  return !pastStop(call, mark)
+export type CallStatus = 'NOW' | 'COME BACK' | 'WAITING' | 'LOCKED' | 'TOO LATE' | 'STOPPED OUT'
+
+/** Where a setup stands. NOW is the only go-ahead: proven rule, entry still valid, and price inside the zone. */
+export function callStatus(call: Call, test: RuleTest | null, pause: string, guardOn: boolean, mark?: number, now = Date.now()): CallStatus {
+  if (call.state !== 'WAITING') {
+    if (mark && (call.side === 'LONG' ? mark <= call.stop : mark >= call.stop)) return 'STOPPED OUT'
+    if (now >= (call.joinUntil ?? 0)) return 'TOO LATE'
+  }
+  if (guardOn && (test?.verdict !== 'PROVEN' || pause)) return 'LOCKED'
+  if (call.state === 'WAITING') return 'WAITING'
+  return mark && mark >= call.zone[0] && mark <= call.zone[1] ? 'NOW' : 'COME BACK'
 }
 
-function pastStop(call: Call, mark?: number): boolean {
-  return Boolean(mark && (call.side === 'LONG' ? mark <= call.stop : mark >= call.stop))
-}
-
-/** The short status on the chart and card. Only an allowed fresh entry reads as a go-ahead. */
-export function callStatus(call: Call, open: boolean, mark?: number): string {
-  if (open) return `${sideWord(call.side)} NOW`
-  if (call.state !== 'WAITING' && pastStop(call, mark)) return 'STOPPED OUT'
-  if (call.state === 'RUNNING') return 'ALREADY RUNNING'
-  return call.state === 'SIGNAL' ? 'LOCKED' : 'WAITING'
+export function statusText(call: Call, status: CallStatus): string {
+  if (status === 'NOW') return `${sideWord(call.side)} NOW`
+  return status === 'COME BACK' ? 'WAIT FOR ZONE' : status
 }
 
 const signed = (n: number) => `${n >= 0 ? '+' : ''}${n.toFixed(1)}R`
@@ -38,24 +37,12 @@ export function proofText(test: RuleTest): string {
   return `${trades} trades, ${signed(older.netR + newest.netR)} after fees${why ? `, ${why}` : ''}`
 }
 
-const GOAL = { start: 100, target: 10_000, days: 30 }
+const ACCOUNT = 100
 const usd = (n: number) => `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 const when = (t: number) => new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
+const tone = (side: Side) => (side === 'LONG' ? 'text-[#00F5A0]' : 'text-[#FF3B6B]')
 
-/** What $100 became over the whole test when each trade risked the same share, and the worst fall on the way. */
-export function growth(test: RuleTest, start: number, share: number): { end: number; worst: number } {
-  let end = start
-  let peak = start
-  let worst = 0
-  for (let i = 1; i < test.equity.length; i++) {
-    end *= 1 + share * (test.equity[i]! - test.equity[i - 1]!)
-    peak = Math.max(peak, end)
-    worst = Math.max(worst, 1 - end / peak)
-  }
-  return { end, worst }
-}
-
-export function CallCard({ sym, call, test, failed, pause, guardOn, mark, onUse }: {
+export function CallCard({ sym, call, test, failed, pause, guardOn, mark, riskPct, onUse }: {
   sym: string
   call: Call | null
   test: RuleTest | null
@@ -63,25 +50,36 @@ export function CallCard({ sym, call, test, failed, pause, guardOn, mark, onUse 
   pause: string
   guardOn: boolean
   mark?: number
+  riskPct: number
   onUse: (call: Call) => void
 }) {
-  const go = callIsOpen(call, test, pause, guardOn, mark)
-  const tone = go ? (call!.side === 'LONG' ? 'text-[#00F5A0]' : 'text-[#FF3B6B]') : 'text-[#FFB800]'
-  const title = failed && !call ? 'NO DATA' : !call ? 'THINKING…' : go ? `${sideWord(call.side)}${guardOn ? '' : ' · PRACTICE'}` : 'NO NEW TRADE'
+  const status = call ? callStatus(call, test, pause, guardOn, mark) : null
+  const go = status === 'NOW'
+  const title = failed && !call ? 'NO DATA' : !call ? 'THINKING…' : go ? `${sideWord(call.side)}${guardOn ? '' : ' · PRACTICE'}` : 'NO TRADE YET'
   const proof = {
     name: 'Proven on past prices',
     ok: test?.verdict === 'PROVEN' && !pause,
     detail: pause || (test ? proofText(test) : failed ? 'Could not load' : 'Testing…'),
   }
+  const price = (n: number) => formatPrice(sym, n)
+  const started = call && call.state !== 'WAITING'
+  const checks = !call ? [] : started
+    ? [
+        call.checks[0]!,
+        { name: `Entry confirmed ${when(call.since!)}`, ok: true, detail: '' },
+        { name: 'Entry still valid', ok: status !== 'TOO LATE' && status !== 'STOPPED OUT', detail: `Until ${when(call.joinUntil!)}` },
+        { name: 'Price inside the zone', ok: Boolean(mark && mark >= call.zone[0] && mark <= call.zone[1]), detail: mark ? price(mark) : '' },
+      ]
+    : call.checks
   return (
     <section data-call="1" className="rounded-2xl border border-white/20 bg-[#0B1220] p-3">
       <div className="flex items-center gap-2">
         <h2 className="text-sm font-semibold">Final answer</h2>
         <span className="text-[11px] text-[#8A94A6]">{sym} · all timeframes</span>
-        <span className={`ml-auto text-base font-bold ${tone}`}>{title}</span>
+        <span className={`ml-auto text-base font-bold ${go ? tone(call!.side) : 'text-[#FFB800]'}`}>{title}</span>
       </div>
       <ul className="mt-2 space-y-1">
-        {[...(call?.checks ?? []), proof].map((check) => (
+        {[...checks, proof].map((check) => (
           <li key={check.name} className="flex items-baseline gap-2 text-xs">
             <span aria-hidden="true" className={check.ok ? 'text-[#00F5A0]' : 'text-[#FF3B6B]'}>{check.ok ? '✓' : '✕'}</span>
             <span className="shrink-0">{check.name}<span className="sr-only">{check.ok ? ': yes' : ': no'}</span></span>
@@ -89,23 +87,29 @@ export function CallCard({ sym, call, test, failed, pause, guardOn, mark, onUse 
           </li>
         ))}
       </ul>
-      {call ? <Plan sym={sym} call={call} open={go} locked={!proof.ok && guardOn ? proof.detail : ''} mark={mark} onUse={() => onUse(call)} /> : null}
-      {test && test.equity.length > 1 ? <Record test={test} /> : null}
+      {call && status ? <Plan sym={sym} call={call} status={status} locked={proof.detail} mark={mark} riskPct={riskPct} winRate={test?.winRate ?? 0} onUse={() => onUse(call)} /> : null}
     </section>
   )
 }
 
-function Plan({ sym, call, open, locked, mark, onUse }: { sym: string; call: Call; open: boolean; locked: string; mark?: number; onUse: () => void }) {
+function Plan({ sym, call, status, locked, mark, riskPct, winRate, onUse }: { sym: string; call: Call; status: CallStatus; locked: string; mark?: number; riskPct: number; winRate: number; onUse: () => void }) {
   const price = (n: number) => formatPrice(sym, n)
   const word = sideWord(call.side)
   const long = call.side === 'LONG'
-  const status = callStatus(call, open, mark)
   const waiting = call.state === 'WAITING'
   const about = waiting ? 'about ' : ''
-  const size = sizeFor(GOAL.start, call.entry, call.stop, call.target)
-  const result = !waiting && mark ? ((mark - call.entry) * (long ? 1 : -1)) / Math.abs(call.entry - call.stop) : 0
+  const zone = `${price(call.zone[0])}–${price(call.zone[1])}`
+  const size = sizeFor(ACCOUNT, riskPct / 100, call.entry, call.stop, call.target)
+  const advice: Record<CallStatus, string> = {
+    NOW: `Price is in the ${word.toLowerCase()} zone. It can still lose: about ${Math.round((1 - winRate) * 10)} in 10 trades like this do.`,
+    'COME BACK': `Do not enter yet. Price must ${mark && mark > call.zone[1] ? 'drop' : 'rise'} into ${zone}.`,
+    WAITING: `Do not enter yet. ${call.waitingFor}.`,
+    LOCKED: `Do not enter. This coin is locked: ${locked}.`,
+    'TOO LATE': 'This entry is more than 3 days old. Wait for the next one.',
+    'STOPPED OUT': 'Price passed the stop. The next plan comes after this 4H candle closes.',
+  }
   const rows = [
-    [waiting ? `${word} near` : `${word} price`, about + price(call.entry)],
+    [`${word} zone`, about + zone],
     ['Stop (get out, small loss)', about + price(call.stop)],
     ['Big target', about + price(call.target)],
     ...(waiting ? [] : [[`Get out if a 4H candle closes ${long ? 'below' : 'above'}`, price(call.exitLine)]]),
@@ -113,16 +117,10 @@ function Plan({ sym, call, open, locked, mark, onUse }: { sym: string; call: Cal
   return (
     <div data-plan="1" className="mt-3 border-t border-white/10 pt-3">
       <div className="flex items-center gap-2">
-        <h3 className="text-sm font-semibold">{waiting ? 'Next plan' : 'This plan'}: <span className={long ? 'text-[#00F5A0]' : 'text-[#FF3B6B]'}>{word}</span></h3>
-        <span className={`ml-auto text-xs font-semibold ${open ? (long ? 'text-[#00F5A0]' : 'text-[#FF3B6B]') : 'text-[#FFB800]'}`}>{status}</span>
+        <h3 className="text-sm font-semibold">{waiting ? 'Next plan' : 'This plan'}: <span className={tone(call.side)}>{word}</span></h3>
+        <span className={`ml-auto text-xs font-semibold ${status === 'NOW' ? tone(call.side) : 'text-[#FFB800]'}`}>{statusText(call, status)}</span>
       </div>
-      <p className="mt-1 text-xs text-[#C5CCD8]">
-        {status === 'STOPPED OUT' ? 'Price passed the stop. The next plan comes after this 4H candle closes.'
-          : open ? 'Every check passed on the last 4H candle. It can still lose: about 7 in 10 trades like this do.'
-          : waiting ? `Do not enter yet. ${call.waitingFor}.`
-          : call.state === 'SIGNAL' ? `Do not enter. ${locked || 'The rule is locked'}.`
-          : `Started ${when(call.since!)}, now ${result >= 0 ? '+' : ''}${result.toFixed(1)}R. Do not chase it. Wait for the next one.`}
-      </p>
+      <p className="mt-1 text-xs text-[#C5CCD8]">{advice[status]}</p>
       <dl className="mt-2 space-y-1 text-xs">
         {rows.map(([name, value]) => (
           <div key={name} className="flex justify-between gap-3">
@@ -132,27 +130,9 @@ function Plan({ sym, call, open, locked, mark, onUse }: { sym: string; call: Cal
         ))}
       </dl>
       <p className="mt-2 text-xs text-[#C5CCD8]">
-        With a ${GOAL.start} account: position {usd(size.position)}. The stop is wide, so the position is small. Stop loses about {usd(size.loss)}, big target makes about {usd(size.gain)}.
+        With a ${ACCOUNT} account at {riskPct}% risk: position {usd(size.position)}. Stop loses about {usd(size.loss)}, big target makes about {usd(size.gain)}.
       </p>
-      {open ? <button className="mt-2 h-10 w-full rounded-xl bg-[#F3F6FA] text-sm font-semibold text-[#05070D]" onClick={onUse}>Fill paper ticket</button> : null}
-    </div>
-  )
-}
-
-/** What this rule really did, next to the goal, so the gap is plain. */
-function Record({ test }: { test: RuleTest }) {
-  const years = (test.candles * CALL_STEP) / (365.25 * 86_400_000)
-  const { end, worst } = growth(test, GOAL.start, PLAN_RISK)
-  const daily = ((GOAL.target / GOAL.start) ** (1 / GOAL.days) - 1) * 100
-  return (
-    <div data-goal="1" className="mt-3 border-t border-white/10 pt-3 text-xs">
-      <h3 className="text-sm font-semibold">What this rule really did</h3>
-      <p className="mt-1 text-[#C5CCD8]">
-        Last {years.toFixed(1)} years, risking {PLAN_RISK * 100}% a trade: {usd(GOAL.start)} became {usd(end)}. Worst fall on the way: {(worst * 100).toFixed(0)}%. It won {(test.winRate * 100).toFixed(0)}% of trades, and the average win was {test.payoff.toFixed(1)} times the average loss.
-      </p>
-      <p className="mt-1 text-[#8A94A6]">
-        ${GOAL.start} to ${GOAL.target.toLocaleString('en-US')} in {GOAL.days} days needs +{daily.toFixed(1)}% every day. Nothing tested here comes close. Practice with paper money.
-      </p>
+      {status === 'NOW' ? <button className="mt-2 h-10 w-full rounded-xl bg-[#F3F6FA] text-sm font-semibold text-[#05070D]" onClick={onUse}>Fill paper ticket</button> : null}
     </div>
   )
 }
