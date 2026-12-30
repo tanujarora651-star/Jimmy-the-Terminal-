@@ -19,11 +19,13 @@ import {
   type PaperBook,
 } from '../core/paper'
 import type { WalkForwardResult } from '../core/walkforward'
-import { candlesMatchTimeframe, enrichHistory, loadTickerStrip, loadVenue, type TickerQuote, type Timeframe, type VenueSnapshot } from '../venues/fetch'
+import { candlesMatchTimeframe, enrichHistory, loadHistory, loadTickerStrip, loadVenue, type TickerQuote, type Timeframe, type VenueSnapshot } from '../venues/fetch'
 import { candlesAreStale, formatPrice } from '../venues/tfguard'
 import { readCache, writeCache } from '../venues/cache'
 import { applyCandle, applyTrade, mergeCandles, startStreams } from '../venues/stream'
 import { ChartPane, type OverlayFlags } from './ChartPane'
+import { BlackBoxCard } from './BlackBoxCard'
+import { boxRecord, currentBox, type BoxRecord } from '../core/blackbox'
 import { ErrorBoundary } from '../components/ErrorBoundary'
 import { compoundPlan, loadHeadlines, macroRadar, runBots, type BotReport, type NewsHeadline } from '../core/intel'
 import { biasGauge, buildOverlayModel, nearest, timeframeBias } from '../core/overlays'
@@ -64,13 +66,13 @@ function loadSettings(): Settings {
   }
 }
 
-const OVERLAY_KEY = 'jimmy.overlays.v1'
+const OVERLAY_KEY = 'jimmy.overlays.v2'
 /** One alert per setup in this window, however often price crosses the edge of the zone. */
 const ALERT_COOLDOWN_MS = 5 * 60_000
 
 function loadOverlays(): OverlayFlags {
   const phone = window.innerWidth < 1024
-  const defaults: OverlayFlags = { zones: true, fvg: !phone, levels: true, trendlines: !phone, patterns: !phone, liquidity: false, volProfile: false, ema: false, setup: true }
+  const defaults: OverlayFlags = { blackbox: true, zones: !phone, fvg: !phone, levels: !phone, trendlines: !phone, patterns: !phone, liquidity: false, volProfile: false, ema: false, setup: true }
   try {
     return { ...defaults, ...(JSON.parse(localStorage.getItem(OVERLAY_KEY) || '{}') as Partial<OverlayFlags>) }
   } catch {
@@ -845,6 +847,59 @@ export default function TerminalApp() {
     void import('../core/walkforward').then((m) => setWf(m.walkForward(snap.candles, Date.now() % 1000)))
   }
 
+  const latestBox = useMemo(() => {
+    if (!snap || snap.sym !== sym || snap.tf !== tf || candlesAreStale(snap.candles, tf)) return null
+    return currentBox(snap.candles.slice(0, -1))
+  }, [barKey, sym, tf])
+
+  const [boxHistory, setBoxHistory] = useState<{ key: string; record: BoxRecord } | null>(null)
+  const [boxHistoryFailed, setBoxHistoryFailed] = useState('')
+  useEffect(() => {
+    let dead = false
+    const key = `${sym}:${tf}`
+    setBoxHistoryFailed('')
+    const timer = window.setTimeout(() => {
+      loadHistory(sym, tf)
+        .then((rows) => !dead && setBoxHistory({ key, record: boxRecord(rows) }))
+        .catch(() => !dead && setBoxHistoryFailed(key))
+    }, 1500)
+    return () => {
+      dead = true
+      window.clearTimeout(timer)
+    }
+  }, [sym, tf])
+
+  // Alert on the live touch, not when the candle closes later.
+  useEffect(() => {
+    const box = latestBox?.box
+    if (!box || box.state === 'FORMING' || latestBox?.outcome !== 'WAITING' || !snap?.live || snap.sym !== sym) return
+    const tapped = box.state === 'BUY' ? snap.last <= box.entry && snap.last > box.stop : snap.last >= box.entry && snap.last < box.stop
+    if (tapped) alertOnce(`box:${sym}:${tf}:${box.id}`, `Black Box ${box.state} tap: ${sym} ${tf} at ${formatPrice(sym, box.entry)}`, settings.chime)
+  }, [latestBox, snap?.last, snap?.live])
+
+  const goTo = (tab: (typeof MOBILE_TABS)[number]) => {
+    setMobileTab(tab)
+    window.scrollTo({ top: 0 })
+  }
+  const boxCard = (
+    <BlackBoxCard
+      sym={sym}
+      tf={tf}
+      box={latestBox?.box ?? null}
+      outcome={latestBox?.outcome ?? 'WAITING'}
+      mark={snap?.sym === sym ? snap.last : undefined}
+      record={boxHistory?.key === `${sym}:${tf}` ? boxHistory.record : null}
+      failed={boxHistoryFailed === `${sym}:${tf}`}
+      onUse={(box) => {
+        setTicketSide(box.state === 'BUY' ? 'LONG' : 'SHORT')
+        setTicketEntry(formatPrice(sym, snap?.last ?? box.entry))
+        setTicketSl(formatPrice(sym, box.stop))
+        setTicketTp(formatPrice(sym, box.target))
+        goTo('Trade')
+      }}
+    />
+  )
+
   const signals = SYMS.map((id) => scanner.find((row) => row.sym === id)).filter((row): row is SetupRecord => Boolean(row))
   const chartSetup = (() => {
     const selected = selectedSetupId ? scanner.find((row) => row.id === selectedSetupId && row.sym === sym && row.tf === tf) : null
@@ -857,10 +912,6 @@ export default function TerminalApp() {
     if (!mark) return true
     return !classifyEntry(row, mark, book.positions.find((p) => p.sym === row.sym) ?? null).finished
   })
-  const goTo = (tab: (typeof MOBILE_TABS)[number]) => {
-    setMobileTab(tab)
-    window.scrollTo({ top: 0 })
-  }
   const openActivePanel = (row: SetupRecord) => {
     switchMarket(row.sym, row.tf)
     // Lock the tapped setup in, so the chart shows these levels and not a freshly built one.
@@ -980,6 +1031,7 @@ export default function TerminalApp() {
             </div>
             {indicatorsOpen ? <IndicatorSheet overlays={overlays} setOverlays={setOverlays} showSub={showSub} setShowSub={setShowSub} /> : null}
             {chartBlock}
+            {boxCard}
             {activePanel}
             <PulseHud pulse={pulse} last={snap?.last} />
             <LiqHeatmap last={snap?.last} ladder={ladder} />
@@ -1059,6 +1111,7 @@ export default function TerminalApp() {
           </div>
         </div>
         <div className="space-y-3">
+          {boxCard}
           {activePanel}
           <BookPanel snap={snap} ladder={ladder} />
         </div>
@@ -1551,9 +1604,10 @@ function CompoundCard({ start, winRate, payoff, riskPct, leverage, equity }: { s
   )
 }
 
-const CLEAN_OVERLAYS: OverlayFlags = { zones: false, fvg: false, levels: false, trendlines: false, patterns: false, liquidity: false, volProfile: false, ema: false, setup: false }
-const PRO_OVERLAYS: OverlayFlags = { zones: true, fvg: true, levels: true, trendlines: true, patterns: true, liquidity: true, volProfile: true, ema: true, setup: true }
+const CLEAN_OVERLAYS: OverlayFlags = { blackbox: false, zones: false, fvg: false, levels: false, trendlines: false, patterns: false, liquidity: false, volProfile: false, ema: false, setup: false }
+const PRO_OVERLAYS: OverlayFlags = { blackbox: true, zones: true, fvg: true, levels: true, trendlines: true, patterns: true, liquidity: true, volProfile: true, ema: true, setup: true }
 const CHIP_KEYS: { key: keyof OverlayFlags; label: string }[] = [
+  { key: 'blackbox', label: 'Black Box' },
   { key: 'zones', label: 'Zones' },
   { key: 'fvg', label: 'FVG' },
   { key: 'levels', label: 'Levels' },

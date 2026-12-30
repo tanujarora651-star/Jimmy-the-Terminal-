@@ -13,6 +13,7 @@ import type { Candle } from '../core/events'
 import { nearest, type OverlayModel } from '../core/overlays'
 
 export interface OverlayDrawFlags {
+  blackbox: boolean
   zones: boolean
   fvg: boolean
   levels: boolean
@@ -24,6 +25,7 @@ export interface OverlayDrawFlags {
 }
 
 const EMPTY_FLAGS: OverlayDrawFlags = {
+  blackbox: false,
   zones: false,
   fvg: false,
   levels: false,
@@ -189,6 +191,54 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
         ctx.fill()
       }
 
+      if (flags.blackbox) {
+        this.owner.hits = []
+        const step = candles.length > 1 ? (xOf(candles[candles.length - 1]!.time) ?? 0) - (xOf(candles[candles.length - 2]!.time) ?? 0) : 0
+        for (const box of model.boxes) {
+          const x1 = xOf(box.from)
+          const x2 = xOf(box.to)
+          const y1 = yOf(box.top)
+          const y2 = yOf(box.bottom)
+          if (x1 == null || x2 == null || y1 == null || y2 == null) continue
+          const half = Math.max(3 * hpr, step / 2)
+          const h = Math.max(10 * vpr, Math.abs(y2 - y1))
+          const top = (y1 + y2) / 2 - h / 2
+          const color = box.state === 'BUY' ? '#00F5A0' : box.state === 'SELL' ? '#FF3B6B' : '#F3F6FA'
+          const picked = this.owner.pickedBox === box.id
+          const tapX = box.tapTime == null ? null : xOf(box.tapTime)
+          // The box stays in play until price comes back to it.
+          if (box.state !== 'FORMING') {
+            ctx.save()
+            ctx.globalAlpha = 0.55
+            ctx.fillStyle = '#000000'
+            ctx.strokeStyle = color
+            ctx.lineWidth = hpr
+            ctx.setLineDash([4 * hpr, 3 * hpr])
+            const right = tapX ?? width
+            ctx.fillRect(x2 + half, top, Math.max(0, right - x2 - half), h)
+            ctx.strokeRect(x2 + half, top, Math.max(0, right - x2 - half), h)
+            ctx.restore()
+          }
+          ctx.fillStyle = '#000000'
+          ctx.strokeStyle = '#FFFFFF'
+          ctx.lineWidth = (picked ? 3.5 : 2) * hpr
+          roundRect(ctx, x1 - half, top, x2 - x1 + half * 2, h, 2 * vpr)
+          ctx.fill()
+          ctx.stroke()
+          this.owner.hits.push({ id: box.id, left: (x1 - half) / hpr, right: (tapX ?? width) / hpr, top: top / vpr, bottom: (top + h) / vpr })
+          const edge = yOf(box.entry)
+          if (tapX != null && edge != null) {
+            ctx.fillStyle = color
+            ctx.strokeStyle = '#05070D'
+            ctx.lineWidth = 2 * hpr
+            ctx.beginPath()
+            ctx.arc(tapX, edge, 5 * hpr, 0, Math.PI * 2)
+            ctx.fill()
+            ctx.stroke()
+          }
+          pill(box.state === 'FORMING' ? 'BOX' : tapX != null ? `${box.state} TAP` : `${box.state} BOX`, tapX != null ? tapX - 24 * hpr : x1 - half, box.state === 'SELL' ? top - 13 * vpr : top + h + 13 * vpr, color)
+        }
+      }
       if (flags.zones) {
         for (const z of nearest(model.zones, (row) => (row.top + row.bottom) / 2, price, 2)) {
           const buy = z.kind === 'buy'
@@ -339,6 +389,9 @@ export class ChartOverlays implements ISeriesPrimitive<Time> {
   flags: OverlayDrawFlags = EMPTY_FLAGS
   candles: Candle[] = []
   labels: OverlayLabel[] = []
+  /** Where each black box was last drawn, in CSS pixels, so a finger tap can find it. */
+  hits: { id: string; left: number; right: number; top: number; bottom: number }[] = []
+  pickedBox = ''
   private readonly view = new OverlayView(this)
   private readonly labelView = new LabelView(this)
   private requestUpdate: (() => void) | null = null
@@ -365,6 +418,16 @@ export class ChartOverlays implements ISeriesPrimitive<Time> {
     this.flags = flags
     this.candles = candles
     if (!model) this.labels = []
+    this.requestUpdate?.()
+  }
+
+  boxAt(x: number, y: number): string {
+    if (!this.flags.blackbox) return ''
+    return [...this.hits].reverse().find((h) => x >= h.left - 10 && x <= h.right + 10 && y >= h.top - 18 && y <= h.bottom + 18)?.id ?? ''
+  }
+
+  pick(id: string): void {
+    this.pickedBox = id
     this.requestUpdate?.()
   }
 

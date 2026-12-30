@@ -204,6 +204,28 @@ export async function loadVenue(sym: Sym, tf: Timeframe = '15m'): Promise<VenueS
   return loadVision(sym, tf)
 }
 
+/** Older candles in pages, for measuring a rule on more history than the chart shows. */
+export async function loadHistory(sym: Sym, tf: Timeframe, pages = 4): Promise<Candle[]> {
+  const read = async (base: string, symbol: string) => {
+    const seen = new Map<number, Candle>()
+    let end = ''
+    for (let page = 0; page < pages; page++) {
+      const rows = parseBinanceKlines(await getJson<unknown>(`${base}/klines?symbol=${symbol}&interval=${tf}&limit=1000${end}`, 8000))
+      if (!rows.length) break
+      for (const row of rows) seen.set(row.time, row)
+      end = `&endTime=${rows[0]!.time - 1}`
+      if (rows.length < 1000) break
+    }
+    // The newest candle is still moving, so it is left out.
+    return [...seen.values()].sort((a, b) => a.time - b.time).slice(0, -1)
+  }
+  try {
+    return await read('https://www.binance.com/fapi/v1', SYMBOLS[sym].binance)
+  } catch {
+    return read('https://data-api.binance.vision/api/v3', SYMBOLS[sym].spot)
+  }
+}
+
 export async function loadTickerStrip(): Promise<TickerQuote[]> {
   const pairs: { sym: Sym; spot: string; perp: string }[] = [
     { sym: 'BTC', spot: 'BTCUSDT', perp: 'BTCUSDT' },

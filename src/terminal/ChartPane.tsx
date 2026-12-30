@@ -19,8 +19,10 @@ import { SetupZones } from '../components/SetupZones'
 import { ChartOverlays } from '../components/ChartOverlays'
 import { buildOverlayModel } from '../core/overlays'
 import { sanitizeCandles } from '../venues/bars'
+import { formatPrice } from '../venues/tfguard'
 
 export interface OverlayFlags {
+  blackbox: boolean
   zones: boolean
   fvg: boolean
   levels: boolean
@@ -77,6 +79,7 @@ export function ChartPane({
   const renderedTimesRef = useRef<Set<number>>(new Set())
   const oiSigRef = useRef('')
   const [resetTick, setResetTick] = useState(0)
+  const [picked, setPicked] = useState('')
   const showLatest = (chart: IChartApi, count: number) => {
     // 180 bars on a phone are about 1.5px wide each, so open on the most recent ones.
     if (window.innerWidth < 1024 && count > 70) chart.timeScale().setVisibleLogicalRange({ from: count - 64, to: count + 5 })
@@ -161,6 +164,11 @@ export function ChartPane({
     candleRef.current = candlesSeries
     zonesRef.current = zones
     overlayRef.current = overlaysPrim
+    chart.subscribeClick((ev) => {
+      if (!ev.point) return
+      const id = overlaysPrim.boxAt(ev.point.x, ev.point.y)
+      setPicked((now) => (id && id !== now ? id : ''))
+    })
     loadedKeyRef.current = ''
     oiSigRef.current = ''
     return () => {
@@ -289,6 +297,21 @@ export function ChartPane({
     }
   }, [chartKey, candles, cvd, oi, funding, showSubPanes])
 
+  // Tapping a black box shows its plan on the chart. Tapping again, or elsewhere, hides it.
+  const pickedBox = picked ? (overlayRef.current?.model?.boxes.find((box) => box.id === picked) ?? null) : null
+  useEffect(() => setPicked(''), [chartKey, showSubPanes])
+  useEffect(() => {
+    const series = candleRef.current
+    overlayRef.current?.pick(picked)
+    if (!series || !pickedBox || pickedBox.state === 'FORMING') return
+    const line = (price: number, color: string, title: string) => series.createPriceLine({ price, color, lineWidth: 2, axisLabelVisible: true, title })
+    const lines = [line(pickedBox.entry, '#F3F6FA', 'BOX'), line(pickedBox.stop, '#FF3B6B', 'BOX SL'), line(pickedBox.target, '#00F5A0', 'BOX TP')]
+    return () => {
+      if (candleRef.current !== series || !chartRef.current) return
+      for (const row of lines) series.removePriceLine(row)
+    }
+  }, [picked, showSubPanes])
+
   useEffect(() => {
     if (resetTick === 0) return
     if (chartRef.current) showLatest(chartRef.current, sanitizeCandles(candles).length)
@@ -360,7 +383,7 @@ export function ChartPane({
     const series = candleRef.current
     const clean = sanitizeCandles(candles)
     if (!series || !clean.length) return
-    for (const line of series.priceLines()) series.removePriceLine(line)
+    for (const line of series.priceLines()) if (!line.options().title.startsWith('BOX')) series.removePriceLine(line)
     const lastClose = clean[clean.length - 1]?.close ?? 0
     const fits = (row: SetupRecord) => lastClose > 0 && row.sym === chartSym && [row.entry, row.sl, row.tps[0]].every((price) => Math.abs(price - lastClose) / lastClose <= 0.2)
     if (overlays.setup && setup && fits(setup)) {
@@ -415,6 +438,21 @@ export function ChartPane({
   return (
     <div className="relative h-full w-full min-w-0 max-w-full overflow-hidden">
       <div ref={wrap} data-chart-pane="1" data-chart-sym={chartSym} data-page-pan={pagePan ? '1' : '0'} className="h-full w-full min-w-0 max-w-full overflow-hidden" />
+      {pickedBox ? (
+        <div data-box-popup="1" className="pointer-events-none absolute inset-x-2 bottom-9 z-20 rounded-xl border border-white/20 bg-black/90 px-3 py-2 text-xs">
+          <div className="flex justify-between font-semibold">
+            <span className={pickedBox.state === 'BUY' ? 'text-[#00F5A0]' : pickedBox.state === 'SELL' ? 'text-[#FF3B6B]' : ''}>{pickedBox.state === 'FORMING' ? 'Box forming' : `${pickedBox.state} on tap`}</span>
+            <span className="text-[#8A94A6]">{pickedBox.state === 'FORMING' ? 'No breakout yet' : pickedBox.tapTime ? 'Tapped' : 'Waiting for tap'}</span>
+          </div>
+          {pickedBox.state === 'FORMING' ? null : (
+            <div className="num mt-1 flex justify-between text-[11px]">
+              <span>Entry {formatPrice(chartSym, pickedBox.entry)}</span>
+              <span>SL {formatPrice(chartSym, pickedBox.stop)}</span>
+              <span>TP {formatPrice(chartSym, pickedBox.target)}</span>
+            </div>
+          )}
+        </div>
+      ) : null}
       <div className={`absolute left-2 z-10 flex gap-1 ${expanded ? 'top-[calc(0.5rem+env(safe-area-inset-top))]' : 'top-2'}`} data-chart-toolbar="1">
         <button className="glass h-8 w-8 rounded-full text-[14px] text-[#F3F6FA]" onClick={() => zoomChart(chartRef.current, 1.25)} aria-label="Zoom out">−</button>
         <button className="glass h-8 w-8 rounded-full text-[14px] text-[#F3F6FA]" onClick={() => zoomChart(chartRef.current, 0.75)} aria-label="Zoom in">+</button>
