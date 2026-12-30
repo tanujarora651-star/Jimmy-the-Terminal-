@@ -25,6 +25,8 @@ import { readCache, writeCache } from '../venues/cache'
 import { applyCandle, applyTrade, mergeCandles, startStreams } from '../venues/stream'
 import { ChartPane, type OverlayFlags } from './ChartPane'
 import { BlackBoxCard, headline, isTouching } from './BlackBoxCard'
+import { CallCard, callIsOpen } from './CallCard'
+import { CALL_STEP, type Call } from '../core/call'
 import { guardMessage, MoneyGuardCard } from './MoneyGuardCard'
 import { currentBox, type BlackBox, type BoxOutcome } from '../core/blackbox'
 import { ErrorBoundary } from '../components/ErrorBoundary'
@@ -68,13 +70,13 @@ function loadSettings(): Settings {
   }
 }
 
-const OVERLAY_KEY = 'jimmy.overlays.v2'
+const OVERLAY_KEY = 'jimmy.overlays.v3'
 /** One alert per setup in this window, however often price crosses the edge of the zone. */
 const ALERT_COOLDOWN_MS = 5 * 60_000
 
 function loadOverlays(): OverlayFlags {
   const phone = window.innerWidth < 1024
-  const defaults: OverlayFlags = { blackbox: true, zones: !phone, fvg: !phone, levels: !phone, trendlines: !phone, patterns: !phone, liquidity: false, volProfile: false, ema: false, setup: true }
+  const defaults: OverlayFlags = { blackbox: true, zones: !phone, fvg: !phone, levels: !phone, trendlines: !phone, patterns: !phone, liquidity: false, volProfile: false, ema: false, setup: false }
   try {
     return { ...defaults, ...(JSON.parse(localStorage.getItem(OVERLAY_KEY) || '{}') as Partial<OverlayFlags>) }
   } catch {
@@ -919,6 +921,80 @@ export default function TerminalApp() {
     />
   )
 
+  const [calls, setCalls] = useState<Partial<Record<Sym, { call: Call | null; test: RuleTest | null }>>>({})
+  const [callFailed, setCallFailed] = useState('')
+  // The answer always comes from the same 15m, 1H and 4H candles, so it does not depend on the chart being viewed.
+  useEffect(() => {
+    let dead = false
+    let tested = false
+    let worker: Worker | null = null
+    let timer = 0
+    const think = () => {
+      loadHistory(sym, '15m')
+        .then((candles) => {
+          if (dead) return
+          worker ??= new Worker(new URL('../workers/call.worker.ts', import.meta.url), { type: 'module' })
+          worker.onmessage = (ev: MessageEvent<{ sym: Sym; call: Call | null; test: RuleTest | null }>) => {
+            if (dead) return
+            tested = tested || Boolean(ev.data.test)
+            setCallFailed('')
+            setCalls((prev) => ({ ...prev, [ev.data.sym]: { call: ev.data.call, test: ev.data.test ?? prev[ev.data.sym]?.test ?? null } }))
+          }
+          worker.onerror = () => setCallFailed(sym)
+          worker.postMessage({ sym, candles, test: !tested })
+        })
+        .catch(() => !dead && setCallFailed(sym))
+        .finally(() => {
+          if (dead) return
+          // Think again just after the next 15-minute candle closes.
+          timer = window.setTimeout(think, CALL_STEP - (Date.now() % CALL_STEP) + 4000)
+        })
+    }
+    const first = window.setTimeout(think, 600)
+    // Timers sleep with the phone, so an old answer is renewed as soon as the app is opened again.
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return
+      window.clearTimeout(timer)
+      timer = window.setTimeout(think, 300)
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      dead = true
+      window.clearTimeout(first)
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+      worker?.terminate()
+    }
+  }, [sym])
+
+  const rawCall = calls[sym]?.call ?? null
+  // An answer more than one candle old is not an answer.
+  const freshCall = rawCall && Date.now() - rawCall.decidedAt < CALL_STEP * 1.5 ? rawCall : null
+  const callTest = calls[sym]?.test ?? null
+  useEffect(() => {
+    if (!freshCall?.setup || !callIsOpen(freshCall, callTest, pause, settings.guard) || !settings.guard) return
+    alertOnce(`call:${sym}:${freshCall.setup.id}`, `Final answer: ${sym} ${freshCall.side}`, settings.chime)
+  }, [freshCall, callTest])
+
+  const callCard = (
+    <CallCard
+      sym={sym}
+      call={freshCall}
+      test={callTest}
+      failed={callFailed === sym}
+      pause={pause}
+      guardOn={settings.guard}
+      mark={snap?.sym === sym ? snap.last : undefined}
+      onUse={(call) => {
+        setTicketSide(call.side!)
+        setTicketEntry(formatPrice(sym, snap?.last ?? call.setup!.entry))
+        setTicketSl(formatPrice(sym, call.setup!.sl))
+        setTicketTp(formatPrice(sym, call.setup!.tps[0]))
+        goTo('Trade')
+      }}
+    />
+  )
+
   const guardCard = (
     <MoneyGuardCard
       sym={sym}
@@ -1065,6 +1141,7 @@ export default function TerminalApp() {
             </div>
             {indicatorsOpen ? <IndicatorSheet overlays={overlays} setOverlays={setOverlays} showSub={showSub} setShowSub={setShowSub} /> : null}
             {chartBlock}
+            {callCard}
             {guardCard}
             {boxCard}
             {activePanel}
@@ -1146,6 +1223,7 @@ export default function TerminalApp() {
           </div>
         </div>
         <div className="space-y-3">
+          {callCard}
           {guardCard}
           {boxCard}
           {activePanel}
@@ -1260,11 +1338,12 @@ function ActiveSetupsPanel({
   return (
     <section data-active-setups="1" className="glass rounded-2xl p-3">
       <div className="mb-2 flex items-center gap-2">
-        <h2 className="text-sm font-semibold">Active Setups</h2>
+        <h2 className="text-sm font-semibold">Ideas from single charts</h2>
         <button className={`ml-auto rounded-full px-2 py-1 text-[11px] ${showAll ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#171E2B] text-[#8A94A6]'}`} onClick={() => onShowAll(!showAll)}>
           Show all on chart
         </button>
       </div>
+      <p className="mb-2 text-[11px] text-[#8A94A6]">Each looks at one timeframe only, so they can disagree. The final answer above weighs them together.</p>
       <div className="space-y-2">
         {rows.map((row) => {
           const mark = markFor(row.sym)
