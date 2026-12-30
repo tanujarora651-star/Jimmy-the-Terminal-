@@ -1,9 +1,9 @@
-import { TAP_WINDOW, type BlackBox, type BoxOutcome, type TapRate } from '../core/blackbox'
+import type { BlackBox, BoxOutcome } from '../core/blackbox'
 import type { RuleTest } from '../core/guard'
 import { formatPrice } from '../venues/tfguard'
 
 export function headline(box: BlackBox | null, outcome: BoxOutcome, touching: boolean, locked: boolean): { text: string; tone: string; detail: string } {
-  if (!box) return { text: 'NO BOX', tone: 'text-[#8A94A6]', detail: 'Price is not waiting to return to any area it turned at before.' }
+  if (!box) return { text: 'NO BOX', tone: 'text-[#8A94A6]', detail: 'No two zones overlap near price on this chart.' }
   const tone = box.state === 'BUY' ? 'text-[#00F5A0]' : 'text-[#FF3B6B]'
   const tapped = outcome === 'OPEN' || (outcome === 'WAITING' && touching)
   if (tapped && locked) return { text: 'TAPPED · LOCKED', tone: 'text-[#FFB800]', detail: 'Price tapped the box, but do not enter. This rule has not made money here.' }
@@ -17,14 +17,13 @@ export function isTouching(box: BlackBox | null, mark?: number): boolean {
   return Boolean(box && mark && (box.state === 'BUY' ? mark <= box.entry && mark > box.stop : mark >= box.entry && mark < box.stop))
 }
 
-export function BlackBoxCard({ sym, tf, box, outcome, mark, test, taps, failed, blocked, onUse }: {
+export function BlackBoxCard({ sym, tf, box, outcome, mark, test, failed, blocked, onUse }: {
   sym: string
   tf: string
   box: BlackBox | null
   outcome: BoxOutcome
   mark?: number
   test: RuleTest | null
-  taps: TapRate | null
   failed: boolean
   blocked: string
   onUse: (box: BlackBox) => void
@@ -48,7 +47,7 @@ export function BlackBoxCard({ sym, tf, box, outcome, mark, test, taps, failed, 
       <p className="mt-1 text-xs text-[#8A94A6]">{view.detail}</p>
       {live ? (
         <p className="num mt-1 text-[11px] text-[#8A94A6]">
-          Box {formatPrice(sym, live.bottom)}–{formatPrice(sym, live.top)}: price turned here {live.turns.length} times
+          Box {formatPrice(sym, live.bottom)}–{formatPrice(sym, live.top)}: {live.zones.map((zone) => zone.kind).join(' + ')} overlap
         </p>
       ) : null}
       {live ? (
@@ -67,16 +66,10 @@ export function BlackBoxCard({ sym, tf, box, outcome, mark, test, taps, failed, 
         </>
       ) : null}
       <div className="mt-2 border-t border-white/10 pt-2 text-xs" data-box-record="1">
-        {taps && taps.boxes ? (
-          <p className="mb-2 text-xs">
-            Price came back to <span className="num font-semibold text-[#F3F6FA]">{((taps.tapped / taps.boxes) * 100).toFixed(0)}%</span> of {taps.boxes} past boxes within {TAP_WINDOW} candles.{' '}
-            <span className="text-[#8A94A6]">Any level at the same distance: {((taps.random / taps.boxes) * 100).toFixed(0)}%.</span>
-          </p>
-        ) : null}
         {test ? (
           <>
             <div className="num flex flex-wrap gap-x-3">
-              <span>Trading the tap: {trades} trades</span>
+              <span>{trades} past taps</span>
               <span>{(test.winRate * 100).toFixed(0)}% won</span>
               <span className={net > 0 ? 'text-[#00F5A0]' : 'text-[#FF3B6B]'}>{net >= 0 ? '+' : ''}{net.toFixed(1)}R after fees</span>
             </div>
