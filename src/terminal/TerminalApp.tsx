@@ -26,7 +26,7 @@ import { applyCandle, applyTrade, mergeCandles, startStreams } from '../venues/s
 import { ChartPane, type OverlayFlags } from './ChartPane'
 import { BlackBoxCard, headline, isTouching } from './BlackBoxCard'
 import { guardMessage, MoneyGuardCard } from './MoneyGuardCard'
-import { currentBox, type BlackBox, type BoxOutcome } from '../core/blackbox'
+import { currentBox, type BlackBox, type BoxOutcome, type TapRate } from '../core/blackbox'
 import { ErrorBoundary } from '../components/ErrorBoundary'
 import { compoundPlan, loadHeadlines, macroRadar, runBots, type BotReport, type NewsHeadline } from '../core/intel'
 import { biasGauge, buildOverlayModel, nearest, timeframeBias } from '../core/overlays'
@@ -97,7 +97,7 @@ export default function TerminalApp() {
   const [mobileTab, setMobileTab] = useState<(typeof MOBILE_TABS)[number]>('Chart')
   const [deskTab, setDeskTab] = useState<(typeof DESK_TABS)[number]>('Signals Scanner')
   const [posView, setPosView] = useState<'Open' | 'History' | 'Performance'>('Open')
-  const [tests, setTests] = useState<Record<string, { setups: RuleTest; box: RuleTest }>>({})
+  const [tests, setTests] = useState<Record<string, { setups: RuleTest; box: RuleTest; taps: TapRate }>>({})
   const [testFailed, setTestFailed] = useState('')
   const [testRun, setTestRun] = useState(0)
   const wf = tests[`${sym}:${tf}`]?.setups ?? null
@@ -491,8 +491,8 @@ export default function TerminalApp() {
         .then((candles) => {
           if (dead) return
           worker = new Worker(new URL('../workers/backtest.worker.ts', import.meta.url), { type: 'module' })
-          worker.onmessage = (ev: MessageEvent<{ key: string; setups: RuleTest; box: RuleTest }>) => {
-            setTests((prev) => ({ ...prev, [ev.data.key]: { setups: ev.data.setups, box: ev.data.box } }))
+          worker.onmessage = (ev: MessageEvent<{ key: string; setups: RuleTest; box: RuleTest; taps: TapRate }>) => {
+            setTests((prev) => ({ ...prev, [ev.data.key]: { setups: ev.data.setups, box: ev.data.box, taps: ev.data.taps } }))
             worker?.terminate()
           }
           worker.onerror = () => setTestFailed(key)
@@ -907,6 +907,7 @@ export default function TerminalApp() {
       outcome={latestBox?.outcome ?? 'WAITING'}
       mark={snap?.sym === sym ? snap.last : undefined}
       test={tests[`${sym}:${tf}`]?.box ?? null}
+      taps={tests[`${sym}:${tf}`]?.taps ?? null}
       failed={testFailed === `${sym}:${tf}`}
       blocked={guardBlock('box', sym, tf)}
       onUse={(box) => {
