@@ -272,14 +272,14 @@ export function makeCall(rows: Candle[], rule: Rule, trend?: Candle[]): Call | n
     since: from == null ? null : rows[from]!.time + rule.step,
     joinUntil: open ? rows[open.at]!.time + rule.step * (1 + rule.join) : order ? rows[order.at]!.time + rule.step * (1 + rule.orderFor!) : null,
     checks: [
-      big ? { name: `4H and ${rule.candle} trends agree`, ok: agree, detail: `4H ${word(up)}, ${rule.candle} ${word(own)}` } : { name: '4H trend', ok: true, detail: word(up) },
+      big ? { name: `Long-term lines agree`, ok: agree, detail: `4H ${word(up)}, ${rule.candle} ${word(own)}` } : { name: '4H trend', ok: true, detail: word(up) },
       ...(scalp ? [] : [{ name: 'Price back at the trend line', ok: touched, detail: `Line ${n(line)}` }]),
       scalp
         ? { name: `15m close just ${beside} the trend line`, ok: Boolean(order), detail: `Line ${n(line)}` }
         : { name: `${rule.candle} close back ${beside} the line`, ok: touched && closed, detail: `Closed ${n(last.close)}` },
     ],
     waitingFor: !agree
-      ? `The ${rule.candle} trend must turn ${word(up).toLowerCase()} like the 4H trend`
+      ? `The ${rule.candle} long-term line must turn ${word(up).toLowerCase()} like the 4H one`
       : scalp && closed
         ? `Price has moved too far from the trend line at ${n(line)}. Let it come closer`
         : closed
