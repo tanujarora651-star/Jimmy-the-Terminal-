@@ -16,6 +16,7 @@ export interface Zone {
   /** First candle at which the zone is known. */
   known: number
   kind: string
+  scale: 'chart' | 'higher'
 }
 
 export interface BlackBox {
@@ -50,8 +51,9 @@ const HOUR = 3_600_000
 const NEXT_UP: Record<number, number> = { 60_000: 5 * 60_000, 300_000: 15 * 60_000, 900_000: HOUR, [HOUR]: 4 * HOUR, [4 * HOUR]: 24 * HOUR }
 
 /** Imbalances and order blocks left by a strong candle. */
-function findZones(rows: Candle[], label: string, knownAt: (index: number) => number): Zone[] {
+function findZones(rows: Candle[], scale: Zone['scale'], knownAt: (index: number) => number): Zone[] {
   const out: Zone[] = []
+  const label = scale === 'higher' ? 'higher ' : ''
   const ranges = atr(rows, 14)
   for (let i = 15; i < rows.length; i++) {
     const a = ranges[i - 1]!
@@ -64,13 +66,13 @@ function findZones(rows: Candle[], label: string, knownAt: (index: number) => nu
     if (after) {
       const top = side > 0 ? after.low : before.low
       const bottom = side > 0 ? before.high : after.high
-      if (top - bottom >= a * 0.2) out.push({ side, top, bottom, from: push.time, known: knownAt(i + 1), kind: `${label}gap` })
+      if (top - bottom >= a * 0.2) out.push({ side, top, bottom, from: push.time, known: knownAt(i + 1), kind: `${label}gap`, scale })
     }
     // The last candle against the move, once the move has closed beyond it.
     for (let j = i - 1; j >= i - 3 && j >= 0; j--) {
       const c = rows[j]!
       if ((c.close - c.open) * side >= 0) continue
-      if (side > 0 ? push.close > c.high : push.close < c.low) out.push({ side, top: c.high, bottom: c.low, from: c.time, known: knownAt(i), kind: `${label}order block` })
+      if (side > 0 ? push.close > c.high : push.close < c.low) out.push({ side, top: c.high, bottom: c.low, from: c.time, known: knownAt(i), kind: `${label}order block`, scale })
       break
     }
   }
@@ -105,11 +107,11 @@ function higherZones(candles: Candle[]): Zone[] {
     doneIndex.shift()
   }
   if (rows.length && doneIndex[rows.length - 1] == null) rows.pop()
-  return findZones(rows, 'higher ', (i) => doneIndex[i]!)
+  return findZones(rows, 'higher', (i) => doneIndex[i]!)
 }
 
 export function detectBlackBoxes(candles: Candle[]): BlackBox[] {
-  const zones = [...findZones(candles, '', (i) => i), ...higherZones(candles)].sort((x, y) => x.known - y.known || x.from - y.from || x.kind.localeCompare(y.kind))
+  const zones = [...findZones(candles, 'chart', (i) => i), ...higherZones(candles)].sort((x, y) => x.known - y.known || x.from - y.from || x.kind.localeCompare(y.kind))
   const ranges = atr(candles, 14)
   const out: BlackBox[] = []
   let live: Zone[] = []
@@ -129,35 +131,44 @@ export function detectBlackBoxes(candles: Candle[]): BlackBox[] {
     while (next < zones.length && zones[next]!.known <= i) {
       const zone = zones[next++]!
       if (zone.known < i || (zone.side > 0 ? c.close < zone.bottom : c.close > zone.top)) continue
+      const buy = zone.side > 0
+      const state = buy ? 'BUY' : 'SELL'
+      // Of all the zones this one crosses, take the overlap whose edge is nearest to price.
+      let best: { top: number; bottom: number; other: Zone } | null = null
       for (const other of live) {
-        if (other.side !== zone.side || other.from === zone.from) continue
+        if (other.side !== zone.side) continue
+        // The same candle can leave a zone on both timeframes. On one timeframe that would be a single zone counted twice.
+        if (other.from === zone.from && other.scale === zone.scale) continue
         const top = Math.min(zone.top, other.top)
         const bottom = Math.max(zone.bottom, other.bottom)
         if (top - bottom < a * 0.15) continue
-        const buy = zone.side > 0
         // Price must be away from the box, or there is nothing to wait for.
         if (buy ? c.close <= top : c.close >= bottom) continue
-        const waiting = out.some((b) => b.tapIndex == null && i - b.signalIndex <= TAP_WINDOW && b.state === (buy ? 'BUY' : 'SELL') && Math.min(b.top, top) > Math.max(b.bottom, bottom))
-        if (waiting) continue
-        const entry = buy ? top : bottom
-        const risk = Math.max(top - bottom + a * 0.05, entry * MIN_RISK)
-        const stop = buy ? entry - risk : entry + risk
-        out.push({
-          id: `${c.time}:${buy ? 'B' : 'S'}:${top}:${bottom}`,
-          state: buy ? 'BUY' : 'SELL',
-          top,
-          bottom,
-          from: Math.max(zone.from, other.from),
-          zones: [other, zone],
-          signalTime: c.time,
-          signalIndex: i,
-          tapTime: null,
-          tapIndex: null,
-          entry,
-          stop,
-          target: entry + (entry - stop) * REWARD,
-        })
-        break
+        if (!best || (buy ? top > best.top : bottom < best.bottom)) best = { top, bottom, other }
+      }
+      if (best) {
+        const { top, bottom, other } = best
+        const waiting = out.some((b) => b.tapIndex == null && i - b.signalIndex <= TAP_WINDOW && b.state === state && Math.min(b.top, top) - Math.max(b.bottom, bottom) > (top - bottom) * 0.5)
+        if (!waiting) {
+          const entry = buy ? top : bottom
+          const risk = Math.max(top - bottom + a * 0.05, entry * MIN_RISK)
+          const stop = buy ? entry - risk : entry + risk
+          out.push({
+            id: `${c.time}:${state}:${top}:${bottom}`,
+            state,
+            top,
+            bottom,
+            from: Math.max(zone.from, other.from),
+            zones: [other, zone],
+            signalTime: c.time,
+            signalIndex: i,
+            tapTime: null,
+            tapIndex: null,
+            entry,
+            stop,
+            target: entry + (entry - stop) * REWARD,
+          })
+        }
       }
       live.push(zone)
     }
@@ -187,14 +198,15 @@ export function boxOutcome(box: BlackBox, candles: Candle[]): { outcome: BoxOutc
   return { outcome: 'TIMEOUT', r: ((candles[last]!.close - box.entry) * (buy ? 1 : -1)) / risk - cost, endIndex: last }
 }
 
-/** Boxes worth drawing: the active one, those waiting for a tap nearest to price, then the newest finished one. */
+/** Boxes worth drawing: the active one, then the nearest one waiting below price and above it. */
 export function boxesInPlay(candles: Candle[]): { box: BlackBox; outcome: BoxOutcome }[] {
   const price = candles.at(-1)?.close ?? 0
   const rows = detectBlackBoxes(candles).map((box) => ({ box, outcome: boxOutcome(box, candles).outcome })).reverse()
-  const open = rows.filter((r) => r.outcome === 'OPEN').slice(0, 1)
-  const waiting = rows.filter((r) => r.outcome === 'WAITING').sort((x, y) => Math.abs(x.box.entry - price) - Math.abs(y.box.entry - price))
-  const done = rows.filter((r) => r.outcome !== 'OPEN' && r.outcome !== 'WAITING').slice(0, 1)
-  return [...open, ...waiting.slice(0, 2), ...(open.length || waiting.length ? [] : done)]
+  const distance = (r: { box: BlackBox }) => Math.abs(r.box.entry - price)
+  const nearest = (state: BlackBox['state']) => rows.filter((r) => r.outcome === 'WAITING' && r.box.state === state).sort((x, y) => distance(x) - distance(y)).slice(0, 1)
+  // An active box stays on the chart until its plan ends, but only the latest one.
+  const active = rows.filter((r) => r.outcome === 'OPEN').slice(0, 1)
+  return [...active, ...[...nearest('BUY'), ...nearest('SELL')].sort((x, y) => distance(x) - distance(y))]
 }
 
 export function currentBox(candles: Candle[]): { box: BlackBox; outcome: BoxOutcome } | null {

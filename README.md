@@ -110,7 +110,7 @@ Markets can gap through stops. Leverage can liquidate an account. Past or simula
 
 ## Black Box
 
-The Black Box is the overlap of two demand zones (buy) or two supply zones (sell). Zones are price gaps and order blocks left by a strong candle, on the chart's timeframe and the next one up. The plan is **not active** until price comes back and taps the box. Entry is the near edge, the stop is just past the far edge and the target is 2R. Boxes are built from closed candles in order, so they do not change after they appear.
+The Black Box is the overlap of two demand zones (buy) or two supply zones (sell). Zones are price gaps and order blocks left by a strong candle, on the chart's timeframe and the next one up. When a zone crosses several others, the overlap nearest price is used. The plan is **not active** until price comes back and taps the box. Entry is the near edge, the stop is just past the far edge and the target is 2R. Boxes are built from closed candles in order, so they do not change after they appear.
 
 These are Jimmy's own rules, inferred from how such boxes are commonly drawn, and not a copy of anyone's indicator.
 
