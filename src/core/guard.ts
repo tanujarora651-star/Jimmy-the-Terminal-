@@ -162,11 +162,12 @@ export function testSetups(rows: Candle[], tf: Timeframe): RuleTest {
 }
 
 export function testBlackBox(rows: Candle[]): RuleTest {
-  // Boxes read only closed candles and never change after their breakout, so one pass is safe.
-  const byIndex = new Map(detectBlackBoxes(rows).filter((b) => b.signalIndex != null).map((b) => [b.signalIndex!, b]))
+  // The order rests at the edge of the box, so it is placed on the candle before the tap that fills it.
+  // Boxes read only closed candles in order, so one pass is safe.
+  const byTap = new Map(detectBlackBoxes(rows).filter((b) => b.tapIndex != null).map((b) => [b.tapIndex! - 1, b]))
   return testRule(rows, 14, (i) => {
-    const box = byIndex.get(i)
-    return box ? { side: box.state === 'BUY' ? 1 : -1, entry: box.entry, stop: box.stop, target: box.target, wait: 48 } : null
+    const box = byTap.get(i)
+    return box ? { side: box.state === 'BUY' ? 1 : -1, entry: box.entry, stop: box.stop, target: box.target, wait: 1 } : null
   })
 }
 

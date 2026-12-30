@@ -2,23 +2,31 @@ import type { Candle } from './events'
 import { atr } from './math.ts'
 
 /**
- * Black Box: at least three tight, overlapping candles, then a strong candle that closes outside them,
- * then the tap: price comes back and touches the box. The tap is the entry.
- * This is Jimmy's own rule set. It only ever reads closed candles, so a finished box never changes.
+ * Black Box: the overlap of two demand zones (buy) or two supply zones (sell).
+ * The plan is not active until price comes back and taps the box. The stop sits just past the far side.
+ * Zones come from this timeframe and the next one up. Everything is read from closed candles, in order,
+ * so a box never changes after it appears.
  */
-export interface BlackBox {
-  id: string
-  /** First and last candle of the tight cluster. */
-  from: number
-  to: number
-  /** The price band every candle in the cluster shares. */
+export interface Zone {
+  side: 1 | -1
   top: number
   bottom: number
-  high: number
-  low: number
-  state: 'FORMING' | 'BUY' | 'SELL'
-  signalTime: number | null
-  signalIndex: number | null
+  /** Where the zone starts on the chart. */
+  from: number
+  /** First candle at which the zone is known. */
+  known: number
+  kind: string
+}
+
+export interface BlackBox {
+  id: string
+  state: 'BUY' | 'SELL'
+  top: number
+  bottom: number
+  from: number
+  zones: [Zone, Zone]
+  signalTime: number
+  signalIndex: number
   tapTime: number | null
   tapIndex: number | null
   entry: number
@@ -26,116 +34,148 @@ export interface BlackBox {
   target: number
 }
 
-const MIN_BARS = 3
-const MAX_BARS = 10
+export type BoxOutcome = 'WAITING' | 'MISSED' | 'OPEN' | 'WIN' | 'LOSS' | 'TIMEOUT'
+
 const REWARD = 2
-const MAX_HOLD = 48
+const MAX_HOLD = 96
 /** How many candles price has to come back to the box. */
-const TAP_WINDOW = 48
+const TAP_WINDOW = 96
+const ZONE_LIFE = 200
 /** A stop closer than this is mostly fees and noise. */
 const MIN_RISK = 0.0025
 /** Taker fee and slippage, in and out. */
 const ROUND_TRIP_COST = 0.0012
 
-export function detectBlackBoxes(candles: Candle[]): BlackBox[] {
-  const out: BlackBox[] = []
-  const ranges = atr(candles, 14)
-  let i = 14
-  while (i + MIN_BARS <= candles.length) {
+const HOUR = 3_600_000
+const NEXT_UP: Record<number, number> = { 60_000: 5 * 60_000, 300_000: 15 * 60_000, 900_000: HOUR, [HOUR]: 4 * HOUR, [4 * HOUR]: 24 * HOUR }
+
+/** Imbalances and order blocks left by a strong candle. */
+function findZones(rows: Candle[], label: string, knownAt: (index: number) => number): Zone[] {
+  const out: Zone[] = []
+  const ranges = atr(rows, 14)
+  for (let i = 15; i < rows.length; i++) {
     const a = ranges[i - 1]!
-    const seed = candles.slice(i, i + MIN_BARS)
-    if (!(a > 0) || !isTight(seed, a)) {
-      i += 1
-      continue
+    const push = rows[i]!
+    const body = push.close - push.open
+    if (!(a > 0) || Math.abs(body) < a) continue
+    const side = body > 0 ? 1 : -1
+    const before = rows[i - 1]!
+    const after = rows[i + 1]
+    if (after) {
+      const top = side > 0 ? after.low : before.low
+      const bottom = side > 0 ? before.high : after.high
+      if (top - bottom >= a * 0.2) out.push({ side, top, bottom, from: push.time, known: knownAt(i + 1), kind: `${label}gap` })
     }
-    let end = i + MIN_BARS - 1
-    let high = Math.max(...seed.map((c) => c.high))
-    let low = Math.min(...seed.map((c) => c.low))
-    let signal = -1
-    let broken = false
-    for (let j = end + 1; j < candles.length; j++) {
-      const c = candles[j]!
-      if (c.close <= high && c.close >= low) {
-        if (j - i + 1 > MAX_BARS) {
-          broken = true
-          break
-        }
-        end = j
-        high = Math.max(high, c.high)
-        low = Math.min(low, c.low)
-        continue
-      }
-      if (Math.abs(c.close - c.open) >= a * 0.6) signal = j
-      else broken = true
+    // The last candle against the move, once the move has closed beyond it.
+    for (let j = i - 1; j >= i - 3 && j >= 0; j--) {
+      const c = rows[j]!
+      if ((c.close - c.open) * side >= 0) continue
+      if (side > 0 ? push.close > c.high : push.close < c.low) out.push({ side, top: c.high, bottom: c.low, from: c.time, known: knownAt(i), kind: `${label}order block` })
       break
     }
-    if (broken) {
-      i = end + 1
-      continue
-    }
-    const cluster = candles.slice(i, i + MIN_BARS)
-    const box: BlackBox = {
-      id: `${candles[i]!.time}`,
-      from: candles[i]!.time,
-      to: candles[end]!.time,
-      top: Math.min(...cluster.map((c) => c.high)),
-      bottom: Math.max(...cluster.map((c) => c.low)),
-      high,
-      low,
-      state: 'FORMING',
-      signalTime: null,
-      signalIndex: null,
-      tapTime: null,
-      tapIndex: null,
-      entry: 0,
-      stop: 0,
-      target: 0,
-    }
-    if (signal >= 0) {
-      const c = candles[signal]!
-      const buy = c.close > high
-      box.state = buy ? 'BUY' : 'SELL'
-      box.signalTime = c.time
-      box.signalIndex = signal
-      box.entry = buy ? box.top : box.bottom
-      const risk = Math.max(buy ? box.entry - low + a * 0.1 : high - box.entry + a * 0.1, box.entry * MIN_RISK)
-      box.stop = buy ? box.entry - risk : box.entry + risk
-      box.target = box.entry + (box.entry - box.stop) * REWARD
-      for (let j = signal + 1; j < candles.length && j <= signal + TAP_WINDOW; j++) {
-        if (buy ? candles[j]!.low <= box.entry : candles[j]!.high >= box.entry) {
-          box.tapIndex = j
-          box.tapTime = candles[j]!.time
-          break
-        }
-      }
-    }
-    out.push(box)
-    i = signal >= 0 ? signal + 1 : candles.length
   }
   return out
 }
 
-function isTight(cluster: Candle[], a: number): boolean {
-  const top = Math.max(...cluster.map((c) => Math.max(c.open, c.close)))
-  const bottom = Math.min(...cluster.map((c) => Math.min(c.open, c.close)))
-  const shared = Math.min(...cluster.map((c) => c.high)) - Math.max(...cluster.map((c) => c.low))
-  return top - bottom <= a * 0.9 && shared > 0
+function higherZones(candles: Candle[]): Zone[] {
+  if (candles.length < 3) return []
+  const step = Math.min(candles[1]!.time - candles[0]!.time, candles[2]!.time - candles[1]!.time)
+  const big = NEXT_UP[step]
+  if (!big) return []
+  const rows: Candle[] = []
+  /** First candle at which each larger candle is finished. With a missing candle that is the next one to arrive. */
+  const doneIndex: number[] = []
+  for (const [i, c] of candles.entries()) {
+    const time = Math.floor(c.time / big) * big
+    const row = rows.at(-1)
+    if (row?.time === time) {
+      row.high = Math.max(row.high, c.high)
+      row.low = Math.min(row.low, c.low)
+      row.close = c.close
+      row.volume += c.volume
+    } else {
+      if (rows.length) doneIndex[rows.length - 1] ??= i
+      rows.push({ ...c, time })
+    }
+    if (c.time + step >= time + big) doneIndex[rows.length - 1] = i
+  }
+  // A larger candle counts only when complete, at both ends of the history.
+  if (candles[0]!.time !== rows[0]!.time) {
+    rows.shift()
+    doneIndex.shift()
+  }
+  if (rows.length && doneIndex[rows.length - 1] == null) rows.pop()
+  return findZones(rows, 'higher ', (i) => doneIndex[i]!)
 }
 
-export type BoxOutcome = 'WAITING' | 'MISSED' | 'OPEN' | 'WIN' | 'LOSS' | 'TIMEOUT'
+export function detectBlackBoxes(candles: Candle[]): BlackBox[] {
+  const zones = [...findZones(candles, '', (i) => i), ...higherZones(candles)].sort((x, y) => x.known - y.known || x.from - y.from || x.kind.localeCompare(y.kind))
+  const ranges = atr(candles, 14)
+  const out: BlackBox[] = []
+  let live: Zone[] = []
+  let next = 0
+  for (let i = 15; i < candles.length; i++) {
+    const c = candles[i]!
+    const a = ranges[i]!
+    for (const box of out) {
+      if (box.tapIndex != null || i - box.signalIndex > TAP_WINDOW) continue
+      if (box.state === 'BUY' ? c.low <= box.entry : c.high >= box.entry) {
+        box.tapIndex = i
+        box.tapTime = c.time
+      }
+    }
+    // A zone dies when a candle closes through it.
+    live = live.filter((z) => i - z.known <= ZONE_LIFE && (z.side > 0 ? c.close >= z.bottom : c.close <= z.top))
+    while (next < zones.length && zones[next]!.known <= i) {
+      const zone = zones[next++]!
+      if (zone.known < i || (zone.side > 0 ? c.close < zone.bottom : c.close > zone.top)) continue
+      for (const other of live) {
+        if (other.side !== zone.side || other.from === zone.from) continue
+        const top = Math.min(zone.top, other.top)
+        const bottom = Math.max(zone.bottom, other.bottom)
+        if (top - bottom < a * 0.15) continue
+        const buy = zone.side > 0
+        // Price must be away from the box, or there is nothing to wait for.
+        if (buy ? c.close <= top : c.close >= bottom) continue
+        const waiting = out.some((b) => b.tapIndex == null && i - b.signalIndex <= TAP_WINDOW && b.state === (buy ? 'BUY' : 'SELL') && Math.min(b.top, top) > Math.max(b.bottom, bottom))
+        if (waiting) continue
+        const entry = buy ? top : bottom
+        const risk = Math.max(top - bottom + a * 0.05, entry * MIN_RISK)
+        const stop = buy ? entry - risk : entry + risk
+        out.push({
+          id: `${c.time}:${buy ? 'B' : 'S'}:${top}:${bottom}`,
+          state: buy ? 'BUY' : 'SELL',
+          top,
+          bottom,
+          from: Math.max(zone.from, other.from),
+          zones: [other, zone],
+          signalTime: c.time,
+          signalIndex: i,
+          tapTime: null,
+          tapIndex: null,
+          entry,
+          stop,
+          target: entry + (entry - stop) * REWARD,
+        })
+        break
+      }
+      live.push(zone)
+    }
+  }
+  return out
+}
 
 /**
- * What happened after the breakout. Entry is a limit order at the edge of the box, filled when price taps it.
+ * What happened to a box. Entry is a limit order at its near edge, filled when price taps it.
  * If the tap candle also reaches the stop it is a loss, and a target inside that same candle is not counted.
  */
 export function boxOutcome(box: BlackBox, candles: Candle[]): { outcome: BoxOutcome; r: number; endIndex: number } {
-  if (box.signalIndex == null) return { outcome: 'WAITING', r: 0, endIndex: candles.length - 1 }
   if (box.tapIndex == null) {
     const over = candles.length - 1 - box.signalIndex >= TAP_WINDOW
     return { outcome: over ? 'MISSED' : 'WAITING', r: 0, endIndex: Math.min(candles.length - 1, box.signalIndex + TAP_WINDOW) }
   }
   const risk = Math.abs(box.entry - box.stop)
-  const cost = risk > 0 ? (box.entry * ROUND_TRIP_COST) / risk : 0
+  const cost = (box.entry * ROUND_TRIP_COST) / risk
   const buy = box.state === 'BUY'
   const last = Math.min(candles.length - 1, box.tapIndex + MAX_HOLD)
   for (let j = box.tapIndex; j <= last; j++) {
@@ -144,12 +184,19 @@ export function boxOutcome(box: BlackBox, candles: Candle[]): { outcome: BoxOutc
     if (j > box.tapIndex && (buy ? c.high >= box.target : c.low <= box.target)) return { outcome: 'WIN', r: REWARD - cost, endIndex: j }
   }
   if (last - box.tapIndex < MAX_HOLD) return { outcome: 'OPEN', r: 0, endIndex: last }
-  const move = (candles[last]!.close - box.entry) * (buy ? 1 : -1)
-  return { outcome: 'TIMEOUT', r: move / risk - cost, endIndex: last }
+  return { outcome: 'TIMEOUT', r: ((candles[last]!.close - box.entry) * (buy ? 1 : -1)) / risk - cost, endIndex: last }
 }
 
-/** The box that matters now: an open trade first, then one waiting for its tap, then the newest. */
+/** Boxes worth drawing: the active one, those waiting for a tap nearest to price, then the newest finished one. */
+export function boxesInPlay(candles: Candle[]): { box: BlackBox; outcome: BoxOutcome }[] {
+  const price = candles.at(-1)?.close ?? 0
+  const rows = detectBlackBoxes(candles).map((box) => ({ box, outcome: boxOutcome(box, candles).outcome })).reverse()
+  const open = rows.filter((r) => r.outcome === 'OPEN').slice(0, 1)
+  const waiting = rows.filter((r) => r.outcome === 'WAITING').sort((x, y) => Math.abs(x.box.entry - price) - Math.abs(y.box.entry - price))
+  const done = rows.filter((r) => r.outcome !== 'OPEN' && r.outcome !== 'WAITING').slice(0, 1)
+  return [...open, ...waiting.slice(0, 2), ...(open.length || waiting.length ? [] : done)]
+}
+
 export function currentBox(candles: Candle[]): { box: BlackBox; outcome: BoxOutcome } | null {
-  const rows = detectBlackBoxes(candles).slice(-8).map((box) => ({ box, outcome: boxOutcome(box, candles).outcome })).reverse()
-  return rows.find((r) => r.outcome === 'OPEN') ?? rows.find((r) => r.outcome === 'WAITING' && r.box.state !== 'FORMING') ?? rows[0] ?? null
+  return boxesInPlay(candles)[0] ?? null
 }

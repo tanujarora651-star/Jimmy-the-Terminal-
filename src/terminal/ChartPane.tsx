@@ -48,7 +48,9 @@ export function ChartPane({
   showSubPanes,
   expanded,
   onExpand,
+  boxStatus,
 }: {
+  boxStatus: string
   chartKey: string
   chartSym: string
   candles: Candle[]
@@ -303,7 +305,7 @@ export function ChartPane({
   useEffect(() => {
     const series = candleRef.current
     overlayRef.current?.pick(picked)
-    if (!series || !pickedBox || pickedBox.state === 'FORMING') return
+    if (!series || !pickedBox) return
     const line = (price: number, color: string, title: string) => series.createPriceLine({ price, color, lineWidth: 2, axisLabelVisible: true, title })
     const lines = [line(pickedBox.entry, '#F3F6FA', 'BOX'), line(pickedBox.stop, '#FF3B6B', 'BOX SL'), line(pickedBox.target, '#00F5A0', 'BOX TP')]
     return () => {
@@ -438,19 +440,20 @@ export function ChartPane({
   return (
     <div className="relative h-full w-full min-w-0 max-w-full overflow-hidden">
       <div ref={wrap} data-chart-pane="1" data-chart-sym={chartSym} data-page-pan={pagePan ? '1' : '0'} className="h-full w-full min-w-0 max-w-full overflow-hidden" />
+      {boxStatus && overlays.blackbox ? (
+        <div data-box-status="1" className={`pointer-events-none absolute left-2 z-10 rounded-md bg-black/75 px-2 py-1 text-[11px] font-semibold leading-tight text-[#F3F6FA] ${expanded ? 'top-[calc(3rem+env(safe-area-inset-top))]' : 'top-12'}`}>{boxStatus}</div>
+      ) : null}
       {pickedBox ? (
         <div data-box-popup="1" className="pointer-events-none absolute inset-x-2 bottom-9 z-20 rounded-xl border border-white/20 bg-black/90 px-3 py-2 text-xs">
           <div className="flex justify-between font-semibold">
-            <span className={pickedBox.state === 'BUY' ? 'text-[#00F5A0]' : pickedBox.state === 'SELL' ? 'text-[#FF3B6B]' : ''}>{pickedBox.state === 'FORMING' ? 'Box forming' : `${pickedBox.state} on tap`}</span>
-            <span className="text-[#8A94A6]">{pickedBox.state === 'FORMING' ? 'No breakout yet' : pickedBox.tapTime ? 'Tapped' : 'Waiting for tap'}</span>
+            <span className={pickedBox.state === 'BUY' ? 'text-[#00F5A0]' : 'text-[#FF3B6B]'}>{pickedBox.state} on tap</span>
+            <span className="text-[#8A94A6]">{pickedBox.tapTime ? 'Tapped' : 'Not active, waiting for tap'}</span>
           </div>
-          {pickedBox.state === 'FORMING' ? null : (
             <div className="num mt-1 flex justify-between text-[11px]">
               <span>Entry {formatPrice(chartSym, pickedBox.entry)}</span>
               <span>SL {formatPrice(chartSym, pickedBox.stop)}</span>
               <span>TP {formatPrice(chartSym, pickedBox.target)}</span>
             </div>
-          )}
         </div>
       ) : null}
       <div className={`absolute left-2 z-10 flex gap-1 ${expanded ? 'top-[calc(0.5rem+env(safe-area-inset-top))]' : 'top-2'}`} data-chart-toolbar="1">
