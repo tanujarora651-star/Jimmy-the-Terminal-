@@ -1,6 +1,6 @@
 import type { Candle } from './events'
 import { buildOverlayModel, nearest } from './overlays.ts'
-import { adx, atr, lastFinite } from './math.ts'
+import { adx, atr, lastFinite, px } from './math.ts'
 
 export type BrainVerdict = 'LONG' | 'SHORT' | 'WAIT'
 
@@ -54,34 +54,34 @@ export function runClaudeBrain(input: DualBrainInput): BrainReport {
   const structure = model.structure.at(-1)
   if (structure?.side === 'bull') {
     score += 14
-    evidence.push(`${structure.kind} bullish break at ${structure.price.toFixed(1)}`)
+    evidence.push(`${structure.kind} bullish break at ${px(structure.price, 1)}`)
   } else if (structure?.side === 'bear') {
     score -= 14
-    evidence.push(`${structure.kind} bearish break at ${structure.price.toFixed(1)}`)
+    evidence.push(`${structure.kind} bearish break at ${px(structure.price, 1)}`)
   } else evidence.push('No fresh BOS/CHoCH on the last confirmed swings')
 
   const buy = nearest(model.zones.filter((z) => z.kind === 'buy'), (z) => (z.top + z.bottom) / 2, price, 1)[0]
   const sell = nearest(model.zones.filter((z) => z.kind === 'sell'), (z) => (z.top + z.bottom) / 2, price, 1)[0]
   if (buy && Math.abs(price - (buy.top + buy.bottom) / 2) / Math.max(price, 1) < 0.012) {
     score += 10
-    evidence.push(`Price is working a buy zone ${buy.bottom.toFixed(1)}–${buy.top.toFixed(1)}`)
+    evidence.push(`Price is working a buy zone ${px(buy.bottom, 1)}–${px(buy.top, 1)}`)
   }
   if (sell && Math.abs(price - (sell.top + sell.bottom) / 2) / Math.max(price, 1) < 0.012) {
     score -= 10
-    evidence.push(`Price is working a sell zone ${sell.bottom.toFixed(1)}–${sell.top.toFixed(1)}`)
+    evidence.push(`Price is working a sell zone ${px(sell.bottom, 1)}–${px(sell.top, 1)}`)
   }
 
   const gap = nearest(model.gaps, (g) => (g.top + g.bottom) / 2, price, 1)[0]
   if (gap?.side === 'bull') {
     score += 8
-    evidence.push(`Unmitigated bull FVG ${gap.bottom.toFixed(1)}–${gap.top.toFixed(1)}`)
+    evidence.push(`Unmitigated bull FVG ${px(gap.bottom, 1)}–${px(gap.top, 1)}`)
   } else if (gap?.side === 'bear') {
     score -= 8
-    evidence.push(`Unmitigated bear FVG ${gap.bottom.toFixed(1)}–${gap.top.toFixed(1)}`)
+    evidence.push(`Unmitigated bear FVG ${px(gap.bottom, 1)}–${px(gap.top, 1)}`)
   }
 
   const level = nearest(model.levels, (l) => l.price, price, 1)[0]
-  if (level) evidence.push(`Nearest level ${level.label} ${level.price.toFixed(1)} · strength ${level.strength}`)
+  if (level) evidence.push(`Nearest level ${level.label} ${px(level.price, 1)} · strength ${level.strength}`)
 
   const pattern = model.pattern?.name ?? ''
   if (/Bull|Ascending|Inverse|Falling Wedge|Double Bottom/.test(pattern)) {
@@ -161,10 +161,10 @@ export function runGrokBrain(input: DualBrainInput): BrainReport {
   if (sweep) {
     const bull = sweep.price < price
     score += bull ? 10 : -10
-    evidence.push(`Stop-hunt sweep at ${sweep.price.toFixed(1)} ${bull ? 'reclaimed higher' : 'rejected lower'}`)
+    evidence.push(`Stop-hunt sweep at ${px(sweep.price, 1)} ${bull ? 'reclaimed higher' : 'rejected lower'}`)
   }
   const pool = nearest(model.liquidity.filter((m) => m.kind !== 'SWEEP'), (m) => m.price, price, 1)[0]
-  if (pool) evidence.push(`${pool.label} resting at ${pool.price.toFixed(1)}`)
+  if (pool) evidence.push(`${pool.label} resting at ${px(pool.price, 1)}`)
 
   if (input.funding <= -0.0003) {
     score += 7

@@ -1,3 +1,4 @@
+import { px } from '../core/math'
 import type {
   IChartApi,
   IPrimitivePaneRenderer,
@@ -258,7 +259,7 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
       }
       if (flags.levels) {
         for (const lvl of nearest(model.levels, (row) => row.price, price, 2)) {
-          ray(lvl.price, '#FFB800', `${lvl.label} ${lvl.price.toFixed(1)} · ${lvl.strength}`, [5, 4])
+          ray(lvl.price, '#FFB800', `${lvl.label} ${px(lvl.price, 1)} · ${lvl.strength}`, [5, 4])
         }
       }
       if (flags.trendlines) {
@@ -286,7 +287,7 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
           ctx.closePath()
           ctx.fill()
         }
-        ray(p.target, '#8B5CF6', `${p.name} tgt ${p.target.toFixed(1)}`, [3, 3])
+        ray(p.target, '#8B5CF6', `${p.name} tgt ${px(p.target, 1)}`, [3, 3])
         const badgeY = yOf((p.upper2 + p.lower2) / 2)
         if (badgeY != null) pill(p.name, 8 * hpr, badgeY - 20 * vpr, '#8B5CF6')
       }

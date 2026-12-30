@@ -1,5 +1,5 @@
 export type VenueCode = 'BIN' | 'BYB' | 'OKX'
-export type Sym = 'BTC' | 'ETH' | 'SOL' | 'XAU'
+export type Sym = 'BTC' | 'ETH' | 'SOL' | 'XAU' | 'BNB' | 'XRP' | 'ADA' | 'DOGE' | 'AVAX' | 'LINK' | 'DOT'
 
 export interface Candle {
   time: number

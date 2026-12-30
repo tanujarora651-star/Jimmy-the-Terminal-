@@ -227,12 +227,7 @@ export async function loadHistory(sym: Sym, tf: Timeframe, pages = 4): Promise<C
 }
 
 export async function loadTickerStrip(): Promise<TickerQuote[]> {
-  const pairs: { sym: Sym; spot: string; perp: string }[] = [
-    { sym: 'BTC', spot: 'BTCUSDT', perp: 'BTCUSDT' },
-    { sym: 'ETH', spot: 'ETHUSDT', perp: 'ETHUSDT' },
-    { sym: 'SOL', spot: 'SOLUSDT', perp: 'SOLUSDT' },
-    { sym: 'XAU', spot: 'PAXGUSDT', perp: 'XAUUSDT' },
-  ]
+  const pairs = (Object.keys(SYMBOLS) as Sym[]).map((sym) => ({ sym, spot: SYMBOLS[sym].spot, perp: SYMBOLS[sym].binance }))
   const out: TickerQuote[] = []
   await Promise.all(
     pairs.map(async (p) => {

@@ -212,6 +212,7 @@ export function compoundPlan(opts: { start: number; target: number; days: number
     curve.push(equity)
   }
   let survived = 0
+  let reached = 0
   const paths = 200
   for (let p = 0; p < paths; p++) {
     let eq = opts.start
@@ -223,15 +224,18 @@ export function compoundPlan(opts: { start: number; target: number; days: number
         const risk = eq * (opts.riskPct / 100)
         eq += win ? risk * opts.payoff : -risk
         peak = Math.max(peak, eq)
+        if (peak >= opts.target) break
         if (eq <= opts.start * 0.5 || (opts.leverage >= 25 && eq < peak * 0.7)) dead = true
       }
     }
+    if (peak >= opts.target) reached += 1
     if (!dead && eq > opts.start * 0.5) survived += 1
   }
   return {
     required,
     curve,
     survival: survived / paths,
+    reached: reached / paths,
     warnings: [
       `$${opts.start} to $${opts.target} in ${opts.days} days needs about ${required.toFixed(1)}% compounded per day. That is a required rate, not a forecast.`,
       'Survival uses the current backtest win rate and payoff. It is not a promise of returns.',

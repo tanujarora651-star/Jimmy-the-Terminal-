@@ -16,8 +16,6 @@ export interface PlanSpec {
   price: number
   /** Solid when the trade is open for use, dashed while it is only a plan. */
   active: boolean
-  /** The entry has already happened. */
-  running: boolean
 }
 
 class PlanRenderer implements IPrimitivePaneRenderer {
@@ -51,7 +49,7 @@ class PlanRenderer implements IPrimitivePaneRenderer {
       const bottom = y(spec.zone[0])
       const stop = y(spec.stop)
       const goal = y(spec.target)
-      const shown = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: n < 1000 ? 2 : 0 })
+      const shown = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: n >= 1000 ? 0 : n >= 20 ? 2 : n >= 1 ? 3 : 5 })
       const band = (a: number, b: number, fill: string) => {
         ctx.fillStyle = fill
         ctx.fillRect(left, Math.min(a, b), room, Math.max(2 * vpr, Math.abs(a - b)))
@@ -82,7 +80,7 @@ class PlanRenderer implements IPrimitivePaneRenderer {
       const mid = zoneTop + h / 2
       const points: [number, number][] = [
         [left, y(spec.price)],
-        ...(spec.running ? [] : [[left + room * 0.35, edge(mid)] as [number, number]]),
+        [left + room * 0.35, edge(mid)],
         [left + room * 0.9, edge(goal)],
       ]
       ctx.strokeStyle = '#00D9FF'
@@ -120,7 +118,7 @@ class PlanRenderer implements IPrimitivePaneRenderer {
         ctx.fillText(text, left + 7 * hpr, spot)
       }
       const word = long ? 'BUY' : 'SELL'
-      label(`${word} ${spec.running ? 'WAS' : 'AREA'} ${shown((spec.zone[0] + spec.zone[1]) / 2)}${far(mid)}`, edge(mid), '#F3F6FA')
+      label(`${word} ZONE ${shown((spec.zone[0] + spec.zone[1]) / 2)}${far(mid)}`, edge(mid), '#F3F6FA')
       label(`STOP ${shown(spec.stop)}${far(stop)}`, edge(stop), '#FF3B6B')
       label(`BIG TARGET ${shown(spec.target)}${far(goal)}`, edge(goal), '#00F5A0')
       ctx.restore()

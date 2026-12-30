@@ -89,3 +89,9 @@ export function stdev(values: number[]): number {
   const mean = values.reduce((s, v) => s + v, 0) / values.length
   return Math.sqrt(values.reduce((s, v) => s + (v - mean) ** 2, 0) / values.length)
 }
+
+/** A price for reading. Cheap coins keep enough decimals to be useful. */
+export function px(price: number, digits = 2): string {
+  const size = Math.abs(price)
+  return price.toFixed(size >= 20 || !Number.isFinite(size) ? digits : Math.max(digits, size >= 1 ? 3 : 5))
+}
