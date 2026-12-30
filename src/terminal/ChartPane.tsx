@@ -16,10 +16,13 @@ import {
 import type { Candle } from '../core/events'
 import type { SetupRecord } from '../core/setup'
 import { SetupZones } from '../components/SetupZones'
+import { PlanOverlay, type PlanSpec } from '../components/PlanOverlay'
 import { ChartOverlays } from '../components/ChartOverlays'
 import { buildOverlayModel } from '../core/overlays'
 import { sanitizeCandles } from '../venues/bars'
 import { formatPrice } from '../venues/tfguard'
+
+const PLAN_LINE = 'plan'
 
 export interface OverlayFlags {
   blackbox: boolean
@@ -32,6 +35,7 @@ export interface OverlayFlags {
   volProfile: boolean
   ema: boolean
   setup: boolean
+  plan: boolean
 }
 
 export function ChartPane({
@@ -49,7 +53,11 @@ export function ChartPane({
   expanded,
   onExpand,
   boxStatus,
+  plan,
+  planStatus,
 }: {
+  plan: PlanSpec | null
+  planStatus: string
   boxStatus: string
   chartKey: string
   chartSym: string
@@ -65,6 +73,10 @@ export function ChartPane({
   expanded: boolean
   onExpand: () => void
 }) {
+  const planShown = overlays.plan ? plan : null
+  const planSpecRef = useRef(planShown)
+  planSpecRef.current = planShown
+  const planRef = useRef<PlanOverlay | null>(null)
   const setupRef = useRef(setup)
   setupRef.current = setup
   const wrap = useRef<HTMLDivElement>(null)
@@ -84,7 +96,7 @@ export function ChartPane({
   const [picked, setPicked] = useState('')
   const showLatest = (chart: IChartApi, count: number) => {
     // 180 bars on a phone are about 1.5px wide each, so open on the most recent ones.
-    if (window.innerWidth < 1024 && count > 70) chart.timeScale().setVisibleLogicalRange({ from: count - 64, to: count + 5 })
+    if (window.innerWidth < 1024 && count > 70) chart.timeScale().setVisibleLogicalRange(planSpecRef.current ? { from: count - 46, to: count + 24 } : { from: count - 64, to: count + 5 })
     else chart.timeScale().fitContent()
     chart.priceScale('right').applyOptions({ autoScale: true })
   }
@@ -119,9 +131,12 @@ export function ChartPane({
       autoscaleInfoProvider: (original: () => { priceRange: { minValue: number; maxValue: number } } | null) => {
         const res = original()
         const locked = setupRef.current
-        if (!res?.priceRange || !locked) return res
+        const next = planSpecRef.current
+        if (!res?.priceRange || (!locked && !next)) return res
         const mid = (res.priceRange.minValue + res.priceRange.maxValue) / 2
-        const levels = [locked.entry, locked.sl, locked.tps[0]].filter((price) => mid > 0 && Math.abs(price - mid) / mid <= 0.2)
+        const levels = (locked ? [locked.entry, locked.sl, locked.tps[0]] : []).filter((price) => mid > 0 && Math.abs(price - mid) / mid <= 0.2)
+        // A plan far from price would flatten the candles, so only nearby parts stretch the scale.
+        if (next) levels.push(...[...next.zone, next.stop, ...next.targets].filter((price) => mid > 0 && Math.abs(price - mid) / mid <= 0.025))
         if (!levels.length) return res
         return {
           priceRange: {
@@ -135,6 +150,9 @@ export function ChartPane({
     const overlaysPrim = new ChartOverlays()
     candlesSeries.attachPrimitive(zones)
     candlesSeries.attachPrimitive(overlaysPrim)
+    const planPrim = new PlanOverlay()
+    candlesSeries.attachPrimitive(planPrim)
+    planRef.current = planPrim
     markersRef.current = createSeriesMarkers(candlesSeries, [])
     if (showSubPanes) {
       const cvdPane = chart.addPane()
@@ -314,6 +332,30 @@ export function ChartPane({
     }
   }, [picked, showSubPanes])
 
+  // The plan sits to the right of the last candle and moves only when the plan or the last candle does.
+  const planKey = planShown ? [planShown.side, ...planShown.zone, planShown.stop, ...planShown.targets, planShown.active].join('|') : ''
+  useEffect(() => {
+    planRef.current?.setPlan(planShown, sanitizeCandles(candles).length - 1)
+  }, [planKey, planShown?.price, candles.length, candles.at(-1)?.time, chartKey, showSubPanes])
+  useEffect(() => {
+    const series = candleRef.current
+    const spec = planSpecRef.current
+    if (!series || !spec) return
+    const lines = ([[spec.stop, '#FF3B6B'], [spec.side === 'LONG' ? spec.zone[1] : spec.zone[0], '#F3F6FA'], [spec.targets[0], '#00F5A0'], [spec.targets[1], '#00C984']] as const).map(([price, color]) =>
+      series.createPriceLine({ price, color, lineVisible: false, lineWidth: 1, axisLabelVisible: true, title: '', id: PLAN_LINE }),
+    )
+    return () => {
+      for (const row of lines) {
+        if (candleRef.current === series && chartRef.current) series.removePriceLine(row)
+      }
+    }
+  }, [planKey, chartKey, showSubPanes])
+  // Make room for the plan when it first appears on this chart.
+  const hasPlan = Boolean(planShown)
+  useEffect(() => {
+    if (hasPlan && chartRef.current && candles.length) showLatest(chartRef.current, sanitizeCandles(candles).length)
+  }, [hasPlan, chartKey])
+
   useEffect(() => {
     if (resetTick === 0) return
     if (chartRef.current) showLatest(chartRef.current, sanitizeCandles(candles).length)
@@ -385,7 +427,7 @@ export function ChartPane({
     const series = candleRef.current
     const clean = sanitizeCandles(candles)
     if (!series || !clean.length) return
-    for (const line of series.priceLines()) if (!line.options().title.startsWith('BOX')) series.removePriceLine(line)
+    for (const line of series.priceLines()) if (!line.options().title.startsWith('BOX') && line.options().id !== PLAN_LINE) series.removePriceLine(line)
     const lastClose = clean[clean.length - 1]?.close ?? 0
     const fits = (row: SetupRecord) => lastClose > 0 && row.sym === chartSym && [row.entry, row.sl, row.tps[0]].every((price) => Math.abs(price - lastClose) / lastClose <= 0.2)
     if (overlays.setup && setup && fits(setup)) {
@@ -410,7 +452,7 @@ export function ChartPane({
     try {
       const settled = clean.length > 1 ? clean.slice(0, -1) : clean
       const model = buildOverlayModel(settled)
-      overlayRef.current?.setModel(model, overlays, settled)
+      overlayRef.current?.setModel(model, { ...overlays, plan: Boolean(planSpecRef.current) }, settled)
       const times = new Set(clean.map((c) => Math.floor(c.time / 1000)))
       const markers = overlays.patterns
         ? model.structure.slice(-2).map((s) => ({
@@ -435,13 +477,16 @@ export function ChartPane({
     }
     }, 0)
     return () => window.clearTimeout(overlayTimer)
-  }, [drawKey, overlays, chartSym, showSubPanes])
+  }, [drawKey, overlays, chartSym, showSubPanes, hasPlan])
 
   return (
     <div className="relative h-full w-full min-w-0 max-w-full overflow-hidden">
       <div ref={wrap} data-chart-pane="1" data-chart-sym={chartSym} data-page-pan={pagePan ? '1' : '0'} className="h-full w-full min-w-0 max-w-full overflow-hidden" />
-      {boxStatus && overlays.blackbox ? (
-        <div data-box-status="1" className={`pointer-events-none absolute left-2 z-10 rounded-md bg-black/75 px-2 py-1 text-[11px] font-semibold leading-tight text-[#F3F6FA] ${expanded ? 'top-[calc(3rem+env(safe-area-inset-top))]' : 'top-12'}`}>{boxStatus}</div>
+      {(planShown && planStatus) || (boxStatus && overlays.blackbox) ? (
+        <div data-box-status="1" className={`pointer-events-none absolute left-2 z-10 rounded-md bg-black/75 px-2 py-1 text-[11px] font-semibold leading-tight text-[#F3F6FA] ${expanded ? 'top-[calc(3rem+env(safe-area-inset-top))]' : 'top-12'}`}>
+          {planShown && planStatus ? <div data-plan-status="1">{planStatus}</div> : null}
+          {boxStatus && overlays.blackbox ? <div className="mt-0.5 font-normal text-[#8A94A6]">{planShown ? 'Box: ' : ''}{boxStatus}</div> : null}
+        </div>
       ) : null}
       {pickedBox ? (
         <div data-box-popup="1" className="pointer-events-none absolute inset-x-2 bottom-9 z-20 rounded-xl border border-white/20 bg-black/90 px-3 py-2 text-xs">

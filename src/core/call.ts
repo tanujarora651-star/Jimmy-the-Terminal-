@@ -14,7 +14,16 @@ export interface CallCheck {
   detail: string
 }
 
+/** What the app would do next on one side, and what still has to happen first. */
+export interface Plan {
+  side: 'LONG' | 'SHORT'
+  setup: SetupRecord
+  missing: string[]
+}
+
 export interface Call {
+  /** The side the trends favour first, then the other. */
+  plans: Plan[]
   side: 'LONG' | 'SHORT' | null
   setup: SetupRecord | null
   checks: CallCheck[]
@@ -49,7 +58,7 @@ function lastComplete(rows: { candle: Candle; done: number }[], now: number): Ca
   return rows.slice(Math.max(0, end - WINDOW), end).map((r) => r.candle)
 }
 
-function decide(seen: Candle[], hour: Candle[], fourHour: Candle[], sym: Sym): Call {
+function decide(seen: Candle[], hour: Candle[], fourHour: Candle[], sym: Sym, withPlans = false): Call {
   const mark = seen.at(-1)!.close
   const big = timeframeBias(fourHour)
   const mid = timeframeBias(hour)
@@ -58,11 +67,11 @@ function decide(seen: Candle[], hour: Candle[], fourHour: Candle[], sym: Sym): C
   const cvd = seen.slice(-40).reduce((s, c) => s + (c.buyVolume != null ? 2 * c.buyVolume - c.volume : 0), 0)
   const brains: DualBrainResult = runDualBrain({ candles: seen, imbalance: 0, cvd, funding: 0, oiChange: 0, regime: 'Range', newsBias: 0, highImpactNews: false })
   const agree = side != null && brains.direction === side
-  const built = agree
-    ? buildSetup({
+  const levels = (towards: 'LONG' | 'SHORT', using: DualBrainResult) =>
+    buildSetup({
         sym,
         candles: seen,
-        side,
+        side: towards,
         spread: mark * 0.00002,
         feeBps: 4,
         slipBps: 2,
@@ -71,15 +80,32 @@ function decide(seen: Candle[], hour: Candle[], fourHour: Candle[], sym: Sym): C
         gates: [],
         governor: { action: 'APPROVE', leverage: 1, riskPct: 0.5, qty: 1, maxLossUsd: 1, reasons: [] },
         regime: 'Range',
-        brains,
+        brains: using,
         tf: '15m',
         mark,
       })
-    : null
+  const built = agree ? levels(side, brains) : null
   const setup = built && built.side === side ? built : null
+  const plans: Plan[] = []
+  if (withPlans) {
+    const lean = (big.score - 50) * 2 + (mid.score - 50) + (brains.consensus - 50) * 0.5
+    const order: ('LONG' | 'SHORT')[] = (side ?? (lean >= 0 ? 'LONG' : 'SHORT')) === 'LONG' ? ['LONG', 'SHORT'] : ['SHORT', 'LONG']
+    for (const towards of order) {
+      // Same level finder as a real call, asked for this side.
+      const plan = towards === side && setup ? setup : levels(towards, { ...brains, direction: towards })
+      if (!plan || plan.side !== towards) continue
+      const want = towards === 'LONG' ? 'Bull' : 'Bear'
+      const missing: string[] = []
+      if (big.bias !== want) missing.push(`4H trend must turn ${want} (now ${big.bias})`)
+      if (mid.bias !== want) missing.push(`1H trend must turn ${want} (now ${mid.bias})`)
+      if (brains.direction !== towards) missing.push(`Brains must lean ${towards} (now ${brains.direction})`)
+      plans.push({ side: towards, setup: plan, missing })
+    }
+  }
   return {
     side: setup ? side : null,
     setup,
+    plans,
     decidedAt: seen.at(-1)!.time + CALL_STEP,
     checks: [
       { name: '4H and 1H trends agree', ok: side != null, detail: enough ? `4H ${big.bias}, 1H ${mid.bias}` : 'Not enough history' },
@@ -93,7 +119,7 @@ function decide(seen: Candle[], hour: Candle[], fourHour: Candle[], sym: Sym): C
 export function makeCall(rows: Candle[], sym: Sym): Call | null {
   if (rows.length < WINDOW) return null
   const now = rows.at(-1)!.time + CALL_STEP
-  return decide(rows.slice(-WINDOW), lastComplete(group(rows, HOUR), now), lastComplete(group(rows, 4 * HOUR), now), sym)
+  return decide(rows.slice(-WINDOW), lastComplete(group(rows, HOUR), now), lastComplete(group(rows, 4 * HOUR), now), sym, true)
 }
 
 export function testCall(rows: Candle[]): RuleTest {

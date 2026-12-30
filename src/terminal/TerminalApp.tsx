@@ -25,7 +25,7 @@ import { readCache, writeCache } from '../venues/cache'
 import { applyCandle, applyTrade, mergeCandles, startStreams } from '../venues/stream'
 import { ChartPane, type OverlayFlags } from './ChartPane'
 import { BlackBoxCard, headline, isTouching } from './BlackBoxCard'
-import { CallCard, callIsOpen } from './CallCard'
+import { CallCard, callIsOpen, planState } from './CallCard'
 import { CALL_STEP, type Call } from '../core/call'
 import { guardMessage, MoneyGuardCard } from './MoneyGuardCard'
 import { currentBox, type BlackBox, type BoxOutcome } from '../core/blackbox'
@@ -76,7 +76,7 @@ const ALERT_COOLDOWN_MS = 5 * 60_000
 
 function loadOverlays(): OverlayFlags {
   const phone = window.innerWidth < 1024
-  const defaults: OverlayFlags = { blackbox: true, zones: !phone, fvg: !phone, levels: !phone, trendlines: !phone, patterns: !phone, liquidity: false, volProfile: false, ema: false, setup: false }
+  const defaults: OverlayFlags = { blackbox: true, zones: !phone, fvg: !phone, levels: !phone, trendlines: !phone, patterns: !phone, liquidity: false, volProfile: false, ema: false, setup: false, plan: true }
   try {
     return { ...defaults, ...(JSON.parse(localStorage.getItem(OVERLAY_KEY) || '{}') as Partial<OverlayFlags>) }
   } catch {
@@ -976,6 +976,16 @@ export default function TerminalApp() {
     alertOnce(`call:${sym}:${freshCall.setup.id}`, `Final answer: ${sym} ${freshCall.side}`, settings.chime)
   }, [freshCall, callTest])
 
+  const [planIndex, setPlanIndex] = useState(0)
+  useEffect(() => setPlanIndex(0), [sym])
+  const plan = freshCall?.plans[Math.min(planIndex, freshCall.plans.length - 1)] ?? null
+  const planLive = snap?.sym === sym ? snap.last : undefined
+  const planOpen = Boolean(plan && !plan.missing.length && (!settings.guard || (callTest?.verdict === 'PROVEN' && !pause)))
+  const planNow = plan ? planState(plan, planLive, planOpen) : null
+  const planSpec = plan && planNow && !planNow.broken && planLive
+    ? { side: plan.side, zone: plan.setup.entryZone, stop: plan.setup.sl, targets: [plan.setup.tps[0], plan.setup.tps[1]] as [number, number], price: planLive, active: planOpen }
+    : null
+
   const callCard = (
     <CallCard
       sym={sym}
@@ -985,6 +995,8 @@ export default function TerminalApp() {
       pause={pause}
       guardOn={settings.guard}
       mark={snap?.sym === sym ? snap.last : undefined}
+      planIndex={planIndex}
+      onPlan={setPlanIndex}
       onUse={(call) => {
         setTicketSide(call.side!)
         setTicketEntry(formatPrice(sym, snap?.last ?? call.setup!.entry))
@@ -1059,6 +1071,8 @@ export default function TerminalApp() {
           oi={snap.oiHist.length ? snap.oiHist : snap.candles.map((c) => ({ time: c.time, value: snap.oi || 1 }))}
           funding={snap.fundingHist.length ? snap.fundingHist : [{ time: snap.candles.at(-1)!.time, value: snap.funding }]}
           overlays={overlays}
+          plan={planSpec}
+          planStatus={plan && planNow ? `PLAN ${planIndex === 0 ? 'A' : 'B'} ${plan.side} · ${planNow.text}` : ''}
           boxStatus={latestBox ? boxStatusText(latestBox, snap.last, Boolean(guardBlock('box', sym, tf))) : ''}
         />
         </ErrorBoundary>
@@ -1732,9 +1746,10 @@ function CompoundCard({ start, winRate, payoff, riskPct, leverage, equity }: { s
   )
 }
 
-const CLEAN_OVERLAYS: OverlayFlags = { blackbox: false, zones: false, fvg: false, levels: false, trendlines: false, patterns: false, liquidity: false, volProfile: false, ema: false, setup: false }
-const PRO_OVERLAYS: OverlayFlags = { blackbox: true, zones: true, fvg: true, levels: true, trendlines: true, patterns: true, liquidity: true, volProfile: true, ema: true, setup: true }
+const CLEAN_OVERLAYS: OverlayFlags = { blackbox: false, zones: false, fvg: false, levels: false, trendlines: false, patterns: false, liquidity: false, volProfile: false, ema: false, setup: false, plan: false }
+const PRO_OVERLAYS: OverlayFlags = { blackbox: true, zones: true, fvg: true, levels: true, trendlines: true, patterns: true, liquidity: true, volProfile: true, ema: true, setup: true, plan: true }
 const CHIP_KEYS: { key: keyof OverlayFlags; label: string }[] = [
+  { key: 'plan', label: 'Next plan' },
   { key: 'blackbox', label: 'Black Box' },
   { key: 'zones', label: 'Zones' },
   { key: 'fvg', label: 'FVG' },
