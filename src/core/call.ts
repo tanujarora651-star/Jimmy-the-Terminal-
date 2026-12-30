@@ -3,11 +3,33 @@ import { summarize, type RuleTest, type Tally } from './guard.ts'
 import { ema } from './math.ts'
 
 /**
- * One answer per market, the same on every chart: join the 4-hour trend after a pullback.
+ * Join the 4-hour trend after a pullback. The answer is the same on every chart.
  * Up trend: the 50 average is above the 200. Entry: a candle dips to the 50 average and closes back above it.
- * The stop is three average candles away, so ordinary noise does not reach it. Winners run until price closes
- * beyond the 40-candle extreme or reaches eight times the risk. Down trends are the mirror image.
+ * The stop is several average candles away, so ordinary noise does not reach it. Winners run until price closes
+ * beyond the channel extreme or reaches eight times the risk. Down trends are the mirror image.
+ * The slow rule works on 4-hour candles. The fast rule works on 1-hour candles and only with the 4-hour trend.
  */
+export type RuleId = 'slow' | 'fast'
+
+export interface Rule {
+  id: RuleId
+  candle: '4H' | '1H'
+  step: number
+  stopAtr: number
+  channel: number
+  /** Candles an entry stays valid for. */
+  join: number
+  warmup: number
+  /** Pages of 1,000 candles to load. */
+  pages: number
+}
+
+const HOUR = 3_600_000
+export const RULES: Record<RuleId, Rule> = {
+  slow: { id: 'slow', candle: '4H', step: 4 * HOUR, stopAtr: 3, channel: 40, join: 18, warmup: 210, pages: 12 },
+  fast: { id: 'fast', candle: '1H', step: HOUR, stopAtr: 5, channel: 160, join: 48, warmup: 1000, pages: 3 },
+}
+
 export type Side = 'LONG' | 'SHORT'
 
 export interface CallCheck {
@@ -17,6 +39,7 @@ export interface CallCheck {
 }
 
 export interface Call {
+  rule: RuleId
   /** SIGNAL: the last closed candle gave an entry. RUNNING: an earlier entry is still open. WAITING: no entry yet. */
   state: 'SIGNAL' | 'RUNNING' | 'WAITING'
   side: Side
@@ -25,36 +48,29 @@ export interface Call {
   zone: [number, number]
   stop: number
   target: number
-  /** A 4-hour close beyond this ends a running trade. */
+  /** A close beyond this ends a running trade. */
   exitLine: number
   /** Close of the entry candle, for SIGNAL and RUNNING. */
   since: number | null
   checks: CallCheck[]
   waitingFor: string
-  /** Lowest low and highest high of the 40 candles before the last one. */
+  /** Lowest low and highest high of the channel before the last candle. */
   channel: [number, number]
   close: number
   /** The entry stays valid until then, while price is inside the zone. */
   joinUntil: number | null
-  /** Close time of the 4-hour candle this was decided on. */
+  /** Close time of the candle this was decided on. */
   decidedAt: number
 }
 
-export const CALL_STEP = 4 * 3_600_000
-export const STOP_ATR = 3
-export const TARGET_R = 8
-const CHANNEL = 40
-const WARMUP = 210
+const TARGET_R = 8
 /** Replays start here, so the trade history does not shift from one day to the next. */
 export const REPLAY_FROM = Date.UTC(2022, 0, 1)
-/** Pages of 1,000 candles that reach back past `REPLAY_FROM`. */
-export const CALL_PAGES = 12
 const ROUND_TRIP = 0.0012
-/** Funding for one 4-hour candle, always counted as a cost. */
-const FUNDING = 0.00005
-/** Half the zone's height, as a share of the risk, and how many candles an entry stays valid. Both were tested. */
-export const ZONE_R = 0.15
-const JOIN_CANDLES = 18
+/** Funding for one hour, always counted as a cost. */
+const FUNDING = 0.0000125
+/** Half the zone's height, as a share of the risk. Joining this close to the entry was tested. */
+const ZONE_R = 0.15
 
 export interface Fill {
   open: number
@@ -80,24 +96,42 @@ function wilder(rows: Candle[]): number[] {
   })
 }
 
-function channelBefore(rows: Candle[], i: number): [number, number] {
+/** Direction of the last completed 4-hour candle's averages, for every candle. */
+function fourHourUp(rows: Candle[], step: number): boolean[] {
+  let fast = 0
+  let slow = 0
+  let up = false
+  let seen = false
+  return rows.map((c) => {
+    if ((c.time + step) % (4 * HOUR) === 0) {
+      fast = seen ? fast + (c.close - fast) * (2 / 51) : c.close
+      slow = seen ? slow + (c.close - slow) * (2 / 201) : c.close
+      seen = true
+      up = fast > slow
+    }
+    return up
+  })
+}
+
+function channelBefore(rows: Candle[], i: number, size: number): [number, number] {
   let low = Infinity
   let high = -Infinity
-  for (let j = Math.max(0, i - CHANNEL); j < i; j++) {
+  for (let j = Math.max(0, i - size); j < i; j++) {
     low = Math.min(low, rows[j]!.low)
     high = Math.max(high, rows[j]!.high)
   }
   return [low, high]
 }
 
-function replay(rows: Candle[]) {
+function replay(rows: Candle[], rule: Rule) {
   const closes = rows.map((c) => c.close)
   const fast = ema(closes, 50)
   const slow = ema(closes, 200)
   const range = wilder(rows)
+  const big = rule.id === 'fast' ? fourHourUp(rows, rule.step) : null
   const trades: { r: number; at: number; end: number }[] = []
   let open: Open | null = null
-  let start = WARMUP
+  let start = rule.warmup
   while (start < rows.length && rows[start]!.time < REPLAY_FROM && rows.length - start > 1000) start += 1
   for (let i = start; i < rows.length; i++) {
     const c = rows[i]!
@@ -109,44 +143,49 @@ function replay(rows: Candle[]) {
       if (side > 0 ? c.low <= stop : c.high >= stop) exit = side > 0 ? Math.min(stop, c.open) : Math.max(stop, c.open)
       else if (side > 0 ? c.high >= target : c.low <= target) exit = target
       else {
-        const [low, high] = channelBefore(rows, i)
+        const [low, high] = channelBefore(rows, i, rule.channel)
         if (side > 0 ? c.close < low : c.close > high) exit = c.close
       }
       if (exit == null) continue
-      trades.push({ r: ((exit - entry) * side - entry * (ROUND_TRIP + FUNDING * (i - open.at))) / risk, at: open.at, end: i })
+      trades.push({ r: ((exit - entry) * side - entry * (ROUND_TRIP + FUNDING * (rule.step / HOUR) * (i - open.at))) / risk, at: open.at, end: i })
       open = null
     }
     const up = fast[i]! > slow[i]!
     const line = fast[i]!
+    if (big && big[i] !== up) continue
     if (up ? c.low <= line && c.close > line : c.high >= line && c.close < line) {
       const side = up ? 1 : -1
-      const risk = STOP_ATR * range[i]!
+      const risk = rule.stopAtr * range[i]!
       open = { side, at: i, entry: c.close, stop: c.close - side * risk, target: c.close + side * TARGET_R * risk }
     }
   }
-  return { fast, slow, range, trades, open, start }
+  return { fast, slow, range, big, trades, open, start }
 }
 
-/** Reads closed 4-hour candles only. */
-export function makeCall(rows: Candle[]): Call | null {
-  if (rows.length < WARMUP + 1) return null
-  const { fast, slow, range, open } = replay(rows)
+/** Reads closed candles only. */
+export function makeCall(rows: Candle[], rule: Rule): Call | null {
+  if (rows.length < rule.warmup + 1) return null
+  const { fast, slow, range, big, open } = replay(rows, rule)
   const i = rows.length - 1
   const last = rows[i]!
-  const up = fast[i]! > slow[i]!
+  const own = fast[i]! > slow[i]!
+  const up = big ? big[i]! : own
+  const agree = up === own
   const line = fast[i]!
-  const channel = channelBefore(rows, i)
-  const next = channelBefore(rows, i + 1)
+  const channel = channelBefore(rows, i, rule.channel)
+  const next = channelBefore(rows, i + 1, rule.channel)
   const touched = up ? last.low <= line : last.high >= line
   const closed = up ? last.close > line : last.close < line
   const dir = open ? open.side : up ? 1 : -1
   const side: Side = dir > 0 ? 'LONG' : 'SHORT'
   const entry = open ? open.entry : line
-  const risk = STOP_ATR * range[i]!
+  const risk = rule.stopAtr * range[i]!
   const half = ZONE_R * (open ? Math.abs(open.entry - open.stop) : risk)
   const state = open ? (open.at === i ? 'SIGNAL' : 'RUNNING') : 'WAITING'
   const n = (v: number) => v.toLocaleString('en-US', { maximumFractionDigits: v >= 1000 ? 0 : v >= 20 ? 2 : v >= 1 ? 3 : 5 })
+  const word = (rising: boolean) => (rising ? 'Up' : 'Down')
   return {
+    rule: rule.id,
     state,
     side,
     entry,
@@ -154,40 +193,51 @@ export function makeCall(rows: Candle[]): Call | null {
     stop: open ? open.stop : line - dir * risk,
     target: open ? open.target : line + dir * TARGET_R * risk,
     exitLine: dir > 0 ? next[0] : next[1],
-    since: open ? rows[open.at]!.time + CALL_STEP : null,
-    joinUntil: open ? rows[open.at]!.time + CALL_STEP * (1 + JOIN_CANDLES) : null,
+    since: open ? rows[open.at]!.time + rule.step : null,
+    joinUntil: open ? rows[open.at]!.time + rule.step * (1 + rule.join) : null,
     checks: [
-      { name: '4H trend', ok: true, detail: up ? 'Up' : 'Down' },
+      big ? { name: '4H and 1H trends agree', ok: agree, detail: `4H ${word(up)}, 1H ${word(own)}` } : { name: '4H trend', ok: true, detail: word(up) },
       { name: 'Price back at the trend line', ok: touched, detail: `Line ${n(line)}` },
-      { name: `4H close back ${up ? 'above' : 'below'} the line`, ok: touched && closed, detail: `Closed ${n(last.close)}` },
+      { name: `${rule.candle} close back ${up ? 'above' : 'below'} the line`, ok: touched && closed, detail: `Closed ${n(last.close)}` },
     ],
-    waitingFor: closed
-      ? `Price must ${up ? 'drop' : 'rise'} to about ${n(line)}, then a 4H candle must close back ${up ? 'above' : 'below'} it`
-      : `A 4H candle must close ${up ? 'above' : 'below'} about ${n(line)}`,
+    waitingFor: !agree
+      ? `The 1H trend must turn ${word(up).toLowerCase()} like the 4H trend`
+      : closed
+        ? `Price must ${up ? 'drop' : 'rise'} to about ${n(line)}, then a ${rule.candle} candle must close back ${up ? 'above' : 'below'} it`
+        : `A ${rule.candle} candle must close ${up ? 'above' : 'below'} about ${n(line)}`,
     channel,
     close: last.close,
-    decidedAt: last.time + CALL_STEP,
+    decidedAt: last.time + rule.step,
   }
 }
 
-/** Every closed trade the rule would have taken, after fees and funding. */
-export function testCall(rows: Candle[]): RuleTest {
-  const { trades, start } = replay(rows)
-  const cut = start + Math.floor((rows.length - start) * 0.7)
+/** Every closed trade the rule would have taken, after fees and funding, with the period it was tested on. */
+export interface TradeRecord {
+  from: number
+  until: number
+  fills: Fill[]
+}
+
+export function callRecord(rows: Candle[], rule: Rule): TradeRecord {
+  const { trades, start } = replay(rows, rule)
+  return {
+    from: rows[Math.min(start, rows.length - 1)]?.time ?? 0,
+    until: (rows.at(-1)?.time ?? 0) + rule.step,
+    fills: trades.map((t) => ({ open: rows[t.at]!.time + rule.step, close: rows[t.end]!.time + rule.step, r: t.r })),
+  }
+}
+
+export function testRecord(record: TradeRecord, rule: Rule): RuleTest {
+  const cut = record.from + (record.until - record.from) * 0.7
   const older: Tally = { trades: 0, wins: 0, netR: 0 }
   const newest: Tally = { trades: 0, wins: 0, netR: 0 }
-  for (const t of trades) {
-    const part = t.at < cut ? older : newest
+  for (const f of record.fills) {
+    const part = f.open < cut ? older : newest
     part.trades += 1
-    part.netR += t.r
-    if (t.r > 0) part.wins += 1
+    part.netR += f.r
+    if (f.r > 0) part.wins += 1
   }
-  return summarize(trades.map((t) => t.r), older, newest, Math.max(0, rows.length - start))
-}
-
-/** The same trades with their times, so several coins can be put on one account. */
-export function callFills(rows: Candle[]): Fill[] {
-  return replay(rows).trades.map((t) => ({ open: rows[t.at]!.time + CALL_STEP, close: rows[t.end]!.time + CALL_STEP, r: t.r }))
+  return summarize(record.fills.map((f) => f.r), older, newest, Math.max(0, Math.round((record.until - record.from) / rule.step)))
 }
 
 /** One account taking every trade, each risking `share` of the account at the time it opens. */

@@ -21,14 +21,14 @@ import {
 } from '../core/paper'
 import { pauseReason, type RuleTest } from '../core/guard'
 import { candlesMatchTimeframe, enrichHistory, loadHistory, loadTickerStrip, loadVenue, type TickerQuote, type Timeframe, type VenueSnapshot } from '../venues/fetch'
-import { candlesAreStale, formatPrice } from '../venues/tfguard'
+import { TIMEFRAME_MS, candlesAreStale, formatPrice } from '../venues/tfguard'
 import { readCache, writeCache } from '../venues/cache'
 import { applyCandle, applyTrade, mergeCandles, startStreams } from '../venues/stream'
 import { ChartPane, type OverlayFlags } from './ChartPane'
 import { BlackBoxCard, headline, isTouching } from './BlackBoxCard'
 import { CallCard, callStatus, sideWord, statusText } from './CallCard'
-import { SetupsCard, rankSetups, type CoinCall } from './SetupsCard'
-import { CALL_PAGES, CALL_STEP } from '../core/call'
+import { SetupsCard, isFresh, rankSetups, type CallKey, type Calls, type CoinCall } from './SetupsCard'
+import { RULES, type RuleId } from '../core/call'
 import { guardMessage, MoneyGuardCard } from './MoneyGuardCard'
 import { currentBox, type BlackBox, type BoxOutcome } from '../core/blackbox'
 import { ErrorBoundary } from '../components/ErrorBoundary'
@@ -43,13 +43,15 @@ const SYMS: Sym[] = ['BTC', 'ETH', 'SOL', 'XAU', 'BNB', 'XRP', 'ADA', 'DOGE', 'A
 const SCANNED: Sym[] = ['BTC', 'ETH', 'SOL', 'XAU']
 /** Coins the Final answer rule was tested on. Gold has too little history. */
 const COINS: Sym[] = SYMS.filter((id) => id !== 'XAU')
-const CALLS_KEY = 'jimmy.calls.v1'
+const CALLS_KEY = 'jimmy.calls.v2'
+/** Every coin with both rules. */
+const JOBS: { sym: Sym; rule: RuleId }[] = (['fast', 'slow'] as const).flatMap((rule) => SYMS.map((id) => ({ sym: id, rule })))
 
-/** Answers are kept until the next 4-hour candle, so opening the app again does not load years of prices again. */
-function loadCalls(): Partial<Record<Sym, CoinCall>> {
+/** Answers are kept until the next candle, so opening the app again does not load years of prices again. */
+function loadCalls(): Calls {
   try {
-    const saved = JSON.parse(localStorage.getItem(CALLS_KEY) || '{}') as Partial<Record<Sym, CoinCall>>
-    return Object.fromEntries(Object.entries(saved).filter(([, row]) => row?.call && row.test && Array.isArray(row.fills) && Date.now() < row.call.decidedAt + CALL_STEP))
+    const saved = JSON.parse(localStorage.getItem(CALLS_KEY) || '{}') as Calls
+    return Object.fromEntries(Object.entries(saved).filter(([, row]) => row?.call && row.test && Array.isArray(row.fills) && Date.now() < row.call.decidedAt + RULES[row.call.rule].step))
   } catch {
     return {}
   }
@@ -60,12 +62,15 @@ const TFS: { id: Timeframe; label: string }[] = [
   { id: '15m', label: '15m' },
   { id: '1h', label: '1H' },
   { id: '4h', label: '4H' },
+  { id: '1d', label: '1D' },
 ]
 const MOBILE_TABS = ['Chart', 'Signals', 'Trade', 'Positions', 'AI Brain'] as const
 const DESK_TABS = ['Positions', 'Signals Scanner', 'Backtest Lab', 'History', 'AI Council'] as const
 
 interface Settings {
   riskPct: number
+  /** The person set the risk. Without this an old default of 0.5% is lowered, since two rules now run together. */
+  riskChosen?: boolean
   maxLev: number
   dailyLock: number
   alerts: boolean
@@ -77,11 +82,12 @@ interface Settings {
   sprint: boolean
 }
 
-const DEFAULT_SETTINGS: Settings = { riskPct: 0.5, maxLev: 50, dailyLock: -2, alerts: true, chime: true, gateway: '', riskGuard: true, guard: true, challenge: false, sprint: false }
+const DEFAULT_SETTINGS: Settings = { riskPct: 0.25, maxLev: 50, dailyLock: -2, alerts: true, chime: true, gateway: '', riskGuard: true, guard: true, challenge: false, sprint: false }
 
 function loadSettings(): Settings {
   try {
-    return { ...DEFAULT_SETTINGS, ...(JSON.parse(localStorage.getItem('jimmy.settings') || '{}') as Partial<Settings>) }
+    const saved = { ...DEFAULT_SETTINGS, ...(JSON.parse(localStorage.getItem('jimmy.settings') || '{}') as Partial<Settings>) }
+    return saved.riskPct === 0.5 && !saved.riskChosen ? { ...saved, riskPct: DEFAULT_SETTINGS.riskPct } : saved
   } catch {
     return DEFAULT_SETTINGS
   }
@@ -142,7 +148,7 @@ export default function TerminalApp() {
   const [auditBusy, setAuditBusy] = useState(false)
   const [ticketSide, setTicketSide] = useState<'LONG' | 'SHORT'>('LONG')
   const [ticketLev, setTicketLev] = useState(12)
-  const [ticketRisk, setTicketRisk] = useState(0.5)
+  const [ticketRisk, setTicketRisk] = useState(0.25)
   const [ticketEntry, setTicketEntry] = useState('')
   const [ticketSl, setTicketSl] = useState('')
   const [ticketTp, setTicketTp] = useState('')
@@ -625,7 +631,7 @@ export default function TerminalApp() {
       return
     }
     if (locked && locked.key === lockKey && !['INVALIDATED', 'CLOSED', 'EXPIRED'].includes(locked.setup.state)) {
-      const refreshed = refreshLockedSetup(locked.setup, snap.last, derived.levels.atr, governor, Date.now(), { '1m': 60_000, '5m': 300_000, '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000 }[tf])
+      const refreshed = refreshLockedSetup(locked.setup, snap.last, derived.levels.atr, governor, Date.now(), TIMEFRAME_MS[tf])
       if (refreshed.state === 'INVALIDATED' || !['CLOSED', 'EXPIRED'].includes(refreshed.state)) {
         lockRef.current = { key: lockKey, setup: refreshed, endedBar: refreshed.state === 'INVALIDATED' ? lastBar : undefined }
         setSetup(refreshed)
@@ -682,7 +688,7 @@ export default function TerminalApp() {
     setScanner((rows) => rows.map((row) => {
       const mark = row.sym === sym && snap?.last ? snap.last : quotes.find((q) => q.sym === row.sym)?.last
       if (!mark) return row
-      return refreshLockedSetup(row, mark, Math.abs(row.entry - row.sl), row.governor, Date.now(), { '1m': 60_000, '5m': 300_000, '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000 }[row.tf] ?? 900_000)
+      return refreshLockedSetup(row, mark, Math.abs(row.entry - row.sl), row.governor, Date.now(), TIMEFRAME_MS[row.tf] ?? 900_000)
     }))
   }, [snap?.last, quotes, sym])
 
@@ -864,7 +870,7 @@ export default function TerminalApp() {
     const riskUsd = book.equity * (ticketRisk / 100)
     const qty = riskUsd / Math.max(Math.abs(entry - sl), entry * 0.0001)
     // A ticket filled from the Final answer has one target and follows that rule's exit.
-    const trail = Boolean(freshCall && ticketSide === freshCall.side && ticketSl === formatPrice(sym, freshCall.stop) && ticketTp === formatPrice(sym, freshCall.target))
+    const trail = freshCall && ticketSide === freshCall.side && ticketSl === formatPrice(sym, freshCall.stop) && ticketTp === formatPrice(sym, freshCall.target) ? freshCall.rule : undefined
     persist(
       openPaper(book, {
         id: `ticket_${Date.now()}`,
@@ -941,51 +947,55 @@ export default function TerminalApp() {
     />
   )
 
-  const [calls, setCalls] = useState<Partial<Record<Sym, CoinCall>>>(loadCalls)
-  const [callFailed, setCallFailed] = useState<Partial<Record<Sym, boolean>>>({})
+  const [calls, setCalls] = useState<Calls>(loadCalls)
+  const [callFailed, setCallFailed] = useState<Partial<Record<CallKey, boolean>>>({})
   const callsRef = useRef(calls)
   callsRef.current = calls
   const symRef = useRef(sym)
   symRef.current = sym
-  // Every coin is read from the same 4H candles, so the answers do not depend on the chart being viewed.
+  // Every coin is read from the same candles, so the answers do not depend on the chart being viewed.
   useEffect(() => {
     let dead = false
     let timer = 0
-    const busy = new Set<Sym>()
-    const retryAt: Partial<Record<Sym, number>> = {}
+    const busy = new Set<CallKey>()
+    const retryAt: Partial<Record<CallKey, number>> = {}
     const worker = new Worker(new URL('../workers/call.worker.ts', import.meta.url), { type: 'module' })
-    const fresh = (id: Sym) => Date.now() < (callsRef.current[id]?.call?.decidedAt ?? 0) + CALL_STEP
-    const fail = (id: Sym) => {
-      busy.delete(id)
-      retryAt[id] = Date.now() + 60_000
-      if (!dead) setCallFailed((prev) => ({ ...prev, [id]: true }))
+    const fresh = (key: CallKey, step: number) => Date.now() < (callsRef.current[key]?.call?.decidedAt ?? 0) + step
+    const fail = (key: CallKey) => {
+      busy.delete(key)
+      retryAt[key] = Date.now() + 60_000
+      if (!dead) setCallFailed((prev) => ({ ...prev, [key]: true }))
     }
     // The coin on screen goes first, and two load at a time.
     const next = () => {
       if (dead) return
       window.clearTimeout(timer)
-      for (const id of [symRef.current, ...SYMS]) {
-        if (busy.size >= 2) break
-        if (busy.has(id) || fresh(id) || Date.now() < (retryAt[id] ?? 0)) continue
-        busy.add(id)
-        loadHistory(id, '4h', CALL_PAGES).then((candles) => !dead && worker.postMessage({ sym: id, candles })).catch(() => {
-          fail(id)
+      let missing = false
+      for (const job of [...JOBS.filter((row) => row.sym === symRef.current), ...JOBS]) {
+        const key: CallKey = `${job.sym}:${job.rule}`
+        const rule = RULES[job.rule]
+        if (fresh(key, rule.step)) continue
+        missing = true
+        if (busy.size >= 2 || busy.has(key) || Date.now() < (retryAt[key] ?? 0)) continue
+        busy.add(key)
+        loadHistory(job.sym, rule.id === 'fast' ? '1h' : '4h', rule.pages).then((candles) => !dead && worker.postMessage({ ...job, candles })).catch(() => {
+          fail(key)
           next()
         })
       }
-      // Look again just after the next 4-hour candle closes, or sooner if a coin failed to load.
-      const missing = SYMS.some((id) => !fresh(id))
-      timer = window.setTimeout(next, missing ? 15_000 : CALL_STEP - (Date.now() % CALL_STEP) + 4000)
+      // Look again just after the next 1-hour candle closes, or sooner if something is still missing.
+      timer = window.setTimeout(next, missing ? 15_000 : RULES.fast.step - (Date.now() % RULES.fast.step) + 4000)
     }
-    worker.onmessage = (ev: MessageEvent<{ sym: Sym } & CoinCall>) => {
+    worker.onmessage = (ev: MessageEvent<{ sym: Sym; rule: RuleId } & CoinCall>) => {
       if (dead) return
-      const { sym: id, ...row } = ev.data
-      if (!row.call || Date.now() >= row.call.decidedAt + CALL_STEP) fail(id)
+      const { sym: id, rule, ...row } = ev.data
+      const key: CallKey = `${id}:${rule}`
+      if (!row.call || Date.now() >= row.call.decidedAt + RULES[rule].step) fail(key)
       else {
-        busy.delete(id)
-        setCallFailed((prev) => ({ ...prev, [id]: false }))
+        busy.delete(key)
+        setCallFailed((prev) => ({ ...prev, [key]: false }))
       }
-      callsRef.current = { ...callsRef.current, [id]: row }
+      callsRef.current = { ...callsRef.current, [key]: row }
       setCalls(callsRef.current)
       try {
         localStorage.setItem(CALLS_KEY, JSON.stringify(callsRef.current))
@@ -1006,22 +1016,26 @@ export default function TerminalApp() {
     }
   }, [])
 
-  const rawCall = calls[sym]?.call ?? null
+  const allSetups = rankSetups(SYMS, calls, marks, pause, settings.guard)
+  // Big trades belong to the 1D chart. Every smaller chart shows the fast trades only.
+  const ruleId: RuleId = tf === '1d' ? 'slow' : 'fast'
+  const setups = allSetups.filter((row) => row.call.rule === ruleId)
+  const rawCall = calls[`${sym}:${ruleId}`]?.call ?? null
   // An answer more than one candle old is not an answer.
-  const freshCall = rawCall && Date.now() - rawCall.decidedAt < CALL_STEP * 1.5 ? rawCall : null
-  const callTest = calls[sym]?.test ?? null
+  const freshCall = rawCall && isFresh(rawCall) ? rawCall : null
+  const callTest = calls[`${sym}:${ruleId}`]?.test ?? null
   const callLive = snap?.sym === sym ? snap.last : undefined
   const callNow = freshCall ? callStatus(freshCall, callTest, pause, settings.guard, callLive) : null
-  const openSetups = rankSetups(SYMS, calls, marks, pause, settings.guard).filter((row) => row.status === 'NOW')
-  const openKey = openSetups.map((row) => `${row.sym}:${row.call.since}`).join()
+  const openSetups = allSetups.filter((row) => row.status === 'NOW')
+  const openKey = openSetups.map((row) => `${row.sym}:${row.call.rule}:${row.call.since}`).join()
   const announced = useRef(new Set<string>())
   useEffect(() => {
     if (!settings.guard) return
     for (const row of openSetups) {
-      const key = `${row.sym}:${row.call.since}`
+      const key = `${row.sym}:${row.call.rule}:${row.call.since}`
       if (announced.current.has(key)) continue
       announced.current.add(key)
-      alertOnce(`call:${key}`, `Setup open: ${row.sym} ${sideWord(row.call.side)}`, settings.chime)
+      alertOnce(`call:${key}`, `Setup open: ${row.sym} ${sideWord(row.call.side)}, ${row.call.rule === 'slow' ? 'big trade on 1D' : 'fast trade'}`, settings.chime)
     }
   }, [openKey, settings.guard])
 
@@ -1034,13 +1048,13 @@ export default function TerminalApp() {
     })
   }, [quotes])
 
-  // A paper trade opened from the Final answer ends the way the rule was tested: on a 4H close beyond the exit line.
+  // A paper trade opened from the Final answer ends the way the rule was tested: on a candle close beyond the exit line.
   useEffect(() => {
     let next = book
     for (const pos of book.positions) {
-      const call = calls[pos.sym]?.call
+      const call = pos.trail ? calls[`${pos.sym}:${pos.trail === true ? 'slow' : pos.trail}`]?.call : null
       const mark = marks[pos.sym]
-      if (!pos.trail || !call || !mark || call.decidedAt <= pos.openedAt) continue
+      if (!call || !mark || call.decidedAt <= pos.openedAt) continue
       if (pos.side === 'LONG' ? call.close < call.channel[0] : call.close > call.channel[1]) next = closePaper(next, pos.id, mark, 'TREND EXIT', '')
     }
     if (next !== book) persist(next)
@@ -1052,16 +1066,15 @@ export default function TerminalApp() {
 
   const setupsCard = (
     <SetupsCard
-      syms={SYMS}
+      rows={setups}
+      loading={JOBS.filter((job) => job.rule === ruleId && !calls[`${job.sym}:${job.rule}`]).length}
       coins={COINS}
       calls={calls}
-      marks={marks}
-      pause={pause}
-      guardOn={settings.guard}
       sym={sym}
+      rule={ruleId}
       riskPct={settings.riskPct}
       onRisk={(riskPct) => {
-        setSettings((prev) => ({ ...prev, riskPct }))
+        setSettings((prev) => ({ ...prev, riskPct, riskChosen: true }))
         setTicketRisk(riskPct)
       }}
       onOpen={(id) => {
@@ -1076,7 +1089,8 @@ export default function TerminalApp() {
       sym={sym}
       call={freshCall}
       test={callTest}
-      failed={Boolean(callFailed[sym])}
+      failed={Boolean(callFailed[`${sym}:${ruleId}`])}
+      rule={ruleId}
       pause={pause}
       guardOn={settings.guard}
       mark={callLive}
@@ -1225,7 +1239,7 @@ export default function TerminalApp() {
         {mobileTab === 'Chart' && (
           <div className="space-y-3">
             <div className="flex items-center gap-2">
-              <div className="grid min-w-0 flex-1 grid-cols-5 gap-1">
+              <div className="grid min-w-0 flex-1 grid-cols-6 gap-1">
                 {TFS.map((item) => {
                   const bias = mtf.find((row) => row.tf === item.id)
                   return (
@@ -1372,7 +1386,7 @@ export default function TerminalApp() {
           <div className="glass w-full max-w-md space-y-3 rounded-2xl p-4 text-sm">
             <div className="text-base font-semibold">Settings</div>
             <label className="block text-[#8A94A6]">Risk per trade %
-              <input className="num mt-1 h-10 w-full rounded-xl bg-[#171E2B] px-3" type="number" step="0.05" value={settings.riskPct} onChange={(e) => setSettings({ ...settings, riskPct: Number(e.target.value) })} />
+              <input className="num mt-1 h-10 w-full rounded-xl bg-[#171E2B] px-3" type="number" step="0.05" value={settings.riskPct} onChange={(e) => setSettings({ ...settings, riskPct: Number(e.target.value), riskChosen: true })} />
             </label>
             <label className="block text-[#8A94A6]">Max leverage
               <input className="num mt-1 h-10 w-full rounded-xl bg-[#171E2B] px-3" type="number" value={settings.maxLev} onChange={(e) => setSettings({ ...settings, maxLev: Math.min(50, Number(e.target.value)) })} />
@@ -1872,7 +1886,7 @@ function MtfStrip({ rows, active, onPick }: { rows: { tf: Timeframe; bias: 'Bull
     <div className="no-scrollbar flex gap-1 overflow-x-auto" data-mtf="1">
       {(rows.length ? rows : TFS.map((item) => ({ tf: item.id, bias: '…' as const, score: null }))).map((row) => (
         <button key={row.tf} type="button" data-mtf-tf={row.tf} data-mtf-score={row.score ?? ''} onClick={() => onPick(row.tf)} className={`glass shrink-0 rounded-full px-3 py-1 text-[11px] ${active === row.tf ? 'shadow-[0_0_12px_rgba(0,217,255,0.25)]' : ''}`}>
-          <span className="text-[#8A94A6]">{row.tf === '1h' ? '1H' : row.tf === '4h' ? '4H' : row.tf}</span>
+          <span className="text-[#8A94A6]">{TFS.find((item) => item.id === row.tf)?.label ?? row.tf}</span>
           <span className={`ml-2 ${row.bias === 'Bull' ? 'text-[#00F5A0]' : row.bias === 'Bear' ? 'text-[#FF3B6B]' : 'text-[#00D9FF]'}`}>{row.score == null ? '…' : `${row.bias} ${row.score}`}</span>
         </button>
       ))}
