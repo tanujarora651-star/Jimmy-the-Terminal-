@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { makeCall, testCall } from './call.ts'
+import { makeCall, testCall, sizeFor } from './call.ts'
 import type { Candle } from './events.ts'
 
 function market(n: number, seed: number, drift: number): Candle[] {
@@ -44,18 +44,21 @@ test('the past-price test cannot see the future', () => {
   assert.deepEqual(a.slice(0, 5), b.slice(0, 5))
 })
 
-test('plans cover each side once, with levels in the right order', () => {
+test('there is one plan, on the side the trends favour, with levels in order and a size that risks 1%', () => {
   let seen = 0
-  for (let seed = 1; seed <= 25; seed++) {
+  for (let seed = 1; seed <= 40; seed++) {
     const call = makeCall(market(900, seed * 104729, (seed % 3) * 8 - 8), 'BTC')!
-    assert.equal(new Set(call.plans.map((p) => p.side)).size, call.plans.length)
-    for (const { side, setup } of call.plans) {
-      seen += 1
-      const [low, high] = setup.entryZone
-      if (side === 'LONG') assert.ok(setup.sl < low && low <= high && high < setup.tps[1] && setup.tps[0] < setup.tps[1])
-      else assert.ok(setup.sl > high && low <= high && low > setup.tps[1] && setup.tps[0] > setup.tps[1])
-    }
-    if (call.side) assert.deepEqual([call.plans[0]!.side, call.plans[0]!.missing, call.plans[0]!.setup.entry], [call.side, [], call.setup!.entry])
+    const plan = call.plan
+    if (call.side) assert.deepEqual([plan!.side, plan!.missing, plan!.setup.entry], [call.side, [], call.setup!.entry])
+    if (!plan) continue
+    seen += 1
+    const { side, setup } = plan
+    const [low, high] = setup.entryZone
+    if (side === 'LONG') assert.ok(setup.sl < low && low <= high && high < setup.tps[1] && setup.tps[0] < setup.tps[1])
+    else assert.ok(setup.sl > high && low <= high && low > setup.tps[1] && setup.tps[0] > setup.tps[1])
+    const entry = side === 'LONG' ? high : low
+    const size = sizeFor(100, side, setup)
+    assert.ok(Math.abs(size.position * (Math.abs(entry - setup.sl) / entry + 0.0012) - 1) < 1e-9)
   }
-  assert.ok(seen > 40)
+  assert.ok(seen > 20, String(seen))
 })
