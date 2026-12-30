@@ -960,6 +960,7 @@ export default function TerminalApp() {
       showAll={showAllSetups}
       onShowAll={setShowAllSetups}
       markFor={markFor}
+      lockFor={(row) => guardBlock('setups', row.sym, row.tf ?? tf)}
       positions={book.positions}
       onPick={openActivePanel}
     />
@@ -1069,13 +1070,13 @@ export default function TerminalApp() {
             <PulseHud pulse={pulse} last={snap?.last} />
             <LiqHeatmap last={snap?.last} ladder={ladder} />
             <ModeToggle sprint={settings.sprint} onChange={(sprint) => { setSettings((prev) => ({ ...prev, sprint })); setSetupEpoch((n) => n + 1) }} />
-            <SignalSummary setup={setup} snap={snap} equity={equity} sprint={settings.sprint} onRefresh={() => setSetupEpoch((n) => n + 1)} onTrade={() => setup && snap && openFromSetup(setup, snap.last)} />
+            <SignalSummary locked={setup ? guardBlock('setups', setup.sym, setup.tf ?? tf) : ''} setup={setup} snap={snap} equity={equity} sprint={settings.sprint} onRefresh={() => setSetupEpoch((n) => n + 1)} onTrade={() => setup && snap && openFromSetup(setup, snap.last)} />
           </div>
         )}
         {mobileTab === 'Signals' && (
           <div className="space-y-3">
             {signals.map((row) => (
-              <SignalCard key={row.id} row={row} quote={quote(row.sym)} wf={tests[`${row.sym}:${row.tf}`]?.setups ?? null} equity={equity} sprint={settings.sprint} onChart={() => openActivePanel(row)} onTrade={() => openFromSetup(row, quote(row.sym).last ?? row.entry)} />
+              <SignalCard key={row.id} locked={guardBlock('setups', row.sym, row.tf ?? tf)} row={row} quote={quote(row.sym)} wf={tests[`${row.sym}:${row.tf}`]?.setups ?? null} equity={equity} sprint={settings.sprint} onChart={() => openActivePanel(row)} onTrade={() => openFromSetup(row, quote(row.sym).last ?? row.entry)} />
             ))}
             {!signals.length ? <p className="text-sm text-[#8A94A6]">Scanning markets…</p> : null}
           </div>
@@ -1130,7 +1131,7 @@ export default function TerminalApp() {
               ))}
             </div>
             {deskTab === 'Positions' && <div className="space-y-3"><SprintTracker equity={equity} history={book.history} winRate={wf?.winRate ?? 0} payoff={wf?.payoff ?? 0} riskPct={settings.riskPct} leverage={setup?.governor?.leverage ?? 5} /><PositionsPanel book={book} equity={equity} openPnl={openPnl} winRate={winRate} marks={marks} view={posView} setView={setPosView} onKill={killAll} onUnlock={() => persist({ ...book, locked: false })} onClose={(id) => persist(closePaper(book, id, marks[book.positions.find((p) => p.id === id)?.sym ?? sym] ?? 0, 'MANUAL', setup?.regime ?? ''))} onBe={(id) => persist(moveStopToBe(book, id))} /></div>}
-            {deskTab === 'Signals Scanner' && <div className="grid gap-2">{signals.map((row) => <SignalCard key={row.id} row={row} quote={quote(row.sym)} wf={tests[`${row.sym}:${row.tf}`]?.setups ?? null} equity={equity} sprint={settings.sprint} onChart={() => switchMarket(row.sym, row.tf)} onTrade={() => openFromSetup(row, quote(row.sym).last ?? row.entry)} />)}</div>}
+            {deskTab === 'Signals Scanner' && <div className="grid gap-2">{signals.map((row) => <SignalCard key={row.id} locked={guardBlock('setups', row.sym, row.tf ?? tf)} row={row} quote={quote(row.sym)} wf={tests[`${row.sym}:${row.tf}`]?.setups ?? null} equity={equity} sprint={settings.sprint} onChart={() => switchMarket(row.sym, row.tf)} onTrade={() => openFromSetup(row, quote(row.sym).last ?? row.entry)} />)}</div>}
             {deskTab === 'Backtest Lab' && <BacktestCard wf={wf} onRun={runBacktest} />}
             {deskTab === 'History' && <HistoryList book={book} />}
             {deskTab === 'AI Council' && (
@@ -1151,7 +1152,7 @@ export default function TerminalApp() {
         </div>
         <div className="space-y-3">
           <ModeToggle sprint={settings.sprint} onChange={(sprint) => { setSettings((prev) => ({ ...prev, sprint })); setSetupEpoch((n) => n + 1) }} />
-          <SignalSummary setup={setup} snap={snap} equity={equity} sprint={settings.sprint} onRefresh={() => setSetupEpoch((n) => n + 1)} onTrade={() => setup && snap && openFromSetup(setup, snap.last)} />
+          <SignalSummary locked={setup ? guardBlock('setups', setup.sym, setup.tf ?? tf) : ''} setup={setup} snap={snap} equity={equity} sprint={settings.sprint} onRefresh={() => setSetupEpoch((n) => n + 1)} onTrade={() => setup && snap && openFromSetup(setup, snap.last)} />
           <TradeTicket side={ticketSide} setSide={setTicketSide} lev={ticketLev} setLev={setTicketLev} risk={ticketRisk} setRisk={setTicketRisk} entry={ticketEntry} setEntry={setTicketEntry} sl={ticketSl} setSl={setTicketSl} tp={ticketTp} setTp={setTicketTp} setup={setup} equity={book.equity} maxLev={settings.maxLev} riskGuard={settings.riskGuard} liveMark={snap ? formatPrice(sym, snap.last) : '—'} onOpen={openTicket} />
         </div>
       </div> : null}
@@ -1236,9 +1237,11 @@ function ActiveSetupsPanel({
   showAll,
   onShowAll,
   markFor,
+  lockFor,
   positions,
   onPick,
 }: {
+  lockFor: (row: SetupRecord) => string
   rows: SetupRecord[]
   history: SetupRecord[]
   selectedId: string
@@ -1260,7 +1263,9 @@ function ActiveSetupsPanel({
         {rows.map((row) => {
           const mark = markFor(row.sym)
           const pos = positions.find((p) => p.sym === row.sym) ?? null
-          const view = mark ? classifyEntry(row, mark, pos) : null
+          const raw = mark ? classifyEntry(row, mark, pos) : null
+          const lock = raw?.status === 'ENTRY OPEN' ? lockFor(row) : ''
+          const view = raw && lock ? { ...raw, status: 'LOCKED' as const, detail: `In the zone, but do not enter. ${lock}` } : raw
           const glow = view?.status === 'ENTRY OPEN' ? (row.side === 'LONG' ? 'shadow-[0_0_16px_rgba(0,245,160,0.35)]' : 'shadow-[0_0_16px_rgba(255,59,107,0.35)]') : ''
           return (
             <button
@@ -1334,13 +1339,14 @@ function bookImbalance(snap: VenueSnapshot): number {
   return bid + ask ? (bid - ask) / (bid + ask) : 0
 }
 
-function timingLabel(setup: SetupRecord): string {
+function timingLabel(setup: SetupRecord, locked = ''): string {
   if (setup.timing === 'INVALIDATED') return 'INVALIDATED'
+  if (locked && setup.timing === 'ACTIVE') return 'LOCKED'
   if (setup.timing === 'ACTIVE') return 'ENTER NOW · ACTIVE'
   return 'WAIT FOR ENTRY'
 }
 
-function EntryTiming({ setup, mark }: { setup: SetupRecord; mark?: number }) {
+function EntryTiming({ setup, mark, locked }: { setup: SetupRecord; mark?: number; locked: string }) {
   const zone = setup.entryZone
   const low = Math.min(zone[0], zone[1])
   const high = Math.max(zone[0], zone[1])
@@ -1348,18 +1354,21 @@ function EntryTiming({ setup, mark }: { setup: SetupRecord; mark?: number }) {
   const outside = price < low ? low - price : price > high ? price - high : 0
   const risk = Math.max(Math.abs(setup.entry - setup.sl), 1e-9)
   const fill = setup.timing === 'ACTIVE' ? 100 : setup.timing === 'INVALIDATED' ? 0 : Math.max(6, Math.min(96, 100 - (outside / (risk * 3)) * 100))
-  const tone = setup.timing === 'ACTIVE' ? 'bg-[#00F5A0]' : setup.timing === 'INVALIDATED' ? 'bg-[#FF3B6B]' : 'bg-[#FFB800]'
+  const go = setup.timing === 'ACTIVE' && !locked
+  const tone = go ? 'bg-[#00F5A0]' : setup.timing === 'INVALIDATED' ? 'bg-[#FF3B6B]' : 'bg-[#FFB800]'
   return (
     <div data-entry-timing="1" className="mt-3 rounded-xl bg-[#101826] p-3">
       <div className="flex items-center justify-between gap-2">
-        <span className={`text-xs font-semibold ${setup.timing === 'ACTIVE' ? 'text-[#00F5A0]' : setup.timing === 'INVALIDATED' ? 'text-[#FF3B6B]' : 'text-[#FFB800]'}`}>{timingLabel(setup)}</span>
+        <span className={`text-xs font-semibold ${go ? 'text-[#00F5A0]' : setup.timing === 'INVALIDATED' ? 'text-[#FF3B6B]' : 'text-[#FFB800]'}`}>{timingLabel(setup, locked)}</span>
         <span className="num text-[11px] text-[#8A94A6]">{setup.distancePct.toFixed(2)}% from trigger</span>
       </div>
       <div className="mt-2 h-2 overflow-hidden rounded-full bg-[#171E2B]">
         <div className={`h-2 rounded-full ${tone}`} style={{ width: `${fill}%` }} />
       </div>
       <p className="mt-2 text-xs text-[#8A94A6]">
-        {setup.timing === 'ACTIVE'
+        {setup.timing === 'ACTIVE' && locked
+          ? `Price is in the zone, but do not enter. ${locked}`
+          : setup.timing === 'ACTIVE'
           ? `Price is inside ${low.toFixed(2)}–${high.toFixed(2)}. Enter now.`
           : setup.timing === 'INVALIDATED'
             ? `Stop ${setup.sl.toFixed(2)} broke before the entry zone.`
@@ -1371,18 +1380,18 @@ function EntryTiming({ setup, mark }: { setup: SetupRecord; mark?: number }) {
   )
 }
 
-function SignalSummary({ setup, snap, equity, sprint, onRefresh, onTrade }: { setup: SetupRecord | null; snap: VenueSnapshot | null; equity: number; sprint: boolean; onRefresh: () => void; onTrade: () => void }) {
+function SignalSummary({ setup, snap, equity, sprint, locked, onRefresh, onTrade }: { locked: string; setup: SetupRecord | null; snap: VenueSnapshot | null; equity: number; sprint: boolean; onRefresh: () => void; onTrade: () => void }) {
   if (!setup) return <div className="glass rounded-2xl p-4 text-sm text-[#8A94A6]">Building the active signal…</div>
   const long = setup.side === 'LONG'
   return (
     <div className="glass rounded-2xl p-4">
       <div className="flex items-center gap-2">
         <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${long ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#FF3B6B]/12 text-[#FF3B6B]'}`}>{setup.side}</span>
-        <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${setup.timing === 'ACTIVE' ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : setup.timing === 'INVALIDATED' ? 'bg-[#FF3B6B]/12 text-[#FF3B6B]' : 'bg-[#FFB800]/12 text-[#FFB800]'}`}>{timingLabel(setup)}</span>
+        <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${setup.timing === 'ACTIVE' && !locked ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : setup.timing === 'INVALIDATED' ? 'bg-[#FF3B6B]/12 text-[#FF3B6B]' : 'bg-[#FFB800]/12 text-[#FFB800]'}`}>{timingLabel(setup, locked)}</span>
         <span className="rounded-full bg-[#171E2B] px-2.5 py-1 text-xs text-[#8A94A6]">{setup.playbook}</span>
         <button className="ml-auto text-xs text-[#8A94A6]" onClick={onRefresh}>Refresh</button>
       </div>
-      <EntryTiming setup={setup} mark={snap?.last} />
+      <EntryTiming setup={setup} mark={snap?.last} locked={locked} />
       <DualBrainStrip brains={setup.brains} />
       {sprint ? <SprintImpact setup={setup} equity={equity} /> : null}
       <ul className="mt-3 space-y-1 text-xs text-[#8A94A6]">
@@ -1397,9 +1406,9 @@ function SignalSummary({ setup, snap, equity, sprint, onRefresh, onTrade }: { se
         <span>Net R:R {setup.netRR.toFixed(2)}R</span>
         <span>Max safe lev {setup.governor?.leverage ?? '—'}x · Liq {setup.liq.toFixed(0)}</span>
       </div>
-      <p className="mt-2 text-xs text-[#8A94A6]">{setup.caution}</p>
-      <button onClick={onTrade} className={`mt-3 h-12 w-full rounded-xl text-sm font-semibold text-[#05070D] ${long ? 'bg-[#00F5A0]' : 'bg-[#FF3B6B]'}`}>
-        {setup.timing === 'ACTIVE' ? 'Enter Now' : setup.timing === 'INVALIDATED' ? 'Setup Invalidated' : 'Waiting for Entry'} (${setup.governor?.maxLossUsd.toFixed(0) ?? '50'} risk · {setup.governor?.leverage ?? 0}x)
+      <p className="mt-2 text-xs text-[#8A94A6]">{locked || setup.caution}</p>
+      <button onClick={onTrade} className={`mt-3 h-12 w-full rounded-xl text-sm font-semibold ${locked ? 'bg-[#171E2B] text-[#8A94A6]' : `text-[#05070D] ${long ? 'bg-[#00F5A0]' : 'bg-[#FF3B6B]'}`}`}>
+        {locked ? 'Locked by Money Guard' : <>{setup.timing === 'ACTIVE' ? 'Enter Now' : setup.timing === 'INVALIDATED' ? 'Setup Invalidated' : 'Waiting for Entry'} (${setup.governor?.maxLossUsd.toFixed(0) ?? '50'} risk · {setup.governor?.leverage ?? 0}x)</>}
       </button>
       {snap ? <p className="mt-2 text-xs text-[#8A94A6]">Mark {snap.last.toFixed(2)}. Levels stay locked until the setup ends.</p> : null}
     </div>
@@ -1410,7 +1419,7 @@ function Metric({ label, value }: { label: string; value: string }) {
   return <div className="rounded-xl bg-[#101826] p-2"><div className="text-[10px] text-[#8A94A6]">{label}</div><div className="num mt-1 text-xs">{value}</div></div>
 }
 
-function SignalCard({ row, quote, wf, equity, sprint, onChart, onTrade }: { row: SetupRecord; quote: { last?: number; change?: number }; wf: RuleTest | null; equity: number; sprint: boolean; onChart: () => void; onTrade: () => void }) {
+function SignalCard({ row, quote, wf, equity, sprint, locked, onChart, onTrade }: { locked: string; row: SetupRecord; quote: { last?: number; change?: number }; wf: RuleTest | null; equity: number; sprint: boolean; onChart: () => void; onTrade: () => void }) {
   return (
     <div className="glass rounded-2xl p-4">
       <div className="flex items-center justify-between">
@@ -1420,7 +1429,7 @@ function SignalCard({ row, quote, wf, equity, sprint, onChart, onTrade }: { row:
         </div>
         <div className="flex gap-1">
           <span className={`rounded-full px-2 py-1 text-[11px] ${row.side === 'LONG' ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#FF3B6B]/12 text-[#FF3B6B]'}`}>{row.side}</span>
-          <span className="rounded-full bg-[#171E2B] px-2 py-1 text-[11px]">{timingLabel(row)}</span>
+          <span className="rounded-full bg-[#171E2B] px-2 py-1 text-[11px]">{timingLabel(row, locked)}</span>
         </div>
       </div>
       <div className="num mt-3 grid grid-cols-2 gap-2 text-xs text-[#8A94A6]">
@@ -1434,12 +1443,12 @@ function SignalCard({ row, quote, wf, equity, sprint, onChart, onTrade }: { row:
       </div>
       <DualBrainStrip brains={row.brains} />
       {sprint ? <SprintImpact setup={row} equity={equity} /> : null}
-      <EntryTiming setup={row} mark={quote.last} />
+      <EntryTiming setup={row} mark={quote.last} locked={locked} />
       <p className="mt-2 text-xs">{row.playbook}. {row.checklist[0] ?? row.regime}</p>
       <p className="mt-1 text-xs text-[#8A94A6]">Invalidation: price trades through {row.sl.toFixed(2)}.</p>
       <div className="mt-3 grid grid-cols-2 gap-2">
         <button className="h-10 rounded-xl bg-[#171E2B] text-sm" onClick={onChart}>View Chart</button>
-        <button className={`h-10 rounded-xl text-sm font-semibold ${row.timing === 'ACTIVE' ? 'bg-[#00F5A0] text-[#05070D]' : 'bg-[#171E2B] text-[#8A94A6]'}`} onClick={onTrade}>{row.timing === 'ACTIVE' ? 'Paper Trade' : row.timing === 'INVALIDATED' ? 'Setup ended' : 'Not ready yet'}</button>
+        <button className={`h-10 rounded-xl text-sm font-semibold ${row.timing === 'ACTIVE' && !locked ? 'bg-[#00F5A0] text-[#05070D]' : 'bg-[#171E2B] text-[#8A94A6]'}`} onClick={onTrade}>{locked && row.timing !== 'INVALIDATED' ? 'Locked' : row.timing === 'ACTIVE' ? 'Paper Trade' : row.timing === 'INVALIDATED' ? 'Setup ended' : 'Not ready yet'}</button>
       </div>
     </div>
   )
