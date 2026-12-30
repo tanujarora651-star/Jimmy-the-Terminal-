@@ -236,5 +236,5 @@ export async function loadTickerStrip(): Promise<TickerQuote[]> {
 
 export function binanceTradeSockets(sym: Sym): string[] {
   const s = SYMBOLS[sym].binance.toLowerCase()
-  return [`wss://fstream.binance.com/ws/${s}@aggTrade`, `wss://stream.binance.com:9443/ws/${SYMBOLS[sym].spot.toLowerCase()}@aggTrade`]
+  return [`wss://fstream.binance.com/market/ws/${s}@aggTrade`, `wss://stream.binance.com:9443/ws/${SYMBOLS[sym].spot.toLowerCase()}@aggTrade`]
 }

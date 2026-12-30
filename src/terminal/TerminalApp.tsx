@@ -21,7 +21,7 @@ import type { WalkForwardResult } from '../core/walkforward'
 import { candlesMatchTimeframe, enrichHistory, loadTickerStrip, loadVenue, type TickerQuote, type Timeframe, type VenueSnapshot } from '../venues/fetch'
 import { formatPrice } from '../venues/tfguard'
 import { readCache, writeCache } from '../venues/cache'
-import { applyCandle, applyTrade, startStreams } from '../venues/stream'
+import { applyCandle, applyTrade, mergeCandles, startStreams } from '../venues/stream'
 import { ChartPane, type OverlayFlags } from './ChartPane'
 import { ErrorBoundary } from '../components/ErrorBoundary'
 import { compoundPlan, loadHeadlines, macroRadar, runBots, type BotReport, type NewsHeadline } from '../core/intel'
@@ -175,7 +175,7 @@ export default function TerminalApp() {
           return {
             ...snapshot,
             last: prev.last,
-            candles: prev.candles,
+            candles: snapshot.market === 'PERP' ? mergeCandles(snapshot.candles, prev.candles) : prev.candles,
             bids: prev.bids.length ? prev.bids : snapshot.bids,
             asks: prev.asks.length ? prev.asks : snapshot.asks,
             trades: prev.trades.length ? prev.trades : snapshot.trades,
@@ -286,6 +286,12 @@ export default function TerminalApp() {
         pendingBook = { bids, asks }
         schedule()
       },
+      onStatus: (status) => {
+        // Trades mark the feed live. Losing it hands the price back to REST polling instead of freezing it.
+        if (!status.live) setSnap((prev) => (prev?.live && prev.sym === sym && prev.tf === tf ? { ...prev, live: false } : prev))
+      },
+      // Gold futures (XAUUSDT) and the spot fallback (PAXG) trade at different prices.
+      allowSpot: () => sym !== 'XAU' || snapRef.current?.market === 'SPOT',
       onLiquidation: (row) => setSnap((prev) => (prev && prev.sym === sym && prev.tf === tf ? { ...prev, liquidations: [row, ...prev.liquidations].slice(0, 12) } : prev)),
     })
     return () => {

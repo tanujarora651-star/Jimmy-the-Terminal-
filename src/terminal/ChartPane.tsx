@@ -73,6 +73,7 @@ export function ChartPane({
   const markersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null)
   const loadedKeyRef = useRef('')
   const lastRenderedTimeRef = useRef(0)
+  const renderedTimesRef = useRef<Set<number>>(new Set())
   const oiSigRef = useRef('')
   const [resetTick, setResetTick] = useState(0)
 
@@ -173,6 +174,7 @@ export function ChartPane({
     const fresh = loadedKeyRef.current !== loadKey
     const paintAll = () => {
       series.setData(bars)
+      renderedTimesRef.current = new Set(bars.map((bar) => Number(bar.time)))
       lastRenderedTimeRef.current = Number(bars[bars.length - 1]?.time ?? 0)
     }
     if (fresh) {
@@ -227,9 +229,13 @@ export function ChartPane({
       }
       const last = bars[bars.length - 1]!
       const lastTime = Number(last.time)
+      const rendered = renderedTimesRef.current
+      const oldest = Math.min(...rendered)
+      const hasGap = bars.slice(0, -1).some((bar) => Number(bar.time) > oldest && !rendered.has(Number(bar.time)))
       try {
-        if (lastTime >= lastRenderedTimeRef.current) {
+        if (!hasGap && lastTime >= lastRenderedTimeRef.current) {
           series.update(last)
+          rendered.add(lastTime)
           lastRenderedTimeRef.current = lastTime
         } else {
           paintAll()

@@ -25,7 +25,7 @@ export function protectiveStop({ symbol, side, stopPrice, quantity }) {
     paperOnly: false,
   })
   if (decision.action === 'VETO') return { blocked: true, decision }
-  const query = `symbol=${symbol}&side=${side === 'LONG' ? 'SELL' : 'BUY'}&type=STOP_MARKET&stopPrice=${stopPrice}&quantity=${quantity}&workingType=MARK_PRICE&timestamp=${Date.now()}`
+  const query = `symbol=${symbol}&side=${side === 'LONG' ? 'SELL' : 'BUY'}&algoType=CONDITIONAL&type=STOP_MARKET&triggerPrice=${stopPrice}&quantity=${quantity}&workingType=MARK_PRICE&timestamp=${Date.now()}`
   return {
     blocked: false,
     path: '/fapi/v1/algoOrder',
