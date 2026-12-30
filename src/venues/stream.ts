@@ -246,7 +246,9 @@ export function applyTrade(snap: VenueSnapshot, trade: { price: number; qty: num
   const step = TIMEFRAME_MS[snap.tf]
   const bucket = Math.floor(trade.time / step) * step
   if (trade.venue === 'BIN') {
-    if (last && bucket > last.time) {
+    if (last && bucket > last.time + step) {
+      // Bars are missing in between. Keep the price live and let the REST refresh fill the history first.
+    } else if (last && bucket > last.time) {
       candles.push({ time: bucket, open: trade.price, high: trade.price, low: trade.price, close: trade.price, volume: trade.qty })
     } else if (last) {
       candles[candles.length - 1] = {
@@ -276,6 +278,7 @@ export function applyCandle(snap: VenueSnapshot, candle: Candle, tf: Timeframe =
   const candles = snap.candles.slice()
   const last = candles.at(-1)
   if (!candleFitsSeries(last?.time, candle.time, tf)) return snap
+  if (last && candle.time > last.time + TIMEFRAME_MS[tf]) return snap
   if (last && last.time === candle.time) {
     const close = snap.live ? snap.last : candle.close
     candles[candles.length - 1] = {

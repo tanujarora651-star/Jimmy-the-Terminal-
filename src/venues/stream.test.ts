@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, mock, test } from 'node:test'
 import type { Candle } from '../core/events.ts'
-import { futuresStreamUrls, mergeCandles, startStreams, type StreamHandlers } from './stream.ts'
+import { applyTrade, futuresStreamUrls, mergeCandles, startStreams, type StreamHandlers } from './stream.ts'
+import { candlesAreStale } from './tfguard.ts'
+import type { VenueSnapshot } from './fetch.ts'
 
 class FakeSocket {
   static all: FakeSocket[] = []
@@ -124,4 +126,18 @@ test('merging fills missed bars and keeps the streamed last bar', () => {
   const bar = (time: number, close: number): Candle => ({ time, open: 1, high: close, low: 1, close, volume: 1 })
   const merged = mergeCandles([bar(1, 10), bar(2, 20), bar(3, 30)], [bar(1, 10), bar(3, 33), bar(4, 40)])
   assert.deepEqual(merged.map((c) => [c.time, c.close]), [[1, 10], [2, 20], [3, 33], [4, 40]])
+})
+
+test('a live trade never adds a candle after a gap in saved history', () => {
+  const step = 900_000
+  const bar = { time: step * 100, open: 1, high: 1, low: 1, close: 1, volume: 1 }
+  const snap = { tf: '15m', last: 1, candles: [bar], trades: [], cvd: 0, cvdByVenue: {} } as unknown as VenueSnapshot
+  const at = (time: number) => applyTrade(snap, { price: 2, qty: 1, side: 'buy', time, venue: 'BIN' })
+  assert.equal(at(step * 101).candles.length, 2)
+  const gapped = at(step * 112)
+  assert.equal(gapped.candles.length, 1)
+  assert.equal(gapped.candles[0]!.close, 1)
+  assert.equal(gapped.last, 2)
+  assert.equal(candlesAreStale([bar], '15m', step * 112), true)
+  assert.equal(candlesAreStale([bar], '15m', step * 101), false)
 })

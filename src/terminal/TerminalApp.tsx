@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { BrainCircuit, CandlestickChart, Radar, Settings as SettingsIcon, SlidersHorizontal, Wallet, ArrowLeftRight } from 'lucide-react'
 import type { Sym } from '../core/events'
 import { classifyRegime } from '../core/regime'
 import { buildLevels, estimatedLiquidationLadder } from '../core/levels'
@@ -19,7 +20,7 @@ import {
 } from '../core/paper'
 import type { WalkForwardResult } from '../core/walkforward'
 import { candlesMatchTimeframe, enrichHistory, loadTickerStrip, loadVenue, type TickerQuote, type Timeframe, type VenueSnapshot } from '../venues/fetch'
-import { formatPrice } from '../venues/tfguard'
+import { candlesAreStale, formatPrice } from '../venues/tfguard'
 import { readCache, writeCache } from '../venues/cache'
 import { applyCandle, applyTrade, mergeCandles, startStreams } from '../venues/stream'
 import { ChartPane, type OverlayFlags } from './ChartPane'
@@ -63,6 +64,20 @@ function loadSettings(): Settings {
   }
 }
 
+const OVERLAY_KEY = 'jimmy.overlays.v1'
+/** One alert per setup in this window, however often price crosses the edge of the zone. */
+const ALERT_COOLDOWN_MS = 5 * 60_000
+
+function loadOverlays(): OverlayFlags {
+  const phone = window.innerWidth < 1024
+  const defaults: OverlayFlags = { zones: true, fvg: !phone, levels: true, trendlines: !phone, patterns: !phone, liquidity: false, volProfile: false, ema: false, setup: true }
+  try {
+    return { ...defaults, ...(JSON.parse(localStorage.getItem(OVERLAY_KEY) || '{}') as Partial<OverlayFlags>) }
+  } catch {
+    return defaults
+  }
+}
+
 export default function TerminalApp() {
   const [sym, setSym] = useState<Sym>('BTC')
   const [tf, setTf] = useState<Timeframe>('15m')
@@ -86,7 +101,7 @@ export default function TerminalApp() {
   }, [settings])
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [gatewayHealth, setGatewayHealth] = useState('Not checked')
-  const [overlays, setOverlays] = useState<OverlayFlags>({ zones: true, fvg: true, levels: true, trendlines: true, patterns: true, liquidity: false, volProfile: false, ema: false, setup: true })
+  const [overlays, setOverlays] = useState<OverlayFlags>(() => loadOverlays())
   const [mtf, setMtf] = useState<{ tf: Timeframe; bias: 'Bull' | 'Bear' | 'Flat' | '…'; score: number | null }[]>([])
   const [priceFlash, setPriceFlash] = useState<'up' | 'down' | ''>('')
   const prevLast = useRef<number | null>(null)
@@ -105,7 +120,16 @@ export default function TerminalApp() {
   const [ticketEntry, setTicketEntry] = useState('')
   const [ticketSl, setTicketSl] = useState('')
   const [ticketTp, setTicketTp] = useState('')
-  const lockRef = useRef<{ key: string; setup: SetupRecord } | null>(null)
+  useEffect(() => {
+    try {
+      localStorage.setItem(OVERLAY_KEY, JSON.stringify(overlays))
+    } catch {
+      /* storage is optional */
+    }
+  }, [overlays])
+  const lockRef = useRef<{ key: string; setup: SetupRecord; endedBar?: number } | null>(null)
+  const alertedRef = useRef<Record<string, number>>({})
+  const toastTimer = useRef(0)
   const timingRef = useRef<SetupRecord['timing'] | ''>('')
   const [news, setNews] = useState<NewsHeadline[]>([])
   const [bots, setBots] = useState<BotReport[]>([])
@@ -145,7 +169,16 @@ export default function TerminalApp() {
 
   const flash = (msg: string) => {
     setToast(msg)
-    window.setTimeout(() => setToast(''), 2200)
+    window.clearTimeout(toastTimer.current)
+    toastTimer.current = window.setTimeout(() => setToast(''), 2600)
+  }
+
+  const alertOnce = (key: string, msg: string, chime: boolean) => {
+    const now = Date.now()
+    if (now - (alertedRef.current[key] ?? 0) < ALERT_COOLDOWN_MS) return
+    alertedRef.current[key] = now
+    flash(msg)
+    if (chime) playEntryChime()
   }
 
   const runAudit = async () => {
@@ -175,7 +208,8 @@ export default function TerminalApp() {
           return {
             ...snapshot,
             last: prev.last,
-            candles: snapshot.market === 'PERP' ? mergeCandles(snapshot.candles, prev.candles) : prev.candles,
+            // PAXG spot history must not be spliced into the XAUUSDT futures chart.
+            candles: snapshot.market === 'PERP' || snapshot.sym !== 'XAU' || prev.market === 'SPOT' ? mergeCandles(snapshot.candles, prev.candles) : prev.candles,
             bids: prev.bids.length ? prev.bids : snapshot.bids,
             asks: prev.asks.length ? prev.asks : snapshot.asks,
             trades: prev.trades.length ? prev.trades : snapshot.trades,
@@ -269,13 +303,14 @@ export default function TerminalApp() {
         return next
       })
     }
+    // Redrawing on every trade makes phones stutter and drains the battery. Five updates a second still reads as live.
     const schedule = () => {
-      if (!frame) frame = window.requestAnimationFrame(flush)
+      if (!frame) frame = window.setTimeout(flush, 200)
     }
     const stop = startStreams(sym, tf, {
       onTrade: (trade) => {
         pendingTrades.push(trade)
-        if (pendingTrades.length > 80) pendingTrades = pendingTrades.slice(-80)
+        if (pendingTrades.length > 500) pendingTrades = pendingTrades.slice(-500)
         schedule()
       },
       onCandle: (candle) => {
@@ -296,7 +331,7 @@ export default function TerminalApp() {
     })
     return () => {
       stop()
-      if (frame) window.cancelAnimationFrame(frame)
+      if (frame) window.clearTimeout(frame)
     }
   }, [sym, tf])
 
@@ -423,6 +458,9 @@ export default function TerminalApp() {
     }
   }, [sym, tf, book.equity, book.locked, settings, wf?.trades, news])
 
+  // Changes when a candle closes, not on every trade.
+  const barKey = snap?.candles.length ? `${snap.sym}:${snap.tf}:${snap.candles[0]!.time}:${snap.candles.length}:${snap.candles.at(-1)!.time}` : ''
+
   useEffect(() => {
     if (!snap?.candles.length) return
     let worker: Worker | null = null
@@ -439,7 +477,7 @@ export default function TerminalApp() {
       void import('../core/walkforward').then((m) => setWf(m.walkForward(snap.candles)))
     }
     return () => worker?.terminate()
-  }, [snap?.candles])
+  }, [barKey])
 
   const derived = useMemo(() => {
     if (!snap || snap.candles.length < 40) return null
@@ -486,6 +524,9 @@ export default function TerminalApp() {
 
   useEffect(() => {
     if (!snap || !derived || snap.sym !== sym || snap.tf !== tf || !candlesMatchTimeframe(snap.candles, tf)) return
+    // Saved candles paint instantly, but a setup built on them would use hours-old levels.
+    if (candlesAreStale(snap.candles, tf)) return
+    const lastBar = snap.candles.at(-1)!.time
     const dayPnlPct = book.startEquity ? (periodPnl(book.history, 86400000) / book.startEquity) * 100 : 0
     const weekPnlPct = book.startEquity ? (periodPnl(book.history, 7 * 86400000) / book.startEquity) * 100 : 0
     const brains = runDualBrain({
@@ -532,14 +573,14 @@ export default function TerminalApp() {
     })
     const lockKey = `${sym}:${tf}:${setupEpoch}`
     const locked = lockRef.current
-    if (locked && locked.key === lockKey && locked.setup.state === 'INVALIDATED') {
+    if (locked && locked.key === lockKey && locked.setup.state === 'INVALIDATED' && locked.endedBar === lastBar) {
       setSetup(locked.setup)
       return
     }
     if (locked && locked.key === lockKey && !['INVALIDATED', 'CLOSED', 'EXPIRED'].includes(locked.setup.state)) {
       const refreshed = refreshLockedSetup(locked.setup, snap.last, derived.levels.atr, governor, Date.now(), { '1m': 60_000, '5m': 300_000, '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000 }[tf])
       if (refreshed.state === 'INVALIDATED' || !['CLOSED', 'EXPIRED'].includes(refreshed.state)) {
-        lockRef.current = { key: lockKey, setup: refreshed }
+        lockRef.current = { key: lockKey, setup: refreshed, endedBar: refreshed.state === 'INVALIDATED' ? lastBar : undefined }
         setSetup(refreshed)
         setScanner((rows) => [refreshed, ...rows.filter((r) => r.sym !== refreshed.sym)].slice(0, 8))
         return
@@ -583,11 +624,10 @@ export default function TerminalApp() {
     const previous = timingRef.current
     timingRef.current = setup.timing
     if (previous === 'WAIT' && setup.timing === 'ACTIVE') {
-      flash(`ENTER NOW · ACTIVE — ${setup.sym} ${setup.side} at ${setup.entry.toFixed(2)}`)
-      if (settings.chime) playEntryChime()
+      alertOnce(`${setup.id}:open`, `Entry open: ${setup.sym} ${setup.side} at ${setup.entry.toFixed(2)}`, settings.chime)
     }
     if (setup.timing === 'INVALIDATED' && previous && previous !== 'INVALIDATED') {
-      flash(`INVALIDATED — ${setup.sym} broke ${setup.sl.toFixed(2)} before entry`)
+      alertOnce(`${setup.id}:invalid`, `Setup ended: ${setup.sym} broke ${setup.sl.toFixed(2)} before entry`, false)
     }
   }, [setup, settings.chime])
 
@@ -608,8 +648,7 @@ export default function TerminalApp() {
       const view = classifyEntry(row, mark, pos)
       const previous = entryStatusRef.current[row.id]
       if (previous && previous !== 'ENTRY OPEN' && view.status === 'ENTRY OPEN') {
-        flash(`ENTRY OPEN — ${row.sym} ${row.side} at ${row.entryZone[0].toFixed(2)}–${row.entryZone[1].toFixed(2)}`)
-        if (settings.chime) playEntryChime()
+        alertOnce(`${row.id}:open`, `Entry open: ${row.sym} ${row.side} at ${row.entryZone[0].toFixed(2)}–${row.entryZone[1].toFixed(2)}`, settings.chime)
       }
       entryStatusRef.current[row.id] = view.status
       if (view.finished) finished.push(row)
@@ -669,7 +708,7 @@ export default function TerminalApp() {
   useEffect(() => {
     if (!snap?.candles.length) return
     setBots(runBots(snap.candles, snap.funding))
-  }, [snap?.candles, snap?.funding])
+  }, [barKey, snap?.funding])
 
   useEffect(() => {
     if (!snap || book.locked) return
@@ -801,7 +840,7 @@ export default function TerminalApp() {
   const chartSetup = (() => {
     const selected = selectedSetupId ? scanner.find((row) => row.id === selectedSetupId && row.sym === sym && row.tf === tf) : null
     const candidate = selected || setup
-    return candidate && candidate.sym === sym && candidate.tf === tf ? candidate : null
+    return candidate && candidate.sym === sym && candidate.tf === tf && !['INVALIDATED', 'CLOSED', 'EXPIRED'].includes(candidate.state) ? candidate : null
   })()
   const markFor = (id: Sym) => (id === sym && snap ? snap.last : quotes.find((row) => row.sym === id)?.last)
   const activeRows = signals.filter((row) => {
@@ -828,7 +867,7 @@ export default function TerminalApp() {
     />
   )
   const chartBlock = (
-    <div className={`glass relative min-w-0 overflow-hidden rounded-2xl ${chartExpanded ? 'fixed inset-x-3 top-16 z-30 h-[76vh]' : 'h-[46vh] min-h-[340px]'} lg:h-[calc(100dvh-280px)] lg:min-h-[420px]`}>
+    <div className={`glass min-w-0 overflow-hidden ${chartExpanded ? 'fixed inset-x-0 top-0 z-50 h-dvh pb-[env(safe-area-inset-bottom)] lg:relative lg:z-auto' : 'relative h-[50dvh] min-h-[340px] rounded-2xl'} lg:h-[calc(100dvh-280px)] lg:min-h-[420px]`}>
       {snap?.sym === sym && snap.candles.length && snap.tf === tf && candlesMatchTimeframe(snap.candles, tf) ? (
         <ErrorBoundary label="chart" onReload={() => setTf((current) => current)}>
         <ChartPane
@@ -850,6 +889,7 @@ export default function TerminalApp() {
       ) : (
         <div className="flex h-full items-center justify-center text-sm text-[#8A94A6]">Loading {sym} market…</div>
       )}
+      {snap?.candles.length && candlesAreStale(snap.candles, tf) ? <div className="pointer-events-none absolute inset-x-0 bottom-10 z-10 text-center text-xs text-[#FFB800]">Updating candles…</div> : null}
     </div>
   )
 
@@ -865,15 +905,15 @@ export default function TerminalApp() {
               {snap && Number.isFinite(snap.changePct) ? `${snap.changePct.toFixed(2)}%` : '—'}
             </span>
           </button>
-          <span className="ml-auto flex items-center gap-1 text-[11px] text-[#8A94A6]">
+          <span className="ml-auto flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] text-[#8A94A6]">
             <span className={`h-2 w-2 rounded-full ${snap?.live ? 'pulse-dot bg-[#00F5A0]' : 'bg-[#8A94A6]'}`} />
-            {snap?.live ? `LIVE ${snap.latencyMs}ms` : 'CACHED'}
+            {snap?.live ? 'LIVE' : 'DELAYED'}
           </span>
-          <button className="h-9 w-9 rounded-xl bg-[#171E2B] text-[#8A94A6]" aria-label="Settings" onClick={() => setSettingsOpen(true)}>⚙</button>
+          <button className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#171E2B] text-[#8A94A6]" aria-label="Settings" onClick={() => setSettingsOpen(true)}><SettingsIcon size={18} /></button>
         </div>
         {news.some((n) => n.highImpact) ? (
-          <button className="mt-2 w-full rounded-full bg-[#FFB800]/12 px-3 py-1 text-left text-[11px] text-[#FFB800]" onClick={() => setMobileTab('AI Brain')}>
-            High-impact macro headline on the tape
+          <button className="mt-1 block w-full truncate rounded-full bg-[#FFB800]/12 px-3 py-1 text-left text-[11px] text-[#FFB800]" onClick={() => setMobileTab('AI Brain')}>
+            {news.find((n) => n.highImpact)?.title}
           </button>
         ) : null}
         <div className="hidden items-center gap-3 lg:flex">
@@ -910,15 +950,19 @@ export default function TerminalApp() {
         {mobileTab === 'Chart' && (
           <div className="space-y-3">
             <div className="flex items-center gap-2">
-              <div className="no-scrollbar flex gap-1 overflow-x-auto">
-                {TFS.map((item) => (
-                  <button key={item.id} data-tf={item.id} onClick={() => switchMarket(sym, item.id)} className={`rounded-full px-3 py-1.5 text-xs ${tf === item.id ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'glass text-[#8A94A6]'}`}>{item.label}</button>
-                ))}
+              <div className="grid min-w-0 flex-1 grid-cols-5 gap-1">
+                {TFS.map((item) => {
+                  const bias = mtf.find((row) => row.tf === item.id)
+                  return (
+                    <button key={item.id} data-tf={item.id} data-mtf-score={bias?.score ?? ''} onClick={() => switchMarket(sym, item.id)} className={`flex h-11 flex-col items-center justify-center rounded-xl ${tf === item.id ? 'bg-[#00F5A0]/12 ring-1 ring-[#00F5A0]/40' : 'bg-[#101826]'}`}>
+                      <span className={`text-[13px] font-semibold ${tf === item.id ? 'text-[#00F5A0]' : 'text-[#F3F6FA]'}`}>{item.label}</span>
+                      <span className={`text-[10px] ${bias?.bias === 'Bull' ? 'text-[#00F5A0]' : bias?.bias === 'Bear' ? 'text-[#FF3B6B]' : 'text-[#8A94A6]'}`}>{bias?.score == null ? '…' : `${bias.bias} ${bias.score}`}</span>
+                    </button>
+                  )
+                })}
               </div>
-              <button className="ml-auto rounded-full glass px-3 py-1.5 text-xs" onClick={() => setIndicatorsOpen((v) => !v)}>Indicators</button>
+              <button aria-label="Indicators" aria-expanded={indicatorsOpen} className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${indicatorsOpen ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#101826] text-[#8A94A6]'}`} onClick={() => setIndicatorsOpen((v) => !v)}><SlidersHorizontal size={18} /></button>
             </div>
-            <OverlayChips overlays={overlays} setOverlays={setOverlays} />
-            <MtfStrip rows={mtf} active={tf} onPick={(next) => switchMarket(sym, next)} />
             {indicatorsOpen ? <IndicatorSheet overlays={overlays} setOverlays={setOverlays} showSub={showSub} setShowSub={setShowSub} /> : null}
             {chartBlock}
             {activePanel}
@@ -1010,12 +1054,12 @@ export default function TerminalApp() {
         </div>
       </div> : null}
 
-      <nav className="fixed inset-x-3 bottom-3 z-30 lg:hidden">
-        <div className="glass grid h-16 grid-cols-5 rounded-2xl" data-bottom-nav="1">
+      <nav className="bottom-nav fixed inset-x-0 bottom-0 z-30 lg:hidden">
+        <div className="grid h-14 grid-cols-5" data-bottom-nav="1">
           {MOBILE_TABS.map((tab) => (
             <button key={tab} onClick={() => setMobileTab(tab)} className={`relative flex flex-col items-center justify-center gap-1 text-[10px] ${mobileTab === tab ? 'text-[#00F5A0]' : 'text-[#8A94A6]'}`}>
-              {mobileTab === tab ? <span className="absolute inset-x-3 top-1 h-8 rounded-full bg-[#00F5A0]/12 shadow-[0_0_18px_rgba(0,245,160,0.35)]" /> : null}
-              <TabIcon tab={tab} active={mobileTab === tab} />
+              {mobileTab === tab ? <span className="absolute inset-x-5 top-0 h-0.5 rounded-full bg-[#00F5A0]" /> : null}
+              <TabIcon tab={tab} />
               {tab}
             </button>
           ))}
@@ -1078,7 +1122,7 @@ export default function TerminalApp() {
           </div>
         </div>
       ) : null}
-      {toast ? <div className="fixed bottom-24 left-1/2 z-50 -translate-x-1/2 rounded-full bg-[#171E2B] px-4 py-2 text-sm lg:bottom-6">{toast}</div> : null}
+      {toast ? <div className="pointer-events-none fixed left-1/2 top-[calc(4.75rem+env(safe-area-inset-top))] z-50 w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-xl border border-white/10 bg-[#171E2B] px-4 py-2 text-center text-sm shadow-xl lg:bottom-6 lg:top-auto">{toast}</div> : null}
     </div>
   )
 }
@@ -1562,6 +1606,8 @@ function IndicatorSheet({ overlays, setOverlays, showSub, setShowSub }: { overla
       {CHIP_KEYS.map((chip) => (
         <button key={chip.key} onClick={() => setOverlays((prev) => ({ ...prev, [chip.key]: !prev[chip.key] }))} className={`rounded-full px-3 py-1 text-xs ${overlays[chip.key] ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#101826] text-[#8A94A6]'}`}>{chip.label}</button>
       ))}
+      <button onClick={() => setOverlays(() => CLEAN_OVERLAYS)} className="rounded-full bg-[#101826] px-3 py-1 text-xs text-[#8A94A6] lg:hidden">Clean</button>
+      <button onClick={() => setOverlays(() => PRO_OVERLAYS)} className="rounded-full bg-[#8B5CF6]/16 px-3 py-1 text-xs text-[#8B5CF6] lg:hidden">Full Pro</button>
       <button onClick={() => setShowSub(!showSub)} className={`rounded-full px-3 py-1 text-xs ${showSub ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#101826] text-[#8A94A6]'}`}>CVD / OI</button>
     </div>
   )
@@ -1708,7 +1754,9 @@ function SprintTracker({ equity, history, winRate, payoff, riskPct, leverage }: 
   )
 }
 
-function TabIcon({ active }: { tab: string; active: boolean }) {
-  const stroke = active ? '#00F5A0' : '#8A94A6'
-  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={stroke} strokeWidth="1.8"><circle cx="12" cy="12" r="7" /></svg>
+const TAB_ICONS = { Chart: CandlestickChart, Signals: Radar, Trade: ArrowLeftRight, Positions: Wallet, 'AI Brain': BrainCircuit } as const
+
+function TabIcon({ tab }: { tab: keyof typeof TAB_ICONS }) {
+  const Icon = TAB_ICONS[tab]
+  return <Icon size={20} strokeWidth={1.8} />
 }

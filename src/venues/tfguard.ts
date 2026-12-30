@@ -20,6 +20,12 @@ export function candlesMatchTimeframe(candles: { time: number }[], tf: Timeframe
   return Math.abs(step - TIMEFRAME_MS[tf]) <= TIMEFRAME_MS[tf] * 0.05
 }
 
+/** True when the newest candle is old enough that levels built from the series would be out of date. */
+export function candlesAreStale(candles: { time: number }[], tf: Timeframe, now = Date.now()): boolean {
+  const last = candles.at(-1)
+  return !last || now - last.time > TIMEFRAME_MS[tf] * 2
+}
+
 export function priceDigits(sym: string): number {
   if (sym === 'SOL') return 3
   if (sym === 'ETH' || sym === 'XAU') return 2

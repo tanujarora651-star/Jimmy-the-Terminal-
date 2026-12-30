@@ -4,6 +4,7 @@ import {
   ColorType,
   HistogramSeries,
   LineSeries,
+  TickMarkType,
   createChart,
   createSeriesMarkers,
   type IChartApi,
@@ -76,6 +77,12 @@ export function ChartPane({
   const renderedTimesRef = useRef<Set<number>>(new Set())
   const oiSigRef = useRef('')
   const [resetTick, setResetTick] = useState(0)
+  const showLatest = (chart: IChartApi, count: number) => {
+    // 180 bars on a phone are about 1.5px wide each, so open on the most recent ones.
+    if (window.innerWidth < 1024 && count > 70) chart.timeScale().setVisibleLogicalRange({ from: count - 64, to: count + 5 })
+    else chart.timeScale().fitContent()
+    chart.priceScale('right').applyOptions({ autoScale: true })
+  }
 
   useEffect(() => {
     if (!wrap.current) return
@@ -83,7 +90,8 @@ export function ChartPane({
       layout: { background: { type: ColorType.Solid, color: '#05070D' }, textColor: '#8A94A6', fontFamily: 'JetBrains Mono, monospace', fontSize: window.innerWidth < 768 ? 10 : 11 },
       grid: { vertLines: { color: 'rgba(148,163,184,0.06)' }, horzLines: { color: 'rgba(148,163,184,0.06)' } },
       rightPriceScale: { borderColor: 'rgba(255,255,255,0.07)', autoScale: true, scaleMargins: { top: 0.08, bottom: 0.08 } },
-      timeScale: { borderColor: 'rgba(255,255,255,0.07)', timeVisible: true },
+      localization: { timeFormatter: (time: Time) => localTime(time, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) },
+      timeScale: { borderColor: 'rgba(255,255,255,0.07)', timeVisible: true, tickMarkFormatter: formatTick },
       handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true },
       handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: { time: true, price: true }, axisDoubleClickReset: { time: true, price: true } },
       autoSize: false,
@@ -212,7 +220,7 @@ export function ChartPane({
       } catch {
         /* funding pane optional */
       }
-      chart.timeScale().fitContent()
+      showLatest(chart, bars.length)
       loadedKeyRef.current = loadKey
       if (wrap.current) {
         wrap.current.dataset.barMs = String(step)
@@ -282,8 +290,29 @@ export function ChartPane({
 
   useEffect(() => {
     if (resetTick === 0) return
-    chartRef.current?.timeScale().fitContent()
+    if (chartRef.current) showLatest(chartRef.current, sanitizeCandles(candles).length)
   }, [resetTick])
+
+  // Inside the page a vertical swipe scrolls the page. Full screen, it pans the price axis.
+  const pagePan = !expanded && window.innerWidth < 1024
+  useEffect(() => {
+    chartRef.current?.applyOptions({ handleScroll: { vertTouchDrag: !pagePan } })
+  }, [pagePan, showSubPanes])
+
+  // Everything below is drawn from closed candles, so it changes once per bar instead of on every trade.
+  const closed = candles.slice(0, -1)
+  const drawKey = [
+    chartKey,
+    candles.length,
+    candles[0]?.time,
+    candles.at(-1)?.time,
+    closed.at(-1)?.close,
+    setup?.id,
+    setup?.entry,
+    setup?.sl,
+    extraSetups.map((row) => row.id).join(),
+    overlays.liquidity ? liqPrices.map((px) => px.toFixed(0)).join() : '',
+  ].join('|')
 
   useEffect(() => {
     const series = candleRef.current
@@ -312,8 +341,9 @@ export function ChartPane({
     }
     const overlayTimer = window.setTimeout(() => {
     try {
-      const model = buildOverlayModel(clean)
-      overlayRef.current?.setModel(model, overlays, clean)
+      const settled = clean.length > 1 ? clean.slice(0, -1) : clean
+      const model = buildOverlayModel(settled)
+      overlayRef.current?.setModel(model, overlays, settled)
       const times = new Set(clean.map((c) => Math.floor(c.time / 1000)))
       const markers = overlays.patterns
         ? model.structure.slice(-2).map((s) => ({
@@ -338,12 +368,12 @@ export function ChartPane({
     }
     }, 0)
     return () => window.clearTimeout(overlayTimer)
-  }, [candles, setup, extraSetups, liqPrices, overlays, chartSym, chartKey])
+  }, [drawKey, overlays, chartSym, showSubPanes])
 
   return (
-    <div className="relative h-full w-full min-w-0 max-w-full overflow-hidden" style={{ touchAction: 'none' }}>
-      <div ref={wrap} data-chart-pane="1" data-chart-sym={chartSym} className="h-full w-full min-w-0 max-w-full overflow-hidden" style={{ touchAction: 'none' }} />
-      <div className="absolute left-2 top-2 z-10 flex gap-1" data-chart-toolbar="1">
+    <div className="relative h-full w-full min-w-0 max-w-full overflow-hidden" style={{ touchAction: pagePan ? 'pan-y' : 'none' }}>
+      <div ref={wrap} data-chart-pane="1" data-chart-sym={chartSym} className="h-full w-full min-w-0 max-w-full overflow-hidden" style={{ touchAction: pagePan ? 'pan-y' : 'none' }} />
+      <div className={`absolute left-2 z-10 flex gap-1 ${expanded ? 'top-[calc(0.5rem+env(safe-area-inset-top))]' : 'top-2'}`} data-chart-toolbar="1">
         <button className="glass h-8 w-8 rounded-full text-[14px] text-[#F3F6FA]" onClick={() => zoomChart(chartRef.current, 1.25)} aria-label="Zoom out">−</button>
         <button className="glass h-8 w-8 rounded-full text-[14px] text-[#F3F6FA]" onClick={() => zoomChart(chartRef.current, 0.75)} aria-label="Zoom in">+</button>
         <button className="glass h-8 rounded-full px-3 text-[11px] text-[#8A94A6]" onClick={() => setResetTick((n) => n + 1)}>Reset</button>
@@ -351,6 +381,18 @@ export function ChartPane({
       </div>
     </div>
   )
+}
+
+function localTime(time: Time, options: Intl.DateTimeFormatOptions): string {
+  return new Date(Number(time) * 1000).toLocaleString(undefined, options)
+}
+
+/** Axis labels in the viewer's own time zone. The library defaults to UTC. */
+function formatTick(time: Time, type: TickMarkType): string {
+  if (type === TickMarkType.Time || type === TickMarkType.TimeWithSeconds) return localTime(time, { hour: '2-digit', minute: '2-digit', hour12: false })
+  if (type === TickMarkType.DayOfMonth) return localTime(time, { day: 'numeric', month: 'short' })
+  if (type === TickMarkType.Month) return localTime(time, { month: 'short' })
+  return localTime(time, { year: 'numeric' })
 }
 
 function zoomChart(chart: IChartApi | null, factor: number) {

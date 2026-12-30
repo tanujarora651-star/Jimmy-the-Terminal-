@@ -38,6 +38,58 @@ function sec(ms: number): UTCTimestamp {
   return Math.floor(ms / 1000) as UTCTimestamp
 }
 
+/** Height of the zoom buttons that sit over the top of the chart. */
+const TOOLBAR_PX = 54
+
+interface OverlayLabel {
+  text: string
+  x: number
+  y: number
+  color: string
+}
+
+class LabelRenderer implements IPrimitivePaneRenderer {
+  private readonly owner: ChartOverlays
+  constructor(owner: ChartOverlays) {
+    this.owner = owner
+  }
+
+  draw(target: Parameters<IPrimitivePaneRenderer['draw']>[0]): void {
+    target.useBitmapCoordinateSpace((scope) => {
+      const ctx = scope.context
+      const hpr = scope.horizontalPixelRatio
+      const vpr = scope.verticalPixelRatio
+      ctx.save()
+      ctx.font = `${Math.round(10 * vpr)}px "JetBrains Mono", monospace`
+      ctx.textBaseline = 'middle'
+      for (const label of this.owner.labels) {
+        const w = ctx.measureText(label.text).width + 10 * hpr
+        const h = 16 * vpr
+        const left = Math.min(scope.bitmapSize.width - w - 4 * hpr, Math.max(4 * hpr, label.x))
+        ctx.fillStyle = 'rgba(5,7,13,0.94)'
+        roundRect(ctx, left, label.y - h / 2, w, h, 4 * vpr)
+        ctx.fill()
+        ctx.fillStyle = label.color
+        ctx.fillText(label.text, left + 5 * hpr, label.y)
+      }
+      ctx.restore()
+    })
+  }
+}
+
+class LabelView implements IPrimitivePaneView {
+  private readonly owner: ChartOverlays
+  constructor(owner: ChartOverlays) {
+    this.owner = owner
+  }
+  zOrder() {
+    return 'top' as const
+  }
+  renderer() {
+    return new LabelRenderer(this.owner)
+  }
+}
+
 class OverlayRenderer implements IPrimitivePaneRenderer {
   private readonly owner: ChartOverlays
   constructor(owner: ChartOverlays) {
@@ -62,6 +114,8 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
       const width = scope.bitmapSize.width
       const height = scope.bitmapSize.height
       const usedY: number[] = []
+      const labels: OverlayLabel[] = []
+      this.owner.labels = labels
       const xOf = (time: number) => {
         const x = chart.timeScale().timeToCoordinate(sec(time))
         return x == null ? null : x * hpr
@@ -70,27 +124,17 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
         const y = series.priceToCoordinate(px)
         return y == null ? null : y * vpr
       }
+      // Labels are placed here and painted by LabelRenderer above the candles. One that cannot sit
+      // next to its own price is dropped, because a label beside the wrong price is worse than none.
       const pill = (text: string, x: number, y: number, color: string) => {
-        let placed = y
-        for (let n = 0; n < 8 && usedY.some((u) => Math.abs(u - placed) < 24 * vpr); n++) placed += 24 * vpr
-        if (usedY.some((u) => Math.abs(u - placed) < 24 * vpr)) return
+        const gap = 19 * vpr
+        const top = TOOLBAR_PX * vpr
+        const floor = height - 40 * vpr
+        if (y < top || y > floor) return
+        const placed = [0, gap * 0.6, -gap * 0.6, gap, -gap].map((d) => y + d).find((at) => at >= top && at <= floor && usedY.every((u) => Math.abs(u - at) >= gap))
+        if (placed == null) return
         usedY.push(placed)
-        ctx.font = `${Math.round(10 * vpr)}px "JetBrains Mono", monospace`
-        const padX = 6 * hpr
-        const w = ctx.measureText(text).width + padX * 2
-        const h = 16 * vpr
-        const left = Math.min(width - w - 4 * hpr, Math.max(4 * hpr, x))
-        const floor = height - 36 * vpr
-        let top = Math.min(height - h - 2 * vpr, Math.max(2 * vpr, placed - h / 2))
-        if (top + h > floor) top = Math.max(2 * vpr, floor - h)
-        ctx.fillStyle = 'rgba(5,7,13,0.82)'
-        ctx.strokeStyle = color
-        ctx.lineWidth = Math.max(1, hpr)
-        roundRect(ctx, left, top, w, h, 8 * vpr)
-        ctx.fill()
-        ctx.stroke()
-        ctx.fillStyle = color
-        ctx.fillText(text, left + padX, top + h * 0.72)
+        labels.push({ text, x, y: placed, color })
       }
       const band = (topPx: number, botPx: number, fromTime: number, fill: string, stroke: string, label: string) => {
         const y1 = yOf(topPx)
@@ -294,7 +338,9 @@ export class ChartOverlays implements ISeriesPrimitive<Time> {
   model: OverlayModel | null = null
   flags: OverlayDrawFlags = EMPTY_FLAGS
   candles: Candle[] = []
+  labels: OverlayLabel[] = []
   private readonly view = new OverlayView(this)
+  private readonly labelView = new LabelView(this)
   private requestUpdate: (() => void) | null = null
   private readonly onRange = (_range: LogicalRange | null) => {
     this.requestUpdate?.()
@@ -318,11 +364,12 @@ export class ChartOverlays implements ISeriesPrimitive<Time> {
     this.model = model
     this.flags = flags
     this.candles = candles
+    if (!model) this.labels = []
     this.requestUpdate?.()
   }
 
   paneViews(): readonly IPrimitivePaneView[] {
-    return [this.view]
+    return [this.view, this.labelView]
   }
 
   updateAllViews(): void {
