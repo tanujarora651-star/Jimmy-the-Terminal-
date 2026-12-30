@@ -1,7 +1,7 @@
 import { px } from '../core/math'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { BrainCircuit, CandlestickChart, Radar, Settings as SettingsIcon, SlidersHorizontal, Wallet, ArrowLeftRight } from 'lucide-react'
-import type { Sym } from '../core/events'
+import type { Candle, Sym } from '../core/events'
 import { classifyRegime } from '../core/regime'
 import { buildLevels, estimatedLiquidationLadder } from '../core/levels'
 import { evaluateGates, type GateResult } from '../core/gates'
@@ -28,7 +28,7 @@ import { ChartPane, type OverlayFlags } from './ChartPane'
 import { BlackBoxCard, headline, isTouching } from './BlackBoxCard'
 import { CallCard, callStatus, sideWord, statusText } from './CallCard'
 import { SetupsCard, isFresh, rankSetups, type CallKey, type Calls, type CoinCall } from './SetupsCard'
-import { RULES, type RuleId } from '../core/call'
+import { RULES, leverageCheck, type RuleId } from '../core/call'
 import { guardMessage, MoneyGuardCard } from './MoneyGuardCard'
 import { currentBox, type BlackBox, type BoxOutcome } from '../core/blackbox'
 import { ErrorBoundary } from '../components/ErrorBoundary'
@@ -43,9 +43,9 @@ const SYMS: Sym[] = ['BTC', 'ETH', 'SOL', 'XAU', 'BNB', 'XRP', 'ADA', 'DOGE', 'A
 const SCANNED: Sym[] = ['BTC', 'ETH', 'SOL', 'XAU']
 /** Coins the Final answer rule was tested on. Gold has too little history. */
 const COINS: Sym[] = SYMS.filter((id) => id !== 'XAU')
-const CALLS_KEY = 'jimmy.calls.v2'
-/** Every coin with both rules. */
-const JOBS: { sym: Sym; rule: RuleId }[] = (['fast', 'slow'] as const).flatMap((rule) => SYMS.map((id) => ({ sym: id, rule })))
+const CALLS_KEY = 'jimmy.calls.v3'
+/** Every coin with every rule. */
+const JOBS: { sym: Sym; rule: RuleId }[] = (['scalp', 'fast', 'slow'] as const).flatMap((rule) => SYMS.map((id) => ({ sym: id, rule })))
 
 /** Answers are kept until the next candle, so opening the app again does not load years of prices again. */
 function loadCalls(): Calls {
@@ -71,6 +71,8 @@ interface Settings {
   riskPct: number
   /** The person set the risk. Without this the current default is used, not an older, higher one. */
   riskChosen?: boolean
+  /** Leverage the plans are checked against. */
+  leverage: number
   maxLev: number
   dailyLock: number
   alerts: boolean
@@ -82,7 +84,7 @@ interface Settings {
   sprint: boolean
 }
 
-const DEFAULT_SETTINGS: Settings = { riskPct: 0.1, maxLev: 50, dailyLock: -2, alerts: true, chime: true, gateway: '', riskGuard: true, guard: true, challenge: false, sprint: false }
+const DEFAULT_SETTINGS: Settings = { riskPct: 0.1, leverage: 60, maxLev: 50, dailyLock: -2, alerts: true, chime: true, gateway: '', riskGuard: true, guard: true, challenge: false, sprint: false }
 
 function loadSettings(): Settings {
   try {
@@ -966,6 +968,15 @@ export default function TerminalApp() {
       retryAt[key] = Date.now() + 60_000
       if (!dead) setCallFailed((prev) => ({ ...prev, [key]: true }))
     }
+    const trends: Partial<Record<Sym, { until: number; rows: Promise<Candle[]> }>> = {}
+    const trendOf = (id: Sym) => {
+      const kept = trends[id]
+      if (kept && Date.now() < kept.until) return kept.rows
+      const rows = loadHistory(id, '4h', 1)
+      trends[id] = { until: Date.now() - (Date.now() % RULES.slow.step) + RULES.slow.step, rows }
+      rows.catch(() => delete trends[id])
+      return rows
+    }
     // The coin on screen goes first, and two load at a time.
     const next = () => {
       if (dead) return
@@ -978,13 +989,16 @@ export default function TerminalApp() {
         missing = true
         if (busy.size >= 2 || busy.has(key) || Date.now() < (retryAt[key] ?? 0)) continue
         busy.add(key)
-        loadHistory(job.sym, rule.id === 'fast' ? '1h' : '4h', rule.pages).then((candles) => !dead && worker.postMessage({ ...job, candles })).catch(() => {
+        const candles = loadHistory(job.sym, rule.id === 'scalp' ? '15m' : rule.id === 'fast' ? '1h' : '4h', rule.pages)
+        // Scalps need the 4-hour trend, which 15-minute candles do not reach back far enough to show.
+        const trend = rule.id === 'scalp' ? trendOf(job.sym) : undefined
+        Promise.all([candles, trend]).then(([rows, big]) => !dead && worker.postMessage({ ...job, candles: rows, trend: big })).catch(() => {
           fail(key)
           next()
         })
       }
-      // Look again just after the next 1-hour candle closes, or sooner if something is still missing.
-      timer = window.setTimeout(next, missing ? 15_000 : RULES.fast.step - (Date.now() % RULES.fast.step) + 4000)
+      // Look again just after the next 15-minute candle closes, or sooner if something is still missing.
+      timer = window.setTimeout(next, missing ? 15_000 : RULES.scalp.step - (Date.now() % RULES.scalp.step) + 4000)
     }
     worker.onmessage = (ev: MessageEvent<{ sym: Sym; rule: RuleId } & CoinCall>) => {
       if (dead) return
@@ -1017,8 +1031,8 @@ export default function TerminalApp() {
   }, [])
 
   const allSetups = rankSetups(SYMS, calls, marks, pause, settings.guard)
-  // Big trades belong to the 1D chart. Every smaller chart shows the fast trades only.
-  const ruleId: RuleId = tf === '1d' ? 'slow' : 'fast'
+  // Each kind of trade has its own charts: scalps up to 15m, fast trades on 1H and 4H, big trades on 1D.
+  const ruleId: RuleId = tf === '1d' ? 'slow' : tf === '1h' || tf === '4h' ? 'fast' : 'scalp'
   const setups = allSetups.filter((row) => row.call.rule === ruleId)
   const rawCall = calls[`${sym}:${ruleId}`]?.call ?? null
   // An answer more than one candle old is not an answer.
@@ -1026,7 +1040,7 @@ export default function TerminalApp() {
   const callTest = calls[`${sym}:${ruleId}`]?.test ?? null
   const callLive = snap?.sym === sym ? snap.last : undefined
   const callNow = freshCall ? callStatus(freshCall, callTest, pause, settings.guard, callLive) : null
-  const openSetups = allSetups.filter((row) => row.status === 'NOW')
+  const openSetups = allSetups.filter((row) => row.status === 'NOW' && row.call.rule !== 'scalp')
   const openKey = openSetups.map((row) => `${row.sym}:${row.call.rule}:${row.call.since}`).join()
   const announced = useRef(new Set<string>())
   useEffect(() => {
@@ -1055,13 +1069,14 @@ export default function TerminalApp() {
       const call = pos.trail ? calls[`${pos.sym}:${pos.trail === true ? 'slow' : pos.trail}`]?.call : null
       const mark = marks[pos.sym]
       if (!call || !mark || call.decidedAt <= pos.openedAt) continue
-      if (pos.side === 'LONG' ? call.close < call.channel[0] : call.close > call.channel[1]) next = closePaper(next, pos.id, mark, 'TREND EXIT', '')
+      const over = call.rule === 'scalp' ? call.decidedAt - pos.openedAt >= RULES.scalp.maxHold! * RULES.scalp.step : pos.side === 'LONG' ? call.close < call.channel[0] : call.close > call.channel[1]
+      if (over) next = closePaper(next, pos.id, mark, 'TREND EXIT', '')
     }
     if (next !== book) persist(next)
   }, [calls, book, quotes])
 
   const planSpec = freshCall && callLive && callNow !== 'STOPPED OUT' && callNow !== 'TOO LATE'
-    ? { side: freshCall.side, zone: freshCall.zone, stop: freshCall.stop, target: freshCall.target, price: callLive, active: callNow === 'NOW' }
+    ? { side: freshCall.side, zone: freshCall.zone, stop: freshCall.stop, target: freshCall.target, price: callLive, active: callNow === 'NOW' && ruleId !== 'scalp', targetName: ruleId === 'scalp' ? 'TARGET' : 'BIG TARGET' }
     : null
 
   const setupsCard = (
@@ -1095,7 +1110,10 @@ export default function TerminalApp() {
       guardOn={settings.guard}
       mark={callLive}
       riskPct={settings.riskPct}
+      leverage={settings.leverage}
+      onLeverage={(leverage) => setSettings((prev) => ({ ...prev, leverage }))}
       onUse={(call) => {
+        setTicketLev(Math.min(settings.leverage, settings.maxLev, leverageCheck(sym, settings.leverage, call.side, call.entry, call.stop).safe))
         setTicketRisk(settings.riskPct)
         setTicketSide(call.side)
         setTicketEntry(formatPrice(sym, snap?.last ?? call.entry))
@@ -1171,7 +1189,7 @@ export default function TerminalApp() {
           funding={snap.fundingHist.length ? snap.fundingHist : [{ time: snap.candles.at(-1)!.time, value: snap.funding }]}
           overlays={overlays}
           plan={planSpec}
-          planStatus={freshCall && callNow ? (callNow === 'NOW' ? `${sideWord(freshCall.side)} NOW · in zone` : `${sideWord(freshCall.side)} · ${statusText(freshCall, callNow)}`) : ''}
+          planStatus={freshCall && callNow ? (callNow === 'NOW' ? `${statusText(freshCall, callNow)} · in zone` : `${sideWord(freshCall.side)} · ${statusText(freshCall, callNow)}`) : ''}
           boxStatus={latestBox ? boxStatusText(latestBox, snap.last, Boolean(guardBlock('box', sym, tf))) : ''}
         />
         </ErrorBoundary>

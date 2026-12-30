@@ -13,6 +13,7 @@ export interface PlanSpec {
   zone: [number, number]
   stop: number
   target: number
+  targetName: string
   price: number
   /** Solid when the trade is open for use, dashed while it is only a plan. */
   active: boolean
@@ -120,7 +121,7 @@ class PlanRenderer implements IPrimitivePaneRenderer {
       const word = long ? 'BUY' : 'SELL'
       label(`${word} ZONE ${shown((spec.zone[0] + spec.zone[1]) / 2)}${far(mid)}`, edge(mid), '#F3F6FA')
       label(`STOP ${shown(spec.stop)}${far(stop)}`, edge(stop), '#FF3B6B')
-      label(`BIG TARGET ${shown(spec.target)}${far(goal)}`, edge(goal), '#00F5A0')
+      label(`${spec.targetName} ${shown(spec.target)}${far(goal)}`, edge(goal), '#00F5A0')
       ctx.restore()
     })
   }
