@@ -14,7 +14,7 @@ export interface CallCheck {
   detail: string
 }
 
-/** What the app would do next on one side, and what still has to happen first. */
+/** What the app would do next, and what still has to happen first. */
 export interface Plan {
   side: 'LONG' | 'SHORT'
   setup: SetupRecord
@@ -22,8 +22,8 @@ export interface Plan {
 }
 
 export interface Call {
-  /** The side the trends favour first, then the other. */
-  plans: Plan[]
+  /** One plan only, on the side the trends favour. */
+  plan: Plan | null
   side: 'LONG' | 'SHORT' | null
   setup: SetupRecord | null
   checks: CallCheck[]
@@ -34,6 +34,8 @@ export interface Call {
 export const CALL_STEP = 900_000
 const HOUR = 3_600_000
 const WINDOW = 180
+/** The first 30 four-hour candles are needed before there is a trend to read. */
+export const TEST_WARMUP = Math.max(WINDOW, 30 * 16)
 
 /** Larger candles built from smaller ones, each with the time it is complete. */
 function group(rows: Candle[], size: number): { candle: Candle; done: number }[] {
@@ -86,26 +88,25 @@ function decide(seen: Candle[], hour: Candle[], fourHour: Candle[], sym: Sym, wi
       })
   const built = agree ? levels(side, brains) : null
   const setup = built && built.side === side ? built : null
-  const plans: Plan[] = []
+  let plan: Plan | null = null
   if (withPlans) {
     const lean = (big.score - 50) * 2 + (mid.score - 50) + (brains.consensus - 50) * 0.5
-    const order: ('LONG' | 'SHORT')[] = (side ?? (lean >= 0 ? 'LONG' : 'SHORT')) === 'LONG' ? ['LONG', 'SHORT'] : ['SHORT', 'LONG']
-    for (const towards of order) {
-      // Same level finder as a real call, asked for this side.
-      const plan = towards === side && setup ? setup : levels(towards, { ...brains, direction: towards })
-      if (!plan || plan.side !== towards) continue
+    const towards = side ?? (lean >= 0 ? 'LONG' : 'SHORT')
+    // Same level finder as a real call, asked for this side.
+    const next = setup ?? levels(towards, { ...brains, direction: towards })
+    if (next && next.side === towards) {
       const want = towards === 'LONG' ? 'Bull' : 'Bear'
       const missing: string[] = []
       if (big.bias !== want) missing.push(`4H trend must turn ${want} (now ${big.bias})`)
       if (mid.bias !== want) missing.push(`1H trend must turn ${want} (now ${mid.bias})`)
       if (brains.direction !== towards) missing.push(`Brains must lean ${towards} (now ${brains.direction})`)
-      plans.push({ side: towards, setup: plan, missing })
+      plan = { side: towards, setup: next, missing }
     }
   }
   return {
     side: setup ? side : null,
     setup,
-    plans,
+    plan,
     decidedAt: seen.at(-1)!.time + CALL_STEP,
     checks: [
       { name: '4H and 1H trends agree', ok: side != null, detail: enough ? `4H ${big.bias}, 1H ${mid.bias}` : 'Not enough history' },
@@ -125,8 +126,7 @@ export function makeCall(rows: Candle[], sym: Sym): Call | null {
 export function testCall(rows: Candle[]): RuleTest {
   const hours = group(rows, HOUR)
   const fours = group(rows, 4 * HOUR)
-  // The first 30 four-hour candles are needed before there is a trend to read.
-  return testRule(rows, Math.max(WINDOW, 30 * 16), (i) => {
+  return testRule(rows, TEST_WARMUP, (i) => {
     const now = rows[i]!.time + CALL_STEP
     const { side, setup } = decide(rows.slice(i - WINDOW + 1, i + 1), lastComplete(hours, now), lastComplete(fours, now), 'BTC')
     if (!side || !setup) return null
@@ -135,4 +135,17 @@ export function testCall(rows: Candle[]): RuleTest {
     const inside = mark >= setup.entryZone[0] && mark <= setup.entryZone[1]
     return { side: long ? 1 : -1, entry: inside ? mark : long ? setup.entryZone[1] : setup.entryZone[0], stop: setup.sl, target: setup.tps[0], wait: inside ? 0 : 6 }
   })
+}
+
+/** Share of the account lost if the stop is hit. */
+export const PLAN_RISK = 0.01
+/** Exchange fees and slippage for a round trip, as in the tests. */
+const ROUND_TRIP = 0.0012
+
+/** Position size that loses `PLAN_RISK` of the account at the stop, fees included. Entry is the worst price in the area. */
+export function sizeFor(account: number, side: 'LONG' | 'SHORT', setup: Pick<SetupRecord, 'entryZone' | 'sl' | 'tps'>): { position: number; loss: number; gain: number } {
+  const entry = side === 'LONG' ? setup.entryZone[1] : setup.entryZone[0]
+  const loss = account * PLAN_RISK
+  const position = loss / (Math.abs(entry - setup.sl) / entry + ROUND_TRIP)
+  return { position, loss, gain: position * (Math.abs(setup.tps[0] - entry) / entry - ROUND_TRIP) }
 }
