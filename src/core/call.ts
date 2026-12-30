@@ -5,8 +5,8 @@ import { ema } from './math.ts'
 /**
  * Join the 4-hour trend after a pullback. The answer is the same on every chart.
  * Up trend: the 50 average is above the 200. Entry: a candle dips to the 50 average and closes back above it.
- * The stop is several average candles away, so ordinary noise does not reach it. Winners run until price closes
- * beyond the channel extreme or reaches eight times the risk. Down trends are the mirror image.
+ * The stop is a few average candles away. Tighter ones lost money: noise and fees took them out. Winners run until
+ * price closes beyond the channel extreme or reaches the target. Down trends are the mirror image.
  * The slow rule works on 4-hour candles. The fast rule works on 1-hour candles and only with the 4-hour trend.
  */
 export type RuleId = 'slow' | 'fast'
@@ -17,6 +17,10 @@ export interface Rule {
   step: number
   stopAtr: number
   channel: number
+  /** Target as a multiple of the risk. */
+  targetR: number
+  /** Half the zone's height, as a share of the risk. Joining this close to the entry was tested. */
+  zoneR: number
   /** Candles an entry stays valid for. */
   join: number
   warmup: number
@@ -26,8 +30,8 @@ export interface Rule {
 
 const HOUR = 3_600_000
 export const RULES: Record<RuleId, Rule> = {
-  slow: { id: 'slow', candle: '4H', step: 4 * HOUR, stopAtr: 3, channel: 40, join: 18, warmup: 210, pages: 12 },
-  fast: { id: 'fast', candle: '1H', step: HOUR, stopAtr: 5, channel: 160, join: 48, warmup: 1000, pages: 3 },
+  slow: { id: 'slow', candle: '4H', step: 4 * HOUR, stopAtr: 3, channel: 40, targetR: 8, zoneR: 0.15, join: 18, warmup: 210, pages: 12 },
+  fast: { id: 'fast', candle: '1H', step: HOUR, stopAtr: 2, channel: 240, targetR: 15, zoneR: 0.25, join: 48, warmup: 1000, pages: 3 },
 }
 
 export type Side = 'LONG' | 'SHORT'
@@ -63,14 +67,11 @@ export interface Call {
   decidedAt: number
 }
 
-const TARGET_R = 8
 /** Replays start here, so the trade history does not shift from one day to the next. */
 export const REPLAY_FROM = Date.UTC(2022, 0, 1)
 const ROUND_TRIP = 0.0012
 /** Funding for one hour, always counted as a cost. */
 const FUNDING = 0.0000125
-/** Half the zone's height, as a share of the risk. Joining this close to the entry was tested. */
-const ZONE_R = 0.15
 
 export interface Fill {
   open: number
@@ -156,7 +157,7 @@ function replay(rows: Candle[], rule: Rule) {
     if (up ? c.low <= line && c.close > line : c.high >= line && c.close < line) {
       const side = up ? 1 : -1
       const risk = rule.stopAtr * range[i]!
-      open = { side, at: i, entry: c.close, stop: c.close - side * risk, target: c.close + side * TARGET_R * risk }
+      open = { side, at: i, entry: c.close, stop: c.close - side * risk, target: c.close + side * rule.targetR * risk }
     }
   }
   return { fast, slow, range, big, trades, open, start }
@@ -180,7 +181,7 @@ export function makeCall(rows: Candle[], rule: Rule): Call | null {
   const side: Side = dir > 0 ? 'LONG' : 'SHORT'
   const entry = open ? open.entry : line
   const risk = rule.stopAtr * range[i]!
-  const half = ZONE_R * (open ? Math.abs(open.entry - open.stop) : risk)
+  const half = rule.zoneR * (open ? Math.abs(open.entry - open.stop) : risk)
   const state = open ? (open.at === i ? 'SIGNAL' : 'RUNNING') : 'WAITING'
   const n = (v: number) => v.toLocaleString('en-US', { maximumFractionDigits: v >= 1000 ? 0 : v >= 20 ? 2 : v >= 1 ? 3 : 5 })
   const word = (rising: boolean) => (rising ? 'Up' : 'Down')
@@ -191,7 +192,7 @@ export function makeCall(rows: Candle[], rule: Rule): Call | null {
     entry,
     zone: [entry - half, entry + half],
     stop: open ? open.stop : line - dir * risk,
-    target: open ? open.target : line + dir * TARGET_R * risk,
+    target: open ? open.target : line + dir * rule.targetR * risk,
     exitLine: dir > 0 ? next[0] : next[1],
     since: open ? rows[open.at]!.time + rule.step : null,
     joinUntil: open ? rows[open.at]!.time + rule.step * (1 + rule.join) : null,

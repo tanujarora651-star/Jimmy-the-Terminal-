@@ -112,7 +112,7 @@ function Record({ rule, coins, calls, riskPct, onRisk }: { rule: RuleId; coins: 
         Taking every {rule === 'slow' ? 'big' : 'fast'} trade on {coins.length} coins for {years.toFixed(1)} years, about {(fills.length / years / 52).toFixed(0)} a week, risking {riskPct}% each: $100 became ${(100 * run.growth).toFixed(0)}, about {perYear >= 0 ? '+' : ''}{perYear.toFixed(0)}% a year after fees.
       </p>
       <p className="mt-1 text-[#FFB800]">Worst fall on the way: {(run.worst * 100).toFixed(0)}%. Best month {(run.best * 100).toFixed(0)}%, worst month {(run.worstMonth * 100).toFixed(0)}%.</p>
-      <p className="mt-1 text-[11px] text-[#8A94A6]">Taking fast and big trades together nearly doubles the worst fall. Past results, not a promise. $100 to $10,000 in a month is far beyond this. Practice with paper money.</p>
+      <p className="mt-1 text-[11px] text-[#8A94A6]">Taking fast and big trades together makes the worst fall bigger. Past results, not a promise. $100 to $10,000 in a month is far beyond this. Practice with paper money.</p>
     </div>
   )
 }
