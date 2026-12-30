@@ -114,6 +114,10 @@ The Black Box is the overlap of two demand zones (buy) or two supply zones (sell
 
 These are Jimmy's own rules, inferred from how such boxes are commonly drawn, and not a copy of anyone's indicator.
 
+## Final answer
+
+One answer per market, identical on every chart. The 4H and 1H trends must agree, the brains must lean that way, a clean 15m entry must exist, and the whole rule must have been profitable on past prices. If any check fails the answer is NO TRADE. It is decided on closed 15m candles. No trade is certain.
+
 ## Money Guard
 
 Every rule is tested on up to 4,000 past candles of the chosen market and timeframe, one trade at a time, after fees and slippage. It opens only when at least 30 older and 15 newest trades both made money. New trades pause after a 1% loss in a day or three losses in a row. It can be switched off for paper practice. It limits losses and does not remove them.
