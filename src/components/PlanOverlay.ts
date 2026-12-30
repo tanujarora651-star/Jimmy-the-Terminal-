@@ -117,10 +117,12 @@ class PlanRenderer implements IPrimitivePaneRenderer {
         if (spot == null) return
         used.push(spot)
         const w = ctx.measureText(text).width + 8 * hpr
+        // On a zoomed chart the plan can be narrower than its labels, so they slide left instead of being cut off.
+        const x = Math.max(0, Math.min(left + 3 * hpr, width - w - 2 * hpr))
         ctx.fillStyle = 'rgba(5,7,13,0.88)'
-        ctx.fillRect(left + 3 * hpr, spot - 7 * vpr, w, 14 * vpr)
+        ctx.fillRect(x, spot - 7 * vpr, w, 14 * vpr)
         ctx.fillStyle = color
-        ctx.fillText(text, left + 7 * hpr, spot)
+        ctx.fillText(text, x + 4 * hpr, spot)
       }
       const word = long ? 'BUY' : 'SELL'
       label(`${word} ZONE ${shown((spec.zone[0] + spec.zone[1]) / 2)}${far(mid)}`, edge(mid), '#F3F6FA')
