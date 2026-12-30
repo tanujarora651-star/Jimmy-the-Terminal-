@@ -24,13 +24,15 @@ import type {
   ViewId,
   CalendarEvent,
 } from '../types'
-import { loadMarketSnapshot, perpWsUrl, spotWsUrl, SYMBOLS } from '../lib/market'
+import { clearVenueCache, liveFeeds, loadChartBootstrap, loadMarketSnapshot, resolveVenue, SYMBOLS } from '../lib/market'
+import { latestPrice, publishTick } from '../lib/liveBus'
 import { calendarFromNews, loadCalendar, loadNews } from '../lib/news'
 import { runDebate } from '../lib/agents'
 import { loadSettings, loadWeights, saveSettings, saveWeights } from '../lib/settings'
 import { adaptWeights, listJournal, putJournal } from '../lib/journal'
 import { uid } from '../lib/format'
 import { positionSize } from '../lib/risk'
+import { applyFrozen, buildFrozenSetup, reconcileSetup, type FrozenSetup } from '../lib/frozenSetup'
 
 interface AppStateValue {
   view: ViewId
@@ -50,6 +52,8 @@ interface AppStateValue {
   calendar: CalendarEvent[]
   calendarSource: string
   signal: TradeSignal | null
+  frozenSetup: FrozenSetup | null
+  frozenSetups: Record<AssetId, FrozenSetup | null>
   settings: RiskSettings
   updateSettings: (patch: Partial<RiskSettings>) => void
   weights: AgentWeights
@@ -65,6 +69,7 @@ interface AppStateValue {
   closePaper: (id: string, reason: string) => Promise<void>
   recordSignal: (signal: TradeSignal) => Promise<void>
   liveError: string | null
+  refreshMarkets: () => Promise<void>
 }
 
 const Ctx = createContext<AppStateValue | null>(null)
@@ -89,7 +94,10 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   const [botRunning, setBotRunning] = useState(false)
   const [lastBacktest, setLastBacktest] = useState<BacktestResult | null>(null)
   const [liveError, setLiveError] = useState<string | null>(null)
+  const [analysisEpoch, setAnalysisEpoch] = useState(0)
   const recorded = useRef<Set<string>>(new Set())
+  const frozenRef = useRef<Record<AssetId, FrozenSetup | null>>({ BTC: null, GOLD: null })
+  const [frozenSetups, setFrozenSetups] = useState<Record<AssetId, FrozenSetup | null>>({ BTC: null, GOLD: null })
 
   const refreshJournal = useCallback(async () => {
     const rows = await listJournal()
@@ -97,40 +105,65 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     setWeights(adaptWeights(rows))
   }, [])
 
-  const refreshMarkets = useCallback(async () => {
+  const refreshMarkets = useCallback(async (force = false) => {
+    if (force) clearVenueCache()
     try {
-      const [btc, gold] = await Promise.all([loadMarketSnapshot('BTC', kind), loadMarketSnapshot('GOLD', kind)])
-      setSnapshots({ BTC: btc, GOLD: gold })
-      setLiveError(btc.errors[0] || gold.errors[0] || null)
+      const cached = readSnapshotCache(kind)
+      if (cached) {
+        setSnapshots(cached)
+        setLoading(false)
+      } else {
+        const boot = await loadChartBootstrap(asset, kind, '15m')
+        if (boot.lastPrice) {
+          setSnapshots((prev) => ({ ...prev, [asset]: boot }))
+          setLoading(false)
+        }
+      }
+      const primary = await loadMarketSnapshot(asset, kind)
+      setSnapshots((prev) => ({ ...prev, [asset]: primary }))
+      setLiveError(primary.errors[0] || null)
+      const other: AssetId = asset === 'BTC' ? 'GOLD' : 'BTC'
+      const secondary = await loadMarketSnapshot(other, kind)
+      const next = { BTC: asset === 'BTC' ? primary : secondary, GOLD: asset === 'GOLD' ? primary : secondary }
+      setSnapshots(next)
+      writeSnapshotCache(kind, next)
+      setLiveError(primary.errors[0] || secondary.errors[0] || null)
     } catch (err) {
       setLiveError(err instanceof Error ? err.message : String(err))
     } finally {
       setLoading(false)
     }
-  }, [kind])
+  }, [kind, asset])
 
   useEffect(() => {
     void refreshMarkets()
-    const id = window.setInterval(() => void refreshMarkets(), 8000)
+    const id = window.setInterval(() => void refreshMarkets(), 15000)
     return () => window.clearInterval(id)
   }, [refreshMarkets])
 
   useEffect(() => {
-    void (async () => {
-      const n = await loadNews()
-      setNews(n.items)
-      setNewsSources(n.sources)
-      const c = await loadCalendar()
-      setCalendar(c.events.length ? c.events : calendarFromNews(n.items))
-      setCalendarSource(c.events.length ? c.source : 'Macro watch derived from live headlines')
-    })()
+    const start = () => {
+      void (async () => {
+        const n = await loadNews()
+        setNews(n.items)
+        setNewsSources(n.sources)
+        const c = await loadCalendar()
+        setCalendar(c.events.length ? c.events : calendarFromNews(n.items))
+        setCalendarSource(c.events.length ? c.source : 'Macro watch derived from live headlines')
+      })()
+    }
+    const idle = typeof window.requestIdleCallback === 'function' ? window.requestIdleCallback(start, { timeout: 1200 }) : window.setTimeout(start, 400)
     const id = window.setInterval(() => {
       void loadNews().then((n) => {
         setNews(n.items)
         setNewsSources(n.sources)
       })
     }, 180000)
-    return () => window.clearInterval(id)
+    return () => {
+      window.clearInterval(id)
+      if (typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(idle as number)
+      else window.clearTimeout(idle as number)
+    }
   }, [])
 
   useEffect(() => {
@@ -140,48 +173,94 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const snap = snapshots[asset]
     if (!snap) return
-    const urls = kind === 'perp' ? perpWsUrl(snap.symbol) : spotWsUrl(snap.symbol)
     let ws: WebSocket | null = null
     let closed = false
-    const connect = (i: number) => {
-      if (closed || i >= urls.length) return
+    const connect = async (i: number, feeds: ReturnType<typeof liveFeeds>) => {
+      if (closed || i >= feeds.length) return
+      const feed = feeds[i]
       try {
-        ws = new WebSocket(urls[i])
+        ws = new WebSocket(feed.url)
+        ws.onopen = () => {
+          if (feed.subscribe) ws?.send(feed.subscribe)
+        }
         ws.onmessage = (ev) => {
           try {
-            const msg = JSON.parse(String(ev.data)) as { p?: string; T?: number }
-            const price = Number(msg.p)
-            if (!Number.isFinite(price)) return
-            setSnapshots((prev) => {
-              const cur = prev[asset]
-              if (!cur) return prev
-              return { ...prev, [asset]: { ...cur, lastPrice: price, ts: msg.T || Date.now() } }
-            })
+            const price = feed.parse(String(ev.data))
+            if (price == null) return
+            publishTick(asset, price, Date.now())
           } catch {
             /* ignore malformed ticks */
           }
         }
         ws.onerror = () => {
           ws?.close()
-          connect(i + 1)
+          void connect(i + 1, feeds)
+        }
+        ws.onclose = () => {
+          if (!closed) void connect(i + 1, feeds)
         }
       } catch {
-        connect(i + 1)
+        void connect(i + 1, feeds)
       }
     }
-    connect(0)
+    void resolveVenue(asset, kind).then((venue) => {
+      if (!closed) void connect(0, liveFeeds(venue))
+    })
     return () => {
       closed = true
       ws?.close()
     }
-  }, [asset, kind, snapshots[asset]?.symbol])
+  }, [asset, kind, snapshots[asset]?.symbol, snapshots[asset]?.sourceLabel])
 
-  const analysisKey = `${asset}|${timeframe}|${style}|${snapshots[asset]?.sourceHost}|${snapshots[asset]?.candles[timeframe]?.at(-1)?.time}|${snapshots[asset]?.book?.lastUpdateId}|${news.length}`
-  const signal = useMemo(() => {
-    const snap = snapshots[asset]
-    if (!snap || !snap.lastPrice) return null
-    return runDebate({ snapshot: snap, timeframe, style, news, settings, weights })
-  }, [analysisKey, settings, weights])
+  useEffect(() => {
+    const id = window.setInterval(() => setAnalysisEpoch((n) => n + 1), 2500)
+    return () => window.clearInterval(id)
+  }, [])
+
+  const analysisKey = `${asset}|${timeframe}|${style}|${snapshots[asset]?.sourceHost}|${snapshots[asset]?.candles[timeframe]?.at(-1)?.time}|${news.length}|${analysisEpoch}|${lastBacktest?.id ?? ''}`
+  const rawSignals = useMemo(() => {
+    const out: Record<AssetId, TradeSignal | null> = { BTC: null, GOLD: null }
+    for (const id of ['BTC', 'GOLD'] as const) {
+      const snap = snapshots[id]
+      if (!snap?.lastPrice) continue
+      const live = id === asset ? latestPrice(id) : undefined
+      out[id] = runDebate({
+        snapshot: live ? { ...snap, lastPrice: live } : snap,
+        timeframe,
+        style,
+        news,
+        settings,
+        weights,
+        backtest: lastBacktest?.asset === id ? lastBacktest : null,
+      })
+    }
+    return out
+  }, [analysisKey, settings, weights, lastBacktest, snapshots, asset, timeframe, style, news])
+
+  useEffect(() => {
+    const now = Date.now()
+    const next: Record<AssetId, FrozenSetup | null> = { BTC: frozenRef.current.BTC, GOLD: frozenRef.current.GOLD }
+    let changed = false
+    for (const id of ['BTC', 'GOLD'] as const) {
+      const snap = snapshots[id]
+      const raw = rawSignals[id]
+      if (!snap || !raw) continue
+      const price = (id === asset ? latestPrice(id) : undefined) ?? snap.lastPrice
+      const candidate = buildFrozenSetup(raw, snap, settings)
+      const reconciled = reconcileSetup(frozenRef.current[id], candidate, price, now)
+      if (reconciled !== frozenRef.current[id]) {
+        next[id] = reconciled
+        changed = true
+      }
+    }
+    if (changed) {
+      frozenRef.current = next
+      setFrozenSetups(next)
+    }
+  }, [rawSignals, snapshots, settings, asset, analysisEpoch])
+
+  const frozenSetup = frozenSetups[asset]
+  const signal = rawSignals[asset] ? applyFrozen(rawSignals[asset]!, frozenSetup) : null
 
   const updateSettings = (patch: Partial<RiskSettings>) => {
     setSettings((prev) => {
@@ -214,14 +293,15 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   }
 
   const openPaperFromSignal = async () => {
-    if (!signal || signal.direction === 'NO-TRADE') return
+    if (!signal || !signal.lastPrice) return
+    const side = signal.direction === 'NO-TRADE' ? signal.watchSide : signal.direction
     const qty = positionSize(paperCash, settings.riskPerTradePct, signal.entry, signal.stopLoss, settings.maxLeverage)
     if (qty <= 0) return
     const pos: PaperPosition = {
       id: uid('paper'),
       asset: signal.asset,
       symbol: signal.symbol,
-      direction: signal.direction,
+      direction: side,
       qty,
       entry: signal.entry,
       stopLoss: signal.stopLoss,
@@ -242,9 +322,9 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       stopLoss: pos.stopLoss,
       takeProfits: pos.takeProfits,
       confidence: signal.confidence,
-      regime: style,
+      regime: signal.strategyName,
       mistakeTags: [],
-      notes: 'Paper fill from consensus signal',
+      notes: signal.setupState === 'CONDITIONAL' ? 'Paper test of conditional watch setup' : 'Paper fill from consensus signal',
       openedAt: pos.openedAt,
       signalId: signal.id,
     })
@@ -255,7 +335,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     const pos = paperPositions.find((p) => p.id === id)
     const snap = pos ? snapshots[pos.asset] : null
     if (!pos || !snap) return
-    const exit = snap.lastPrice
+    const exit = latestPrice(pos.asset) ?? snap.lastPrice
     const pnlRaw = pos.direction === 'LONG' ? (exit - pos.entry) * pos.qty : (pos.entry - exit) * pos.qty
     const fees = (pos.entry + exit) * pos.qty * (settings.takerFeeBps / 10000)
     const pnl = pnlRaw - fees
@@ -287,17 +367,17 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!paperPositions.length) return
     for (const pos of paperPositions) {
-      const px = snapshots[pos.asset]?.lastPrice
+      const px = latestPrice(pos.asset) ?? snapshots[pos.asset]?.lastPrice
       if (!px) continue
       if (pos.direction === 'LONG') {
         if (px <= pos.stopLoss) void closePaper(pos.id, 'Paper stop hit')
-        else if (px >= pos.takeProfits[0]) void closePaper(pos.id, 'Paper TP1 hit')
+        else if (px >= pos.takeProfits[2]) void closePaper(pos.id, 'Paper TP3 hit')
       } else {
         if (px >= pos.stopLoss) void closePaper(pos.id, 'Paper stop hit')
-        else if (px <= pos.takeProfits[0]) void closePaper(pos.id, 'Paper TP1 hit')
+        else if (px <= pos.takeProfits[2]) void closePaper(pos.id, 'Paper TP3 hit')
       }
     }
-  }, [snapshots, paperPositions])
+  }, [snapshots, paperPositions, analysisEpoch])
 
   useEffect(() => {
     if (!botRunning || !signal || signal.direction === 'NO-TRADE') return
@@ -328,6 +408,8 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     calendar,
     calendarSource,
     signal,
+    frozenSetup,
+    frozenSetups,
     settings,
     updateSettings,
     weights,
@@ -343,6 +425,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     closePaper,
     recordSignal,
     liveError,
+    refreshMarkets: () => refreshMarkets(true),
   }
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
@@ -352,6 +435,30 @@ export function useApp(): AppStateValue {
   const ctx = useContext(Ctx)
   if (!ctx) throw new Error('useApp must be used within AppStateProvider')
   return ctx
+}
+
+function cacheKey(kind: MarketKind): string {
+  return `jimmy.snap.${kind}`
+}
+
+function readSnapshotCache(kind: MarketKind): Record<AssetId, MarketSnapshot | null> | null {
+  try {
+    const raw = localStorage.getItem(cacheKey(kind))
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { savedAt: number; snapshots: Record<AssetId, MarketSnapshot | null> }
+    if (Date.now() - parsed.savedAt > 15 * 60 * 1000) return null
+    return parsed.snapshots
+  } catch {
+    return null
+  }
+}
+
+function writeSnapshotCache(kind: MarketKind, snapshots: Record<AssetId, MarketSnapshot | null>): void {
+  try {
+    localStorage.setItem(cacheKey(kind), JSON.stringify({ savedAt: Date.now(), snapshots }))
+  } catch {
+    /* quota */
+  }
 }
 
 export { SYMBOLS }

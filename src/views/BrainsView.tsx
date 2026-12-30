@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
-import { Btn, Panel, Pill, Stat } from '../components/ui'
+import { TradeSetupCard } from '../components/TradeSetupCard'
+import { Btn, Panel, Pill } from '../components/ui'
 import { fmtPrice } from '../lib/format'
 import { enhanceDebateWithLlm } from '../lib/llm'
 import { useApp } from '../state/AppState'
 
 export function BrainsView() {
-  const { signal, settings, recordSignal, openPaperFromSignal, style, setStyle, snapshots, asset } = useApp()
+  const { signal, settings, recordSignal, style, setStyle } = useApp()
   const [llmText, setLlmText] = useState('')
   const [llmErr, setLlmErr] = useState('')
-  const snap = snapshots[asset]
 
   const recordedId = useRef<string>('')
   useEffect(() => {
@@ -19,10 +19,8 @@ export function BrainsView() {
 
   if (!signal) return <Panel title="AI Brains">Waiting for live market data before agents can vote.</Panel>
 
-  const tone = signal.direction === 'LONG' ? 'long' : signal.direction === 'SHORT' ? 'short' : 'muted'
-
   return (
-    <div className="space-y-3">
+    <div className="space-y-4">
       <div className="flex flex-wrap gap-2">
         {(['scalp', 'intraday', 'swing'] as const).map((s) => (
           <Btn key={s} className={style === s ? 'border-gold text-gold' : ''} onClick={() => setStyle(s)}>
@@ -31,24 +29,9 @@ export function BrainsView() {
         ))}
       </div>
 
-      <Panel title="Validated consensus" action={<Pill tone={tone}>{signal.direction}</Pill>}>
-        <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
-          <Stat label="Asset / symbol" value={`${signal.asset} · ${signal.symbol}`} hint={signal.source} />
-          <Stat label="Entry / zone" value={`${fmtPrice(signal.entry)}`} hint={`${fmtPrice(signal.entryZone[0])} – ${fmtPrice(signal.entryZone[1])}`} />
-          <Stat label="Stop" value={fmtPrice(signal.stopLoss)} />
-          <Stat label="Net R:R (TP2)" value={signal.netRR.toFixed(2)} hint="After taker fees and slippage" />
-          <Stat label="TP1 / TP2 / TP3" value={`${fmtPrice(signal.takeProfits[0])} / ${fmtPrice(signal.takeProfits[1])} / ${fmtPrice(signal.takeProfits[2])}`} />
-          <Stat label="Expected move" value={`${signal.expectedMovePct.toFixed(2)}%`} />
-          <Stat label="Confidence" value={`${signal.confidence}/100`} hint="Weighted measured agent scores" />
-          <Stat label="Live last" value={fmtPrice(snap?.lastPrice)} />
-        </div>
-        <p className="mt-3 text-sm text-muted">{signal.consensusNote}</p>
-        <div className="mt-3 flex flex-wrap gap-2">
-          <Btn onClick={() => void openPaperFromSignal()} disabled={signal.direction === 'NO-TRADE'}>
-            Paper-trade this setup
-          </Btn>
-        </div>
-      </Panel>
+      <div className="hidden lg:block">
+        <TradeSetupCard />
+      </div>
 
       <Panel title="Evidence breakdown">
         <div className="space-y-2">

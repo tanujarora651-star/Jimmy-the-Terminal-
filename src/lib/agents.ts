@@ -24,6 +24,8 @@ import {
 } from './structure'
 import { aggregateNewsBias } from './news'
 import { liquidationPrice, netRiskReward } from './risk'
+import { pickLiveSetup } from './strategies'
+import type { BacktestResult } from '../types'
 
 export interface AnalysisContext {
   snapshot: MarketSnapshot
@@ -32,6 +34,7 @@ export interface AnalysisContext {
   news: NewsItem[]
   settings: RiskSettings
   weights: AgentWeights
+  backtest?: BacktestResult | null
 }
 
 function voteFromScore(score: number, threshold = 0.18): Direction {
@@ -91,14 +94,21 @@ export function analyzeLiquidity(ctx: AnalysisContext): AgentVote {
   const pxDelta =
     candles.length >= 2 ? candles[candles.length - 1].close - candles[Math.max(0, candles.length - 12)].close : 0
   const funding = ctx.snapshot.funding?.lastFundingRate ?? 0
-  let score = book.imbalance * 0.7
+  const bidWall = book.bidWalls[0]?.price
+  const askWall = book.askWalls[0]?.price
+  const last = ctx.snapshot.lastPrice || 1
+  const bidDist = bidWall ? Math.abs(last - bidWall) / last : 1
+  const askDist = askWall ? Math.abs(askWall - last) / last : 1
+  let score = book.imbalance * 1.15
+  if (askDist + 0.0004 < bidDist) score -= 0.1
+  if (bidDist + 0.0004 < askDist) score += 0.1
   if (sweeps.some((s) => s.note.toLowerCase().includes('sell-side'))) score += 0.22
   if (sweeps.some((s) => s.note.toLowerCase().includes('buy-side'))) score -= 0.22
   if (oiDelta > 0 && pxDelta > 0) score += 0.12
   if (oiDelta > 0 && pxDelta < 0) score -= 0.12
-  if (funding > 0.0003) score -= 0.1
-  if (funding < -0.0003) score += 0.1
-  const direction = voteFromScore(score, 0.12)
+  if (funding > 0.0003) score -= 0.08
+  if (funding < -0.0003) score += 0.08
+  const direction = voteFromScore(score, 0.08)
   return {
     agentId: 'liquidity',
     agentName: 'Liquidity & Order Flow',
@@ -147,13 +157,17 @@ export function analyzeQuant(ctx: AnalysisContext): AgentVote {
   const mom = slope(e20, 8)
   const trendUp = lastFinite(e20) > lastFinite(e50)
   let score = 0
-  score += trendUp ? 0.18 : -0.18
-  score += mom * 8
-  if (r < 32) score += 0.16
-  if (r > 68) score -= 0.16
-  const regime = vol > 0.012 ? 'high-vol' : Math.abs(mom) > 0.004 ? 'trending' : 'mean-reverting'
-  if (regime === 'mean-reverting') score *= 0.7
-  const direction = voteFromScore(score, 0.14)
+  score += trendUp ? 0.3 : -0.3
+  score += mom * 10
+  if (Number.isFinite(r)) {
+    if (!trendUp && r < 48) score -= 0.12
+    if (trendUp && r > 52) score += 0.12
+    if (r < 28) score += 0.1
+    if (r > 72) score -= 0.1
+  }
+  const regime = vol > 0.012 ? 'high-vol' : Math.abs(mom) > 0.003 ? 'trending' : 'mean-reverting'
+  if (regime === 'mean-reverting' && Math.abs(score) < 0.28) score *= 0.85
+  const direction = voteFromScore(score, 0.1)
   return {
     agentId: 'quant',
     agentName: 'Quantitative Strategy',
@@ -206,18 +220,20 @@ export function analyzeCritic(ctx: AnalysisContext, others: AgentVote[], draft?:
     veto = true
     reasons.push('No live last price.')
   }
-  const direction: Direction = veto ? 'NO-TRADE' : longs > shorts ? 'LONG' : shorts > longs ? 'SHORT' : 'NO-TRADE'
+  const riskAction = veto ? 'VETO' : aligned < 3 || spread > 0.001 ? 'RESIZE' : 'APPROVE'
+  const direction: Direction = 'NO-TRADE'
   return {
     agentId: 'critic',
     agentName: "Devil's Advocate / Risk Critic",
     direction,
+    riskAction,
     confidence: veto ? 80 : 55,
     thesis: reasons.join(' ') || 'No hard veto. Setup still requires confirmation and paper-mode discipline.',
     evidence: [
       { label: 'Aligned agents', value: `${aligned} of ${others.length}`, weight: 0.3 },
       { label: 'Spread', value: `${(spread * 100).toFixed(4)}%`, weight: 0.2 },
       { label: 'Funding abs', value: `${(funding * 100).toFixed(4)}%`, weight: 0.2 },
-      { label: 'Veto', value: veto ? 'YES' : 'NO', weight: 0.3 },
+      { label: 'Risk action', value: riskAction, weight: 0.3 },
     ],
     veto,
   }
@@ -235,9 +251,9 @@ function buildDraft(ctx: AnalysisContext, direction: Direction): TradeSignal | n
   const stop = side === 'LONG' ? Math.min(recentLow, lastPrice - a * 1.15) : Math.max(recentHigh, lastPrice + a * 1.15)
   const risk = Math.abs(lastPrice - stop)
   const pools = liquidityPools(swings).map((p) => p.price)
-  const tp1 = side === 'LONG' ? lastPrice + risk * 1.4 : lastPrice - risk * 1.4
-  const tp2 = side === 'LONG' ? lastPrice + risk * 2.2 : lastPrice - risk * 2.2
-  const tp3 = side === 'LONG' ? lastPrice + risk * 3.2 : lastPrice - risk * 3.2
+  const tp1 = side === 'LONG' ? lastPrice + risk * 1.5 : lastPrice - risk * 1.5
+  const tp2 = side === 'LONG' ? lastPrice + risk * 2.5 : lastPrice - risk * 2.5
+  const tp3 = side === 'LONG' ? lastPrice + risk * 4.0 : lastPrice - risk * 4.0
   const zonePad = a * 0.15
   const entryZone: [number, number] = [lastPrice - zonePad, lastPrice + zonePad]
   const netRR = netRiskReward(lastPrice, stop, tp2, side, ctx.settings.takerFeeBps, ctx.settings.slippageBps)
@@ -273,6 +289,9 @@ function buildDraft(ctx: AnalysisContext, direction: Direction): TradeSignal | n
     createdAt: Date.now(),
     source: `${ctx.snapshot.source} @ ${ctx.snapshot.sourceHost}`,
     lastPrice,
+    setupState: 'ACTIVE',
+    watchSide: side,
+    strategyName: 'SMC Structure',
   }
 }
 
@@ -336,32 +355,83 @@ export function runDebate(ctx: AnalysisContext): TradeSignal {
     },
   ]
 
+  const measured = ctx.backtest && ctx.backtest.asset === ctx.snapshot.asset ? ctx.backtest : null
+  const livePick = pickLiveSetup(ctx.snapshot.candles[timeframe] ?? [], measured)
+  if (measured && !measured.passed) {
+    direction = 'NO-TRADE'
+    draft = null
+  } else if (measured?.passed && livePick) {
+    direction = livePick.side
+    draft = buildDraft(local, livePick.side)
+    if (draft) {
+      draft.entry = livePick.entry
+      draft.stopLoss = livePick.stop
+      draft.takeProfits = livePick.takeProfits
+      draft.strategyName = livePick.name
+    }
+  } else if (measured?.passed && !livePick) {
+    direction = 'NO-TRADE'
+    draft = null
+  } else if (!measured) {
+    direction = 'NO-TRADE'
+    draft = null
+  }
+
   if (!draft) {
+    const leanScore =
+      dirScore(smc.direction) * 1.2 + dirScore(quant.direction) + dirScore(liq.direction) + dirScore(news.direction) * 0.4
+    const watchSide: 'LONG' | 'SHORT' = leanScore < 0 ? 'SHORT' : 'LONG'
+    const watch = buildDraft(local, watchSide)
     const px = ctx.snapshot.lastPrice
     return {
-      id: `sig_${ctx.snapshot.asset}_${timeframe}_NO-TRADE_${Math.round(px * 10)}`,
-      asset: ctx.snapshot.asset,
-      symbol: ctx.snapshot.symbol,
+      ...(watch ?? {
+        id: `sig_${ctx.snapshot.asset}_${timeframe}_NO-TRADE_${Math.round(px * 10)}`,
+        asset: ctx.snapshot.asset,
+        symbol: ctx.snapshot.symbol,
+        direction: 'NO-TRADE' as const,
+        timeframe,
+        style: ctx.style,
+        entry: px,
+        entryZone: [px, px] as [number, number],
+        stopLoss: px,
+        takeProfits: [px, px, px] as [number, number, number],
+        netRR: 0,
+        expectedMovePct: 0,
+        liquidityTargets: [],
+        confirmation: ['No entry until agents reconverge on a non-vetoed setup.'],
+        invalidation: ['Any new trade idea is invalid while consensus remains NO-TRADE.'],
+        confidence,
+        factors,
+        votes,
+        transcript,
+        consensusNote: critic.thesis,
+        createdAt: Date.now(),
+        source: `${ctx.snapshot.source} @ ${ctx.snapshot.sourceHost}`,
+        lastPrice: px,
+        setupState: 'CONDITIONAL' as const,
+        watchSide,
+        strategyName: 'SMC Structure',
+      }),
+      id: `sig_${ctx.snapshot.asset}_${timeframe}_WATCH_${watchSide}_${Math.round(px * 10)}`,
       direction: 'NO-TRADE',
-      timeframe,
-      style: ctx.style,
-      entry: px,
-      entryZone: [px, px],
-      stopLoss: px,
-      takeProfits: [px, px, px],
-      netRR: 0,
-      expectedMovePct: 0,
-      liquidityTargets: [],
-      confirmation: ['No entry until agents reconverge on a non-vetoed setup.'],
-      invalidation: ['Any new trade idea is invalid while consensus remains NO-TRADE.'],
+      setupState: 'CONDITIONAL',
+      watchSide,
+      strategyName: measured?.passed ? measured.strategyName ?? strategyFromVotes(votes, watchSide) : measured ? 'LOW EDGE / WATCH ONLY' : 'Measuring historical edge',
+      edgeLabel: measured?.passed
+        ? `Measured edge · PF ${measured.profitFactor.toFixed(2)} · expectancy ${measured.expectancy.toFixed(2)}`
+        : measured
+          ? 'LOW EDGE / WATCH ONLY · no positive historical expectancy on this timeframe'
+          : 'Measuring historical edge on real candles',
       confidence,
       factors,
       votes,
       transcript,
-      consensusNote: critic.thesis,
-      createdAt: Date.now(),
-      source: `${ctx.snapshot.source} @ ${ctx.snapshot.sourceHost}`,
-      lastPrice: px,
+      consensusNote: `CONDITIONAL WATCH ${watchSide}. ${critic.thesis} Levels are a monitored plan, not an active entry.`,
+      confirmation: [
+        `Trigger: ${watchSide} only after a candle close holds the entry zone and at least two agents reconverge.`,
+        ...(watch?.confirmation.slice(0, 1) ?? []),
+      ],
+      invalidation: watch?.invalidation ?? ['Stand aside while structure and momentum disagree.'],
     }
   }
 
@@ -373,7 +443,21 @@ export function runDebate(ctx: AnalysisContext): TradeSignal {
     votes,
     transcript,
     consensusNote: `Weighted vote ${weighted.toFixed(3)} with critic clearance. Confidence is a weighted blend of measured agent scores, not a win-rate promise.`,
+    strategyName: livePick?.name ?? measured?.strategyName ?? strategyFromVotes(votes, draft.watchSide),
+    edgeLabel: measured
+      ? `Measured edge · WR ${(measured.winRate * 100).toFixed(1)}% · PF ${measured.profitFactor.toFixed(2)} · not a forecast`
+      : undefined,
   }
+}
+
+function strategyFromVotes(votes: AgentVote[], side: 'LONG' | 'SHORT'): string {
+  const liq = votes.find((v) => v.agentId === 'liquidity')
+  const smc = votes.find((v) => v.agentId === 'smc')
+  const quant = votes.find((v) => v.agentId === 'quant')
+  if (liq?.thesis.toLowerCase().includes('sweep')) return 'Liquidity Sweep Reversal'
+  if (smc?.thesis.includes('BOS') && smc.thesis.includes('FVG')) return 'SMC BOS + FVG Retest'
+  if (quant?.thesis.includes('EMA20')) return 'EMA20/50 Trend Continuation'
+  return side === 'LONG' ? 'SMC Structure Long' : 'SMC Structure Short'
 }
 
 function dirScore(d: Direction): number {

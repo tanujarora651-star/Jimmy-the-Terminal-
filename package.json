@@ -8,6 +8,7 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "typecheck": "tsc -b --pretty false",
+    "test": "node --experimental-strip-types --test src/core/core.test.ts src/venues/stream.test.ts",
     "server": "node server/index.js"
   },
   "dependencies": {

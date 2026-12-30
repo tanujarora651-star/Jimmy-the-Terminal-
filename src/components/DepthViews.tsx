@@ -32,11 +32,21 @@ export function DepthChart({ book }: { book: OrderBook | null }) {
   const askPath = model.askPts.map((p, i) => `${i ? 'L' : 'M'} ${x(p.price)} ${y(p.cum)}`).join(' ')
 
   return (
-    <svg viewBox={`0 0 ${w} ${h}`} className="h-52 w-full">
-      <path d={`${bidPath} L ${x(model.bidPts[model.bidPts.length - 1]?.price ?? 0)} ${h} L ${x(model.bidPts[0]?.price ?? 0)} ${h} Z`} fill="rgba(22,199,132,0.25)" />
-      <path d={`${askPath} L ${x(model.askPts[model.askPts.length - 1]?.price ?? 0)} ${h} L ${x(model.askPts[0]?.price ?? 0)} ${h} Z`} fill="rgba(234,57,67,0.25)" />
-      <path d={bidPath} fill="none" stroke="#16c784" strokeWidth="2" />
-      <path d={askPath} fill="none" stroke="#ea3943" strokeWidth="2" />
+    <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="h-56 w-full">
+      <defs>
+        <linearGradient id="bidFill" x1="0" x2="0" y1="0" y2="1">
+          <stop offset="0%" stopColor="rgba(52,211,153,0.55)" />
+          <stop offset="100%" stopColor="rgba(52,211,153,0.04)" />
+        </linearGradient>
+        <linearGradient id="askFill" x1="0" x2="0" y1="0" y2="1">
+          <stop offset="0%" stopColor="rgba(251,113,133,0.55)" />
+          <stop offset="100%" stopColor="rgba(251,113,133,0.04)" />
+        </linearGradient>
+      </defs>
+      <path d={`${bidPath} L ${x(model.bidPts[model.bidPts.length - 1]?.price ?? 0)} ${h} L ${x(model.bidPts[0]?.price ?? 0)} ${h} Z`} fill="url(#bidFill)" />
+      <path d={`${askPath} L ${x(model.askPts[model.askPts.length - 1]?.price ?? 0)} ${h} L ${x(model.askPts[0]?.price ?? 0)} ${h} Z`} fill="url(#askFill)" />
+      <path d={bidPath} fill="none" stroke="#34d399" strokeWidth="2" />
+      <path d={askPath} fill="none" stroke="#fb7185" strokeWidth="2" />
     </svg>
   )
 }

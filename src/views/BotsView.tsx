@@ -1,10 +1,34 @@
 import { useState } from 'react'
+import { OpenPaperTrades } from '../components/OpenPaperTrades'
 import { Btn, Panel, Pill, Stat } from '../components/ui'
 import { fetchHistoricalKlines, SYMBOLS } from '../lib/market'
 import { runBacktest } from '../lib/backtest'
-import { fmtPrice, fmtUsd } from '../lib/format'
+import { fmtUsd } from '../lib/format'
 import { useApp } from '../state/AppState'
-import type { BotStyle, Timeframe } from '../types'
+import type { BacktestTrade, BotStyle, Timeframe } from '../types'
+
+function equityCurve(trades: BacktestTrade[], start: number): number[] {
+  const out = [start]
+  let equity = start
+  for (const trade of trades) {
+    equity += trade.pnl
+    out.push(equity)
+  }
+  return out
+}
+
+function EquitySpark({ values }: { values: number[] }) {
+  if (values.length < 2) return null
+  const min = Math.min(...values)
+  const max = Math.max(...values)
+  const span = max - min || 1
+  const pts = values.map((v, i) => `${(i / (values.length - 1)) * 320},${80 - ((v - min) / span) * 70}`).join(' ')
+  return (
+    <svg viewBox="0 0 320 88" className="mt-3 h-24 w-full">
+      <polyline points={pts} fill="none" stroke="#00F0FF" strokeWidth="2" />
+    </svg>
+  )
+}
 
 export function BotsView() {
   const {
@@ -17,9 +41,6 @@ export function BotsView() {
     setLastBacktest,
     botRunning,
     setBotRunning,
-    paperPositions,
-    paperCash,
-    closePaper,
     snapshots,
   } = useApp()
   const [busy, setBusy] = useState(false)
@@ -31,7 +52,7 @@ export function BotsView() {
     setError('')
     try {
       const symbol = kind === 'perp' ? SYMBOLS[asset].perp : SYMBOLS[asset].spot
-      const hist = await fetchHistoricalKlines(symbol, tf, kind, 800)
+      const hist = await fetchHistoricalKlines(symbol, tf, kind, 800, asset)
       const result = runBacktest({
         candles: hist.candles,
         asset,
@@ -75,7 +96,10 @@ export function BotsView() {
           </Btn>
           <Btn onClick={() => setBotRunning(false)}>Reset bot flag</Btn>
         </div>
-        {!lastBacktest?.passed && <p className="mt-2 text-xs text-gold">Validation gate: paper bot stays locked until a real backtest passes fee-aware criteria.</p>}
+        {!lastBacktest && (
+          <p className="mt-3 text-sm text-slate-200">No backtest yet. Run one on live Binance history to unlock the paper bot and draw the equity curve.</p>
+        )}
+        {!lastBacktest?.passed && lastBacktest && <p className="mt-2 text-xs text-gold">Validation gate: paper bot stays locked until a real backtest passes fee-aware criteria.</p>}
         {error ? <p className="mt-2 text-sm text-short">{error}</p> : null}
       </Panel>
 
@@ -91,6 +115,7 @@ export function BotsView() {
             <Stat label="Fees / funding" value={`${fmtUsd(lastBacktest.feesPaid)} / ${fmtUsd(lastBacktest.fundingPaid)}`} />
             <Stat label="Liquidations" value={String(lastBacktest.liquidations)} />
           </div>
+          <EquitySpark values={equityCurve(lastBacktest.trades, settings.accountEquity)} />
           <ul className="mt-3 list-disc pl-4 text-xs text-muted">
             {lastBacktest.gateNotes.map((n) => (
               <li key={n}>{n}</li>
@@ -99,32 +124,7 @@ export function BotsView() {
         </Panel>
       )}
 
-      <Panel title="Paper book">
-        <Stat label="Paper cash" value={fmtUsd(paperCash)} hint="Starts from Settings equity; live trading remains off by default" />
-        <div className="mt-3 space-y-2">
-          {paperPositions.map((p) => {
-            const px = snapshots[p.asset]?.lastPrice ?? p.entry
-            const upnl = p.direction === 'LONG' ? (px - p.entry) * p.qty : (p.entry - px) * p.qty
-            return (
-              <div key={p.id} className="rounded-xl border border-line bg-panel-2 p-3 text-sm">
-                <div className="flex justify-between">
-                  <span>
-                    {p.symbol} {p.direction}
-                  </span>
-                  <span className={upnl >= 0 ? 'text-long' : 'text-short'}>{fmtUsd(upnl)}</span>
-                </div>
-                <div className="mt-1 font-mono text-xs text-muted">
-                  qty {p.qty.toFixed(4)} @ {fmtPrice(p.entry)} · SL {fmtPrice(p.stopLoss)} · {p.leverage}x
-                </div>
-                <Btn className="mt-2" onClick={() => void closePaper(p.id, 'Manual paper close')}>
-                  Close paper
-                </Btn>
-              </div>
-            )
-          })}
-          {!paperPositions.length && <div className="text-sm text-muted">No open paper positions.</div>}
-        </div>
-      </Panel>
+      <OpenPaperTrades />
     </div>
   )
 }

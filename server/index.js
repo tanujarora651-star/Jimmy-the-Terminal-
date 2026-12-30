@@ -176,24 +176,57 @@ app.post('/bracket', requireAuth, async (req, res) => {
       type: 'MARKET',
       quantity: String(quantity),
     })
-    const sl = await signed('POST', '/fapi/v1/order', {
-      symbol: clean,
-      side: exitSide,
-      type: 'STOP_MARKET',
-      stopPrice: String(stopLoss),
-      closePosition: 'true',
-    })
-    const tp = await signed('POST', '/fapi/v1/order', {
-      symbol: clean,
-      side: exitSide,
-      type: 'TAKE_PROFIT_MARKET',
-      stopPrice: String(takeProfit),
-      closePosition: 'true',
-    })
+    // Binance only accepts conditional orders on the algo endpoint; /fapi/v1/order rejects them (-4120).
+    const protect = (orderType, triggerPrice) =>
+      signed('POST', '/fapi/v1/algoOrder', {
+        algoType: 'CONDITIONAL',
+        symbol: clean,
+        side: exitSide,
+        type: orderType,
+        triggerPrice: String(triggerPrice),
+        closePosition: 'true',
+      })
+    let sl
+    try {
+      sl = await protect('STOP_MARKET', stopLoss)
+    } catch (stopErr) {
+      // Never leave a position open without its stop.
+      try {
+        await signed('POST', '/fapi/v1/order', {
+          symbol: clean,
+          side: exitSide,
+          type: 'MARKET',
+          quantity: String(quantity),
+          reduceOnly: 'true',
+        })
+      } catch (closeErr) {
+        console.error(`UNPROTECTED POSITION on ${clean}: stop failed (${stopErr.message}), close failed (${closeErr.message})`)
+        return res.status(502).json({
+          error: `Stop-loss failed (${stopErr.message}) and the position could not be closed (${closeErr.message}). Close it on Binance now.`,
+          positionOpen: true,
+          protected: false,
+        })
+      }
+      return res.status(502).json({
+        error: `Stop-loss failed (${stopErr.message}), so the new entry was closed.`,
+        positionOpen: false,
+      })
+    }
+    let tp
+    try {
+      tp = await protect('TAKE_PROFIT_MARKET', takeProfit)
+    } catch (tpErr) {
+      return res.status(502).json({
+        error: `Take-profit failed (${tpErr.message}). The position is open with its stop-loss in place.`,
+        positionOpen: true,
+        protected: true,
+        sl: { algoId: sl.algoId, status: sl.algoStatus },
+      })
+    }
     res.json({
       entry: { orderId: entry.orderId, status: entry.status },
-      sl: { orderId: sl.orderId, status: sl.status },
-      tp: { orderId: tp.orderId, status: tp.status },
+      sl: { algoId: sl.algoId, status: sl.algoStatus },
+      tp: { algoId: tp.algoId, status: tp.algoStatus },
     })
   } catch (err) {
     res.status(err.status || 500).json({ error: err.message })

@@ -1,0 +1,433 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+  CandlestickSeries,
+  ColorType,
+  HistogramSeries,
+  LineSeries,
+  TickMarkType,
+  createChart,
+  createSeriesMarkers,
+  type IChartApi,
+  type ISeriesApi,
+  type ISeriesMarkersPluginApi,
+  type Time,
+  type UTCTimestamp,
+} from 'lightweight-charts'
+import type { Candle } from '../core/events'
+import type { SetupRecord } from '../core/setup'
+import { SetupZones } from '../components/SetupZones'
+import { ChartOverlays } from '../components/ChartOverlays'
+import { buildOverlayModel } from '../core/overlays'
+import { sanitizeCandles } from '../venues/bars'
+
+export interface OverlayFlags {
+  zones: boolean
+  fvg: boolean
+  levels: boolean
+  trendlines: boolean
+  patterns: boolean
+  liquidity: boolean
+  volProfile: boolean
+  ema: boolean
+  setup: boolean
+}
+
+export function ChartPane({
+  chartKey,
+  chartSym,
+  candles,
+  setup,
+  extraSetups = [],
+  liqPrices,
+  cvd,
+  oi,
+  funding,
+  overlays,
+  showSubPanes,
+  expanded,
+  onExpand,
+}: {
+  chartKey: string
+  chartSym: string
+  candles: Candle[]
+  setup: SetupRecord | null
+  extraSetups?: SetupRecord[]
+  liqPrices: number[]
+  cvd: number[]
+  oi: { time: number; value: number }[]
+  funding: { time: number; value: number }[]
+  overlays: OverlayFlags
+  showSubPanes: boolean
+  expanded: boolean
+  onExpand: () => void
+}) {
+  const setupRef = useRef(setup)
+  setupRef.current = setup
+  const wrap = useRef<HTMLDivElement>(null)
+  const chartRef = useRef<IChartApi | null>(null)
+  const candleRef = useRef<ISeriesApi<'Candlestick'> | null>(null)
+  const cvdRef = useRef<ISeriesApi<'Line'> | null>(null)
+  const oiRef = useRef<ISeriesApi<'Line'> | null>(null)
+  const fundRef = useRef<ISeriesApi<'Histogram'> | null>(null)
+  const zonesRef = useRef<SetupZones | null>(null)
+  const overlayRef = useRef<ChartOverlays | null>(null)
+  const markersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null)
+  const loadedKeyRef = useRef('')
+  const lastRenderedTimeRef = useRef(0)
+  const renderedTimesRef = useRef<Set<number>>(new Set())
+  const oiSigRef = useRef('')
+  const [resetTick, setResetTick] = useState(0)
+  const showLatest = (chart: IChartApi, count: number) => {
+    // 180 bars on a phone are about 1.5px wide each, so open on the most recent ones.
+    if (window.innerWidth < 1024 && count > 70) chart.timeScale().setVisibleLogicalRange({ from: count - 64, to: count + 5 })
+    else chart.timeScale().fitContent()
+    chart.priceScale('right').applyOptions({ autoScale: true })
+  }
+
+  useEffect(() => {
+    if (!wrap.current) return
+    const chart = createChart(wrap.current, {
+      layout: { background: { type: ColorType.Solid, color: '#05070D' }, textColor: '#8A94A6', fontFamily: 'JetBrains Mono, monospace', fontSize: window.innerWidth < 768 ? 10 : 11 },
+      grid: { vertLines: { color: 'rgba(148,163,184,0.06)' }, horzLines: { color: 'rgba(148,163,184,0.06)' } },
+      rightPriceScale: { borderColor: 'rgba(255,255,255,0.07)', autoScale: true, scaleMargins: { top: 0.08, bottom: 0.08 } },
+      localization: { timeFormatter: (time: Time) => localTime(time, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) },
+      timeScale: { borderColor: 'rgba(255,255,255,0.07)', timeVisible: true, tickMarkFormatter: formatTick },
+      handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true },
+      handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: { time: true, price: true }, axisDoubleClickReset: { time: true, price: true } },
+      autoSize: false,
+      width: Math.max(1, wrap.current.clientWidth),
+      height: Math.max(1, wrap.current.clientHeight),
+    })
+    const observer = new ResizeObserver(() => {
+      if (!wrap.current || !chartRef.current) return
+      const width = Math.max(1, Math.min(wrap.current.clientWidth, window.innerWidth))
+      const height = Math.max(1, wrap.current.clientHeight)
+      chartRef.current.applyOptions({ width, height })
+    })
+    observer.observe(wrap.current)
+    const candlesSeries = chart.addSeries(CandlestickSeries, {
+      upColor: '#00F5A0',
+      downColor: '#FF3B6B',
+      wickUpColor: '#00F5A0',
+      wickDownColor: '#FF3B6B',
+      borderVisible: false,
+      autoscaleInfoProvider: (original: () => { priceRange: { minValue: number; maxValue: number } } | null) => {
+        const res = original()
+        const locked = setupRef.current
+        if (!res?.priceRange || !locked) return res
+        const mid = (res.priceRange.minValue + res.priceRange.maxValue) / 2
+        const levels = [locked.entry, locked.sl, locked.tps[0]].filter((price) => mid > 0 && Math.abs(price - mid) / mid <= 0.2)
+        if (!levels.length) return res
+        return {
+          priceRange: {
+            minValue: Math.min(res.priceRange.minValue, ...levels),
+            maxValue: Math.max(res.priceRange.maxValue, ...levels),
+          },
+        }
+      },
+    })
+    const zones = new SetupZones()
+    const overlaysPrim = new ChartOverlays()
+    candlesSeries.attachPrimitive(zones)
+    candlesSeries.attachPrimitive(overlaysPrim)
+    markersRef.current = createSeriesMarkers(candlesSeries, [])
+    if (showSubPanes) {
+      const cvdPane = chart.addPane()
+      const oiPane = chart.addPane()
+      chart.panes()[0]?.setStretchFactor(0.68)
+      cvdPane.setStretchFactor(0.16)
+      oiPane.setStretchFactor(0.16)
+      const cvdSeries = cvdPane.addSeries(LineSeries, { color: '#00F5A0', lineWidth: 1, priceLineVisible: false })
+      cvdSeries.createPriceLine({ price: 0, color: '#8B949E', lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: '' })
+      const oiSeries = oiPane.addSeries(LineSeries, { color: '#8B949E', lineWidth: 2, priceLineVisible: false, lastValueVisible: false })
+      const fundSeries = oiPane.addSeries(HistogramSeries, { priceLineVisible: false, priceScaleId: 'fund', base: 0 })
+      oiPane.priceScale('fund').applyOptions({ scaleMargins: { top: 0.2, bottom: 0.1 } })
+      cvdRef.current = cvdSeries
+      oiRef.current = oiSeries
+      fundRef.current = fundSeries
+    } else {
+      cvdRef.current = null
+      oiRef.current = null
+      fundRef.current = null
+    }
+    const publishRange = () => {
+      const range = chart.timeScale().getVisibleRange()
+      if (range && wrap.current) wrap.current.dataset.visibleRange = `${String(range.from)}:${String(range.to)}`
+      const logical = chart.timeScale().getVisibleLogicalRange()
+      if (logical && wrap.current) wrap.current.dataset.logicalRange = `${logical.from.toFixed(2)}:${logical.to.toFixed(2)}`
+    }
+    chart.timeScale().subscribeVisibleTimeRangeChange(publishRange)
+    chartRef.current = chart
+    candleRef.current = candlesSeries
+    zonesRef.current = zones
+    overlayRef.current = overlaysPrim
+    loadedKeyRef.current = ''
+    oiSigRef.current = ''
+    return () => {
+      observer.disconnect()
+      chart.timeScale().unsubscribeVisibleTimeRangeChange(publishRange)
+      chart.remove()
+      chartRef.current = null
+    }
+  }, [showSubPanes])
+
+  useEffect(() => {
+    const series = candleRef.current
+    const chart = chartRef.current
+    const clean = sanitizeCandles(candles)
+    if (!series || !chart || !clean.length) return
+    const bars = clean.map((c) => ({ time: Math.floor(c.time / 1000) as UTCTimestamp, open: c.open, high: c.high, low: c.low, close: c.close }))
+    const step = clean.length > 1 ? clean[1]!.time - clean[0]!.time : 0
+    const loadKey = `${chartKey}:${step}`
+    const fresh = loadedKeyRef.current !== loadKey
+    const paintAll = () => {
+      series.setData(bars)
+      renderedTimesRef.current = new Set(bars.map((bar) => Number(bar.time)))
+      lastRenderedTimeRef.current = Number(bars[bars.length - 1]?.time ?? 0)
+    }
+    if (fresh) {
+      try {
+        paintAll()
+      } catch {
+        try {
+          series.setData([])
+          paintAll()
+        } catch {
+          return
+        }
+      }
+      const times = clean.map((c) => Math.floor(c.time / 1000) as UTCTimestamp)
+      try {
+        cvdRef.current?.setData(times.map((time, i) => ({ time, value: cvd[i] ?? 0 })))
+      } catch {
+        /* cvd pane optional */
+      }
+      const oiLine = alignOi(clean, oi)
+      if (oiLine.length) {
+        oiRef.current?.setData(oiLine)
+        oiSigRef.current = `${oi.length}:${oi[0]?.value ?? 0}:${oi[oi.length - 1]?.value ?? 0}`
+      }
+      const from = clean[0]!.time
+      const to = clean[clean.length - 1]!.time + 4 * 60 * 60_000
+      const fundLine = uniqueSeries(funding.filter((p) => p.time >= from && p.time <= to))
+      try {
+        fundRef.current?.setData(
+          (fundLine.length ? fundLine : uniqueSeries([{ time: clean[clean.length - 1]!.time, value: funding[funding.length - 1]?.value ?? 0 }])).map((p) => ({
+            ...p,
+            color: p.value >= 0 ? '#00F5A0' : '#FF3B6B',
+          })),
+        )
+      } catch {
+        /* funding pane optional */
+      }
+      showLatest(chart, bars.length)
+      loadedKeyRef.current = loadKey
+      if (wrap.current) {
+        wrap.current.dataset.barMs = String(step)
+        wrap.current.dataset.chartKey = chartKey
+        wrap.current.dataset.barCount = String(clean.length)
+        wrap.current.dataset.lastClose = String(clean[clean.length - 1]?.close ?? '')
+      }
+    } else {
+      if (wrap.current) {
+        wrap.current.dataset.barMs = String(step)
+        wrap.current.dataset.chartKey = chartKey
+        wrap.current.dataset.barCount = String(clean.length)
+        wrap.current.dataset.lastClose = String(clean[clean.length - 1]?.close ?? '')
+      }
+      const last = bars[bars.length - 1]!
+      const lastTime = Number(last.time)
+      const rendered = renderedTimesRef.current
+      const oldest = Math.min(...rendered)
+      const hasGap = bars.slice(0, -1).some((bar) => Number(bar.time) > oldest && !rendered.has(Number(bar.time)))
+      try {
+        if (!hasGap && lastTime >= lastRenderedTimeRef.current) {
+          series.update(last)
+          rendered.add(lastTime)
+          lastRenderedTimeRef.current = lastTime
+        } else {
+          paintAll()
+        }
+      } catch {
+        try {
+          paintAll()
+        } catch {
+          /* chart will recover on the next full load */
+        }
+      }
+      try {
+        cvdRef.current?.update({ time: lastTime as UTCTimestamp, value: cvd[cvd.length - 1] ?? 0 })
+      } catch {
+        /* older cvd point */
+      }
+      const oiLine = alignOi(clean, oi)
+      const oiSig = `${oi.length}:${oi[0]?.value ?? 0}:${oi[oi.length - 1]?.value ?? 0}`
+      if (oiLine.length && oiSig !== oiSigRef.current) {
+        oiRef.current?.setData(oiLine)
+        oiSigRef.current = oiSig
+      } else if (oiLine.length) {
+        const lastOi = oiLine[oiLine.length - 1]!
+        try {
+          oiRef.current?.update(lastOi)
+        } catch {
+          /* keep the filled history */
+        }
+      }
+      const lastFund = funding[funding.length - 1]
+      if (lastFund) {
+        try {
+          fundRef.current?.update({
+            time: Math.floor((lastFund.time < 1e12 ? lastFund.time * 1000 : lastFund.time) / 1000) as UTCTimestamp,
+            value: lastFund.value,
+            color: lastFund.value >= 0 ? '#00F5A0' : '#FF3B6B',
+          })
+        } catch {
+          /* older history point */
+        }
+      }
+    }
+  }, [chartKey, candles, cvd, oi, funding, showSubPanes])
+
+  useEffect(() => {
+    if (resetTick === 0) return
+    if (chartRef.current) showLatest(chartRef.current, sanitizeCandles(candles).length)
+  }, [resetTick])
+
+  // Inside the page a vertical swipe scrolls the page. Full screen, it pans the price axis.
+  const pagePan = !expanded && window.innerWidth < 1024
+  useEffect(() => {
+    chartRef.current?.applyOptions({ handleScroll: { vertTouchDrag: !pagePan } })
+  }, [pagePan, showSubPanes])
+
+  // Everything below is drawn from closed candles, so it changes once per bar instead of on every trade.
+  const closed = candles.slice(0, -1)
+  const drawKey = [
+    chartKey,
+    candles.length,
+    candles[0]?.time,
+    candles.at(-1)?.time,
+    closed.at(-1)?.close,
+    setup?.id,
+    setup?.entry,
+    setup?.sl,
+    extraSetups.map((row) => row.id).join(),
+    overlays.liquidity ? liqPrices.map((px) => px.toFixed(0)).join() : '',
+  ].join('|')
+
+  useEffect(() => {
+    const series = candleRef.current
+    const clean = sanitizeCandles(candles)
+    if (!series || !clean.length) return
+    for (const line of series.priceLines()) series.removePriceLine(line)
+    const lastClose = clean[clean.length - 1]?.close ?? 0
+    const fits = (row: SetupRecord) => lastClose > 0 && row.sym === chartSym && [row.entry, row.sl, row.tps[0]].every((price) => Math.abs(price - lastClose) / lastClose <= 0.2)
+    if (overlays.setup && setup && fits(setup)) {
+      zonesRef.current?.setSpec(
+        { createdAt: setup.createdAt, entry: setup.entry, sl: setup.sl, tp1: setup.tps[0], tp2: setup.tps[1], tp3: setup.tps[2] },
+        extraSetups.filter((row) => row.id !== setup.id && fits(row)).map((row) => ({ createdAt: row.createdAt, entry: row.entry, sl: row.sl, tp1: row.tps[0], tp2: row.tps[1], tp3: row.tps[2] })),
+      )
+      series.createPriceLine({ price: setup.entry, color: '#F3F6FA', lineWidth: 1, axisLabelVisible: true, title: 'ENTRY' })
+      series.createPriceLine({ price: setup.sl, color: '#FF3B6B', lineWidth: 1, axisLabelVisible: true, title: 'SL' })
+      series.createPriceLine({ price: setup.tps[0], color: '#00F5A0', lineWidth: 1, axisLabelVisible: true, title: 'TP1' })
+      series.createPriceLine({ price: setup.tps[1], color: '#00F5A0', lineWidth: 1, axisLabelVisible: true, title: 'TP2' })
+      series.createPriceLine({ price: setup.tps[2], color: '#00C984', lineWidth: 1, axisLabelVisible: true, title: 'TP3' })
+    } else zonesRef.current?.setSpec(null)
+    if (wrap.current) {
+      const drawn = series.priceLines().map((line) => line.options().price).filter((price) => Number.isFinite(price))
+      wrap.current.dataset.priceLines = drawn.join(',')
+    }
+    if (overlays.liquidity) {
+      for (const px of liqPrices) series.createPriceLine({ price: px, color: '#FFB800', lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: '' })
+    }
+    const overlayTimer = window.setTimeout(() => {
+    try {
+      const settled = clean.length > 1 ? clean.slice(0, -1) : clean
+      const model = buildOverlayModel(settled)
+      overlayRef.current?.setModel(model, overlays, settled)
+      const times = new Set(clean.map((c) => Math.floor(c.time / 1000)))
+      const markers = overlays.patterns
+        ? model.structure.slice(-2).map((s) => ({
+            time: Math.floor(s.time / 1000) as UTCTimestamp,
+            position: (s.side === 'bull' ? 'belowBar' : 'aboveBar') as 'belowBar' | 'aboveBar',
+            color: s.side === 'bull' ? '#00F5A0' : '#FF3B6B',
+            shape: (s.side === 'bull' ? 'arrowUp' : 'arrowDown') as 'arrowUp' | 'arrowDown',
+            text: s.kind,
+          }))
+        : overlays.liquidity
+          ? model.liquidity.filter((m) => m.kind === 'SWEEP').slice(-3).map((m) => ({
+              time: Math.floor(m.time / 1000) as UTCTimestamp,
+              position: 'aboveBar' as const,
+              color: '#FFB800',
+              shape: 'circle' as const,
+              text: 'SWEEP',
+            }))
+          : []
+      markersRef.current?.setMarkers(markers.filter((m) => times.has(Number(m.time))))
+    } catch {
+      overlayRef.current?.setModel(null, overlays, clean)
+    }
+    }, 0)
+    return () => window.clearTimeout(overlayTimer)
+  }, [drawKey, overlays, chartSym, showSubPanes])
+
+  return (
+    <div className="relative h-full w-full min-w-0 max-w-full overflow-hidden" style={{ touchAction: pagePan ? 'pan-y' : 'none' }}>
+      <div ref={wrap} data-chart-pane="1" data-chart-sym={chartSym} className="h-full w-full min-w-0 max-w-full overflow-hidden" style={{ touchAction: pagePan ? 'pan-y' : 'none' }} />
+      <div className={`absolute left-2 z-10 flex gap-1 ${expanded ? 'top-[calc(0.5rem+env(safe-area-inset-top))]' : 'top-2'}`} data-chart-toolbar="1">
+        <button className="glass h-8 w-8 rounded-full text-[14px] text-[#F3F6FA]" onClick={() => zoomChart(chartRef.current, 1.25)} aria-label="Zoom out">−</button>
+        <button className="glass h-8 w-8 rounded-full text-[14px] text-[#F3F6FA]" onClick={() => zoomChart(chartRef.current, 0.75)} aria-label="Zoom in">+</button>
+        <button className="glass h-8 rounded-full px-3 text-[11px] text-[#8A94A6]" onClick={() => setResetTick((n) => n + 1)}>Reset</button>
+        <button className="glass h-8 rounded-full px-3 text-[11px] text-[#8A94A6] lg:hidden" onClick={onExpand}>{expanded ? 'Close' : 'Expand'}</button>
+      </div>
+    </div>
+  )
+}
+
+function localTime(time: Time, options: Intl.DateTimeFormatOptions): string {
+  return new Date(Number(time) * 1000).toLocaleString(undefined, options)
+}
+
+/** Axis labels in the viewer's own time zone. The library defaults to UTC. */
+function formatTick(time: Time, type: TickMarkType): string {
+  if (type === TickMarkType.Time || type === TickMarkType.TimeWithSeconds) return localTime(time, { hour: '2-digit', minute: '2-digit', hour12: false })
+  if (type === TickMarkType.DayOfMonth) return localTime(time, { day: 'numeric', month: 'short' })
+  if (type === TickMarkType.Month) return localTime(time, { month: 'short' })
+  return localTime(time, { year: 'numeric' })
+}
+
+function zoomChart(chart: IChartApi | null, factor: number) {
+  const range = chart?.timeScale().getVisibleLogicalRange()
+  if (!chart || !range) return
+  const span = (range.to - range.from) * factor
+  chart.timeScale().setVisibleLogicalRange({ from: range.to - span, to: range.to })
+  const next = chart.timeScale().getVisibleLogicalRange()
+  const wrap = document.querySelector('[data-chart-pane]')
+  if (next && wrap instanceof HTMLElement) wrap.dataset.logicalRange = `${next.from.toFixed(2)}:${next.to.toFixed(2)}`
+}
+
+function alignOi(candles: Candle[], oi: { time: number; value: number }[]) {
+  const points = oi
+    .map((p) => ({ time: p.time > 0 && p.time < 1e12 ? p.time * 1000 : p.time, value: p.value }))
+    .filter((p) => p.time && Number.isFinite(p.value) && p.value > 0)
+    .sort((a, b) => a.time - b.time)
+  if (!points.length || !candles.length) return []
+  let idx = 0
+  let last = points[0]!.value
+  return candles.map((candle) => {
+    while (idx < points.length && points[idx]!.time <= candle.time) {
+      last = points[idx]!.value
+      idx += 1
+    }
+    return { time: Math.floor(candle.time / 1000) as UTCTimestamp, value: last }
+  })
+}
+
+function uniqueSeries(rows: { time: number; value: number }[]) {
+  const map = new Map<number, number>()
+  for (const row of rows) {
+    const ms = row.time > 0 && row.time < 1e12 ? row.time * 1000 : row.time
+    const time = Math.floor(ms / 1000)
+    if (time && Number.isFinite(row.value)) map.set(time, row.value)
+  }
+  return [...map.entries()].sort((a, b) => a[0] - b[0]).map(([time, value]) => ({ time: time as UTCTimestamp, value }))
+}

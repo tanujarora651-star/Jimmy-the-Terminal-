@@ -1,0 +1,44 @@
+export type Timeframe = '1m' | '5m' | '15m' | '1h' | '4h'
+
+export const TIMEFRAME_MS: Record<Timeframe, number> = {
+  '1m': 60_000,
+  '5m': 300_000,
+  '15m': 900_000,
+  '1h': 3_600_000,
+  '4h': 14_400_000,
+}
+
+export function candleStepMs(candles: { time: number }[]): number {
+  if (candles.length < 2) return 0
+  const steps = candles.slice(1, 12).map((c, i) => c.time - candles[i]!.time).filter((n) => n > 0).sort((a, b) => a - b)
+  return steps[Math.floor(steps.length / 2)] ?? 0
+}
+
+export function candlesMatchTimeframe(candles: { time: number }[], tf: Timeframe): boolean {
+  const step = candleStepMs(candles)
+  if (!step) return candles.length > 0
+  return Math.abs(step - TIMEFRAME_MS[tf]) <= TIMEFRAME_MS[tf] * 0.05
+}
+
+/** True when the newest candle is old enough that levels built from the series would be out of date. */
+export function candlesAreStale(candles: { time: number }[], tf: Timeframe, now = Date.now()): boolean {
+  const last = candles.at(-1)
+  return !last || now - last.time > TIMEFRAME_MS[tf] * 2
+}
+
+export function priceDigits(sym: string): number {
+  if (sym === 'SOL') return 3
+  if (sym === 'ETH' || sym === 'XAU') return 2
+  return 1
+}
+
+export function formatPrice(sym: string, price: number): string {
+  return price.toFixed(priceDigits(sym))
+}
+
+export function candleFitsSeries(lastTime: number | undefined, candleTime: number, tf: Timeframe): boolean {
+  if (lastTime == null) return true
+  if (candleTime === lastTime) return true
+  const step = TIMEFRAME_MS[tf]
+  return candleTime >= lastTime + step
+}

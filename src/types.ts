@@ -83,6 +83,7 @@ export interface MarketSnapshot {
   kind: MarketKind
   source: string
   sourceHost: string
+  sourceLabel: string
   ts: number
   lastPrice: number
   ticker: Ticker24h | null
@@ -163,6 +164,7 @@ export interface AgentVote {
   thesis: string
   evidence: { label: string; value: string; weight: number }[]
   veto?: boolean
+  riskAction?: 'APPROVE' | 'RESIZE' | 'VETO'
 }
 
 export interface DebateTurn {
@@ -201,6 +203,10 @@ export interface TradeSignal {
   createdAt: number
   source: string
   lastPrice: number
+  setupState: 'ACTIVE' | 'CONDITIONAL'
+  watchSide: 'LONG' | 'SHORT'
+  strategyName: string
+  edgeLabel?: string
 }
 
 export interface BacktestTrade {
@@ -234,6 +240,9 @@ export interface BacktestResult {
   gateNotes: string[]
   ranAt: number
   source: string
+  strategyName?: string
+  expectancyR?: number
+  ensemble?: { name: string; winRate: number; profitFactor: number; expectancyR: number; maxDrawdownPct: number; trades: number; expectancy: number }[]
 }
 
 export interface PaperPosition {
