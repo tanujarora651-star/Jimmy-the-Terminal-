@@ -1,4 +1,4 @@
-import type { Call } from '../core/call'
+import type { Call, Plan } from '../core/call'
 import { MIN_NEWEST, MIN_OLDER, type RuleTest } from '../core/guard'
 import { formatPrice } from '../venues/tfguard'
 
@@ -6,7 +6,9 @@ export function callIsOpen(call: Call | null, test: RuleTest | null, pause: stri
   return Boolean(call?.side && call.setup && (!guardOn || (test?.verdict === 'PROVEN' && !pause)))
 }
 
-export function CallCard({ sym, call, test, failed, pause, guardOn, mark, onUse }: {
+export function CallCard({ sym, call, test, failed, pause, guardOn, mark, planIndex, onPlan, onUse }: {
+  planIndex: number
+  onPlan: (index: number) => void
   sym: string
   call: Call | null
   test: RuleTest | null
@@ -63,6 +65,52 @@ export function CallCard({ sym, call, test, failed, pause, guardOn, mark, onUse 
         ))}
       </ul>
       {!go && call ? <p className="mt-2 text-[11px] text-[#8A94A6]">A trade shows here only when every line is ticked. No trade is certain, even then.</p> : null}
+      {call?.plans.length ? <PlanSteps sym={sym} plans={call.plans} index={Math.min(planIndex, call.plans.length - 1)} onPlan={onPlan} mark={mark} proven={proof.ok} proof={proof.detail} /> : null}
     </section>
+  )
+}
+
+/** Where a plan stands now, in words that never read as a go-ahead while something is missing. */
+export function planState(plan: Plan, mark: number | undefined, open: boolean): { text: string; broken: boolean; inZone: boolean } {
+  const long = plan.side === 'LONG'
+  const [low, high] = plan.setup.entryZone
+  const broken = Boolean(mark && (long ? mark <= plan.setup.sl : mark >= plan.setup.sl))
+  const inZone = Boolean(mark && mark >= low && mark <= high)
+  if (broken) return { text: 'CANCELLED', broken, inZone }
+  return { text: open ? (inZone ? 'ACTIVE' : 'WAITING FOR PRICE') : 'NOT ACTIVE', broken, inZone }
+}
+
+function PlanSteps({ sym, plans, index, onPlan, mark, proven, proof }: { sym: string; plans: Plan[]; index: number; onPlan: (index: number) => void; mark?: number; proven: boolean; proof: string }) {
+  const plan = plans[index]!
+  const long = plan.side === 'LONG'
+  const [low, high] = plan.setup.entryZone
+  const price = (n: number) => formatPrice(sym, n)
+  const state = planState(plan, mark, proven && !plan.missing.length)
+  const above = mark != null && mark > high
+  const steps = [
+    state.inZone ? `Price is in the ${long ? 'buy' : 'sell'} area ${price(low)}–${price(high)}.` : `Wait for price to ${above ? 'drop' : 'rise'} to ${price(low)}–${price(high)}.`,
+    ...plan.missing.map((need) => `${need}.`),
+    ...(proven ? [] : [`The rule must prove itself (now ${proof}).`]),
+    `Then: stop ${price(plan.setup.sl)}, target 1 ${price(plan.setup.tps[0])}, target 2 ${price(plan.setup.tps[1])}.`,
+    `Cancelled if price goes ${long ? 'below' : 'above'} ${price(plan.setup.sl)} first.`,
+  ]
+  return (
+    <div data-plan="1" className="mt-3 border-t border-white/10 pt-3">
+      <div className="flex items-center gap-2">
+        <h3 className="text-sm font-semibold">Next plan on the chart</h3>
+        <span className={`ml-auto text-xs font-semibold ${state.broken ? 'text-[#FF3B6B]' : state.text === 'NOT ACTIVE' ? 'text-[#FFB800]' : 'text-[#00F5A0]'}`}>{state.text}</span>
+      </div>
+      <div className="mt-2 grid grid-cols-2 gap-2">
+        {plans.map((row, i) => (
+          <button key={row.side} aria-pressed={i === index} onClick={() => onPlan(i)} className={`h-10 rounded-xl text-xs font-semibold ${i === index ? 'bg-[#F3F6FA] text-[#05070D]' : 'bg-[#101826] text-[#8A94A6]'}`}>
+            Plan {i === 0 ? 'A' : 'B'}: {row.side}
+          </button>
+        ))}
+      </div>
+      <ol className="mt-2 list-decimal space-y-1 pl-5 text-xs text-[#C5CCD8]">
+        {steps.map((step) => <li key={step}>{step}</li>)}
+      </ol>
+      <p className="mt-2 text-[11px] text-[#8A94A6]">This is what the app is waiting for, not a signal to enter. It updates every 15 minutes.</p>
+    </div>
   )
 }

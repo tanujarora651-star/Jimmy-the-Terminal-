@@ -1,0 +1,168 @@
+import type {
+  IChartApi,
+  IPrimitivePaneRenderer,
+  IPrimitivePaneView,
+  ISeriesApi,
+  ISeriesPrimitive,
+  SeriesAttachedParameter,
+  Time,
+} from 'lightweight-charts'
+
+export interface PlanSpec {
+  side: 'LONG' | 'SHORT'
+  zone: [number, number]
+  stop: number
+  targets: [number, number]
+  price: number
+  /** Solid when the trade is open for use, dashed while it is only a plan. */
+  active: boolean
+}
+
+class PlanRenderer implements IPrimitivePaneRenderer {
+  private readonly owner: PlanOverlay
+  constructor(owner: PlanOverlay) {
+    this.owner = owner
+  }
+
+  draw(target: Parameters<IPrimitivePaneRenderer['draw']>[0]): void {
+    const { chart, series, spec, lastIndex } = this.owner
+    if (!chart || !series || !spec) return
+    target.useBitmapCoordinateSpace((scope) => {
+      const ctx = scope.context
+      const hpr = scope.horizontalPixelRatio
+      const vpr = scope.verticalPixelRatio
+      const width = scope.bitmapSize.width
+      const y = (price: number) => (series.priceToCoordinate(price) ?? 0) * vpr
+      const lastX = chart.timeScale().logicalToCoordinate(lastIndex as never)
+      if (lastX == null) return
+      // The plan belongs to the future, so it is drawn to the right of the last candle.
+      const left = lastX * hpr + 6 * hpr
+      const room = width - left
+      if (room < 60 * hpr) return
+      const long = spec.side === 'LONG'
+      const near = long ? spec.zone[1] : spec.zone[0]
+      const top = y(spec.zone[1])
+      const bottom = y(spec.zone[0])
+      const stop = y(spec.stop)
+      const [t1, t2] = [y(spec.targets[0]), y(spec.targets[1])]
+      const band = (a: number, b: number, fill: string) => {
+        ctx.fillStyle = fill
+        ctx.fillRect(left, Math.min(a, b), room, Math.max(2 * vpr, Math.abs(a - b)))
+      }
+      ctx.save()
+      band(long ? bottom : top, stop, 'rgba(255,59,107,0.20)')
+      band(y(near), t1, 'rgba(0,245,160,0.13)')
+      band(t1, t2, 'rgba(0,245,160,0.07)')
+      const dash = spec.active ? [] : [5 * hpr, 4 * hpr]
+      ctx.setLineDash(dash)
+      ctx.lineWidth = 1.5 * hpr
+      ctx.fillStyle = 'rgba(243,246,250,0.16)'
+      ctx.strokeStyle = '#F3F6FA'
+      const h = Math.max(10 * vpr, bottom - top)
+      const zoneTop = (top + bottom) / 2 - h / 2
+      ctx.fillRect(left, zoneTop, room, h)
+      ctx.strokeRect(left, zoneTop, room - hpr, h)
+      const line = (at: number, color: string) => {
+        ctx.strokeStyle = color
+        ctx.beginPath()
+        ctx.moveTo(left, at)
+        ctx.lineTo(width, at)
+        ctx.stroke()
+      }
+      line(stop, '#FF3B6B')
+      line(t1, '#00F5A0')
+      line(t2, '#00F5A0')
+
+      // The path: from price now, into the entry area, then to each target.
+      const mid = zoneTop + h / 2
+      const points: [number, number][] = [
+        [left, y(spec.price)],
+        [left + room * 0.3, mid],
+        [left + room * 0.62, t1],
+        [left + room * 0.9, t2],
+      ]
+      ctx.strokeStyle = '#00D9FF'
+      ctx.lineWidth = 2 * hpr
+      ctx.beginPath()
+      points.forEach(([px, py], i) => (i ? ctx.lineTo(px, py) : ctx.moveTo(px, py)))
+      ctx.stroke()
+      ctx.setLineDash([])
+      const [ax, ay] = points[3]!
+      const [bx, by] = points[2]!
+      const angle = Math.atan2(ay - by, ax - bx)
+      ctx.fillStyle = '#00D9FF'
+      ctx.beginPath()
+      ctx.moveTo(ax, ay)
+      ctx.lineTo(ax - 9 * hpr * Math.cos(angle - 0.45), ay - 9 * hpr * Math.sin(angle - 0.45))
+      ctx.lineTo(ax - 9 * hpr * Math.cos(angle + 0.45), ay - 9 * hpr * Math.sin(angle + 0.45))
+      ctx.closePath()
+      ctx.fill()
+
+      ctx.font = `600 ${Math.round(10 * vpr)}px Inter, sans-serif`
+      ctx.textBaseline = 'middle'
+      const used: number[] = []
+      const label = (text: string, at: number, color: string) => {
+        const gap = 14 * vpr
+        const spot = [0, gap, -gap, 2 * gap, -2 * gap].map((d) => at + d).find((v) => used.every((u) => Math.abs(u - v) >= gap))
+        if (spot == null) return
+        used.push(spot)
+        const w = ctx.measureText(text).width + 8 * hpr
+        ctx.fillStyle = 'rgba(5,7,13,0.88)'
+        ctx.fillRect(left + 3 * hpr, spot - 7 * vpr, w, 14 * vpr)
+        ctx.fillStyle = color
+        ctx.fillText(text, left + 7 * hpr, spot)
+      }
+      label(long ? 'BUY AREA' : 'SELL AREA', mid, '#F3F6FA')
+      label('STOP', stop, '#FF3B6B')
+      label('TARGET 1', t1, '#00F5A0')
+      label('TARGET 2', t2, '#00F5A0')
+      ctx.restore()
+    })
+  }
+}
+
+class PlanView implements IPrimitivePaneView {
+  private readonly owner: PlanOverlay
+  constructor(owner: PlanOverlay) {
+    this.owner = owner
+  }
+  zOrder() {
+    return 'top' as const
+  }
+  renderer() {
+    return new PlanRenderer(this.owner)
+  }
+}
+
+export class PlanOverlay implements ISeriesPrimitive<Time> {
+  chart: IChartApi | null = null
+  series: ISeriesApi<'Candlestick'> | null = null
+  spec: PlanSpec | null = null
+  lastIndex = 0
+  private readonly view = new PlanView(this)
+  private requestUpdate: (() => void) | null = null
+
+  attached(param: SeriesAttachedParameter<Time, 'Candlestick'>): void {
+    this.chart = param.chart
+    this.series = param.series
+    this.requestUpdate = param.requestUpdate
+  }
+
+  detached(): void {
+    this.chart = null
+    this.series = null
+    this.requestUpdate = null
+  }
+
+  setPlan(spec: PlanSpec | null, lastIndex: number): void {
+    this.spec = spec
+    this.lastIndex = lastIndex
+    this.requestUpdate?.()
+  }
+
+  paneViews(): readonly IPrimitivePaneView[] {
+    return [this.view]
+  }
+
+  updateAllViews(): void {}
+}

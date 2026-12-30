@@ -13,6 +13,8 @@ import type { Candle } from '../core/events'
 import { nearest, type OverlayModel } from '../core/overlays'
 
 export interface OverlayDrawFlags {
+  /** A trade plan is drawn to the right of the last candle, so boxes stop there. */
+  plan: boolean
   blackbox: boolean
   zones: boolean
   fvg: boolean
@@ -25,6 +27,7 @@ export interface OverlayDrawFlags {
 }
 
 const EMPTY_FLAGS: OverlayDrawFlags = {
+  plan: false,
   blackbox: false,
   zones: false,
   fvg: false,
@@ -41,7 +44,7 @@ function sec(ms: number): UTCTimestamp {
 }
 
 /** Height of the zoom buttons that sit over the top of the chart. */
-const TOOLBAR_PX = 78
+const TOOLBAR_PX = 92
 
 interface OverlayLabel {
   text: string
@@ -193,6 +196,7 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
 
       if (flags.blackbox) {
         this.owner.hits = []
+        const edgeX = flags.plan ? Math.min(width, (xOf(last.time) ?? width) + 14 * hpr) : width
         // The two zones first, then the dark box where they overlap, as one would draw it by hand.
         for (const box of [...model.boxes].reverse()) {
           const y1 = yOf(box.top)
@@ -206,19 +210,19 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
             if (zt == null || zb == null) continue
             const zx = Math.max(0, xOf(zone.from) ?? 0)
             ctx.fillStyle = box.state === 'BUY' ? 'rgba(0,245,160,0.13)' : 'rgba(255,59,107,0.13)'
-            ctx.fillRect(zx, zt, width - zx, Math.max(2 * vpr, zb - zt))
+            ctx.fillRect(zx, zt, edgeX - zx, Math.max(2 * vpr, zb - zt))
             ctx.strokeStyle = box.state === 'BUY' ? 'rgba(0,245,160,0.45)' : 'rgba(255,59,107,0.45)'
             ctx.lineWidth = hpr
-            ctx.strokeRect(zx, zt, width - zx, Math.max(2 * vpr, zb - zt))
+            ctx.strokeRect(zx, zt, edgeX - zx, Math.max(2 * vpr, zb - zt))
           }
           const left = Math.max(0, xOf(box.from) ?? 0)
           const h = Math.max(6 * vpr, y2 - y1)
           ctx.fillStyle = 'rgba(0,0,0,0.88)'
-          ctx.fillRect(left, y1, width - left, h)
+          ctx.fillRect(left, y1, edgeX - left, h)
           ctx.strokeStyle = '#FFFFFF'
           ctx.lineWidth = (picked ? 3 : 1.5) * hpr
-          ctx.strokeRect(left, y1, width - left, h)
-          this.owner.hits.push({ id: box.id, left: left / hpr, right: width / hpr, top: y1 / vpr, bottom: (y1 + h) / vpr })
+          ctx.strokeRect(left, y1, edgeX - left, h)
+          this.owner.hits.push({ id: box.id, left: left / hpr, right: edgeX / hpr, top: y1 / vpr, bottom: (y1 + h) / vpr })
           const tapX = box.tapTime == null ? null : xOf(box.tapTime)
           const edge = yOf(box.entry)
           if (tapX != null && edge != null) {

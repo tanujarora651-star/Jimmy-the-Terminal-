@@ -43,3 +43,19 @@ test('the past-price test cannot see the future', () => {
   assert.ok(a.length > 6)
   assert.deepEqual(a.slice(0, 5), b.slice(0, 5))
 })
+
+test('plans cover each side once, with levels in the right order', () => {
+  let seen = 0
+  for (let seed = 1; seed <= 25; seed++) {
+    const call = makeCall(market(900, seed * 104729, (seed % 3) * 8 - 8), 'BTC')!
+    assert.equal(new Set(call.plans.map((p) => p.side)).size, call.plans.length)
+    for (const { side, setup } of call.plans) {
+      seen += 1
+      const [low, high] = setup.entryZone
+      if (side === 'LONG') assert.ok(setup.sl < low && low <= high && high < setup.tps[1] && setup.tps[0] < setup.tps[1])
+      else assert.ok(setup.sl > high && low <= high && low > setup.tps[1] && setup.tps[0] > setup.tps[1])
+    }
+    if (call.side) assert.deepEqual([call.plans[0]!.side, call.plans[0]!.missing, call.plans[0]!.setup.entry], [call.side, [], call.setup!.entry])
+  }
+  assert.ok(seen > 40)
+})
