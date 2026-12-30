@@ -113,3 +113,7 @@ Markets can gap through stops. Leverage can liquidate an account. Past or simula
 At least three tight, overlapping candles form a box. A strong close outside it sets the direction, and the entry is the **tap**: price coming back to touch the box. The stop goes beyond the cluster and the target is 2R. Only closed candles are used, so finished boxes never repaint. The card tests the same rule on up to 4,000 past candles for the chosen market and timeframe, after fees, and says so when the rule lost money.
 
 These are Jimmy's own rules, not a copy of anyone's indicator.
+
+## Money Guard
+
+Every rule is tested on up to 4,000 past candles of the chosen market and timeframe, one trade at a time, after fees and slippage. It opens only when at least 30 older and 15 newest trades both made money. New trades pause after a 1% loss in a day or three losses in a row. It can be switched off for paper practice. It limits losses and does not remove them.

@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { cvdFromTrades, sortEvents, type MarketEvent } from './events.ts'
 import { govern } from './governor.ts'
-import { walkForward } from './walkforward.ts'
 import type { Candle } from './events.ts'
 
 function candles(n: number): Candle[] {
@@ -50,15 +49,6 @@ test('governor never exceeds 50x, 0.5% risk, or daily lock', () => {
   assert.equal(locked.qty, 0)
   const wild = govern({ ...base, requestedLeverage: 1000, regime: 'Volatility Expansion' })
   assert.ok(wild.leverage <= 5)
-})
-
-test('random-entry walk-forward returns a finite sample label', () => {
-  const result = walkForward(candles(240), 7)
-  assert.ok(Number.isFinite(result.oosExpectancy))
-  assert.ok(result.trades > 0)
-  assert.equal(result.label, 'Not enough evidence')
-  assert.ok(result.equity.length > 1)
-  assert.ok(result.winRate >= 0 && result.winRate <= 1)
 })
 
 function trend(n: number, drift: number): Candle[] {

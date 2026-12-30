@@ -18,14 +18,15 @@ import {
   unrealized,
   type PaperBook,
 } from '../core/paper'
-import type { WalkForwardResult } from '../core/walkforward'
+import { pauseReason, type RuleTest } from '../core/guard'
 import { candlesMatchTimeframe, enrichHistory, loadHistory, loadTickerStrip, loadVenue, type TickerQuote, type Timeframe, type VenueSnapshot } from '../venues/fetch'
 import { candlesAreStale, formatPrice } from '../venues/tfguard'
 import { readCache, writeCache } from '../venues/cache'
 import { applyCandle, applyTrade, mergeCandles, startStreams } from '../venues/stream'
 import { ChartPane, type OverlayFlags } from './ChartPane'
 import { BlackBoxCard } from './BlackBoxCard'
-import { boxRecord, currentBox, type BoxRecord } from '../core/blackbox'
+import { guardMessage, MoneyGuardCard } from './MoneyGuardCard'
+import { currentBox } from '../core/blackbox'
 import { ErrorBoundary } from '../components/ErrorBoundary'
 import { compoundPlan, loadHeadlines, macroRadar, runBots, type BotReport, type NewsHeadline } from '../core/intel'
 import { biasGauge, buildOverlayModel, nearest, timeframeBias } from '../core/overlays'
@@ -52,11 +53,12 @@ interface Settings {
   chime: boolean
   gateway: string
   riskGuard: boolean
+  guard: boolean
   challenge: boolean
   sprint: boolean
 }
 
-const DEFAULT_SETTINGS: Settings = { riskPct: 0.5, maxLev: 50, dailyLock: -2, alerts: true, chime: true, gateway: '', riskGuard: true, challenge: false, sprint: false }
+const DEFAULT_SETTINGS: Settings = { riskPct: 0.5, maxLev: 50, dailyLock: -2, alerts: true, chime: true, gateway: '', riskGuard: true, guard: true, challenge: false, sprint: false }
 
 function loadSettings(): Settings {
   try {
@@ -95,7 +97,10 @@ export default function TerminalApp() {
   const [mobileTab, setMobileTab] = useState<(typeof MOBILE_TABS)[number]>('Chart')
   const [deskTab, setDeskTab] = useState<(typeof DESK_TABS)[number]>('Signals Scanner')
   const [posView, setPosView] = useState<'Open' | 'History' | 'Performance'>('Open')
-  const [wf, setWf] = useState<WalkForwardResult | null>(null)
+  const [tests, setTests] = useState<Record<string, { setups: RuleTest; box: RuleTest }>>({})
+  const [testFailed, setTestFailed] = useState('')
+  const [testRun, setTestRun] = useState(0)
+  const wf = tests[`${sym}:${tf}`]?.setups ?? null
   const [book, setBook] = useState<PaperBook>(() => loadBook())
   const [settings, setSettings] = useState<Settings>(() => loadSettings())
   useEffect(() => {
@@ -132,6 +137,7 @@ export default function TerminalApp() {
   const lockRef = useRef<{ key: string; setup: SetupRecord; endedBar?: number } | null>(null)
   const alertedRef = useRef<Record<string, number>>({})
   const toastTimer = useRef(0)
+  const guardRef = useRef<(rule: 'setups' | 'box', forSym: Sym, forTf: Timeframe) => string>(() => 'Not tested yet')
   const timingRef = useRef<SetupRecord['timing'] | ''>('')
   const [news, setNews] = useState<NewsHeadline[]>([])
   const [bots, setBots] = useState<BotReport[]>([])
@@ -175,7 +181,9 @@ export default function TerminalApp() {
     toastTimer.current = window.setTimeout(() => setToast(''), 2600)
   }
 
-  const alertOnce = (key: string, msg: string, chime: boolean) => {
+  const alertOnce = (key: string, msg: string, chime: boolean, blocked = '') => {
+    // A locked rule must not call the person into a trade.
+    if (blocked) return
     const now = Date.now()
     if (now - (alertedRef.current[key] ?? 0) < ALERT_COOLDOWN_MS) return
     alertedRef.current[key] = now
@@ -432,7 +440,7 @@ export default function TerminalApp() {
             feeBps: 4,
             slipBps: 2,
             funding: snapshot.funding,
-            similarCount: wf?.trades ?? 0,
+            similarCount: wf ? wf.older.trades + wf.newest.trades : 0,
             brains,
             gates: evaluateGates({
               candles: snapshot.candles,
@@ -467,28 +475,37 @@ export default function TerminalApp() {
       dead = true
       window.clearInterval(id)
     }
-  }, [sym, tf, book.equity, book.locked, settings, wf?.trades, news])
+  }, [sym, tf, book.equity, book.locked, settings, wf, news])
 
   // Changes when a candle closes, not on every trade.
   const barKey = snap?.candles.length ? `${snap.sym}:${snap.tf}:${snap.candles[0]!.time}:${snap.candles.length}:${snap.candles.at(-1)!.time}` : ''
 
+  // Every rule is tested on past candles of this exact market and timeframe before it may be used.
   useEffect(() => {
-    if (!snap?.candles.length) return
+    const key = `${sym}:${tf}`
+    let dead = false
     let worker: Worker | null = null
-    try {
-      worker = new Worker(new URL('../workers/backtest.worker.ts', import.meta.url), { type: 'module' })
-      worker.onmessage = (ev: MessageEvent<{ result?: WalkForwardResult }>) => {
-        if (ev.data.result) setWf(ev.data.result)
-      }
-      worker.onerror = () => {
-        void import('../core/walkforward').then((m) => setWf(m.walkForward(snap.candles)))
-      }
-      worker.postMessage({ candles: snap.candles })
-    } catch {
-      void import('../core/walkforward').then((m) => setWf(m.walkForward(snap.candles)))
+    setTestFailed('')
+    const timer = window.setTimeout(() => {
+      loadHistory(sym, tf)
+        .then((candles) => {
+          if (dead) return
+          worker = new Worker(new URL('../workers/backtest.worker.ts', import.meta.url), { type: 'module' })
+          worker.onmessage = (ev: MessageEvent<{ key: string; setups: RuleTest; box: RuleTest }>) => {
+            setTests((prev) => ({ ...prev, [ev.data.key]: { setups: ev.data.setups, box: ev.data.box } }))
+            worker?.terminate()
+          }
+          worker.onerror = () => setTestFailed(key)
+          worker.postMessage({ key, candles, tf })
+        })
+        .catch(() => !dead && setTestFailed(key))
+    }, 1500)
+    return () => {
+      dead = true
+      window.clearTimeout(timer)
+      worker?.terminate()
     }
-    return () => worker?.terminate()
-  }, [barKey])
+  }, [sym, tf, testRun])
 
   const derived = useMemo(() => {
     if (!snap || snap.candles.length < 40) return null
@@ -605,7 +622,7 @@ export default function TerminalApp() {
       feeBps: 4,
       slipBps: 2,
       funding: snap.funding,
-      similarCount: wf?.trades ?? 0,
+      similarCount: wf ? wf.older.trades + wf.newest.trades : 0,
       gates,
       governor,
       regime: derived.regime.name,
@@ -624,7 +641,7 @@ export default function TerminalApp() {
       setTicketTp(built.tps[0].toFixed(2))
       setTicketLev(built.governor?.leverage ?? 12)
     }
-  }, [snap, derived, sym, tf, setupEpoch, wf?.trades, book, settings, news])
+  }, [snap, derived, sym, tf, setupEpoch, wf, book, settings, news])
 
   useEffect(() => {
     timingRef.current = ''
@@ -635,7 +652,7 @@ export default function TerminalApp() {
     const previous = timingRef.current
     timingRef.current = setup.timing
     if (previous === 'WAIT' && setup.timing === 'ACTIVE') {
-      alertOnce(`${setup.id}:open`, `Entry open: ${setup.sym} ${setup.side} at ${setup.entry.toFixed(2)}`, settings.chime)
+      alertOnce(`${setup.id}:open`, `Entry open: ${setup.sym} ${setup.side} at ${setup.entry.toFixed(2)}`, settings.chime, guardRef.current('setups', setup.sym, setup.tf))
     }
     if (setup.timing === 'INVALIDATED' && previous && previous !== 'INVALIDATED') {
       alertOnce(`${setup.id}:invalid`, `Setup ended: ${setup.sym} broke ${setup.sl.toFixed(2)} before entry`, false)
@@ -659,7 +676,7 @@ export default function TerminalApp() {
       const view = classifyEntry(row, mark, pos)
       const previous = entryStatusRef.current[row.id]
       if (previous && previous !== 'ENTRY OPEN' && view.status === 'ENTRY OPEN') {
-        alertOnce(`${row.id}:open`, `Entry open: ${row.sym} ${row.side} at ${row.entryZone[0].toFixed(2)}–${row.entryZone[1].toFixed(2)}`, settings.chime)
+        alertOnce(`${row.id}:open`, `Entry open: ${row.sym} ${row.side} at ${row.entryZone[0].toFixed(2)}–${row.entryZone[1].toFixed(2)}`, settings.chime, guardRef.current('setups', row.sym, row.tf))
       }
       entryStatusRef.current[row.id] = view.status
       if (view.finished) finished.push(row)
@@ -724,6 +741,7 @@ export default function TerminalApp() {
   useEffect(() => {
     if (!snap || book.locked) return
     for (const bot of bots) {
+      if (guardBlock('setups', sym, tf)) continue
       if (!botAuto[bot.id] || bot.stage === 'Quarantined' || bot.signal === 'FLAT' || !setup) continue
       if (bot.signal !== setup.side || setup.status !== 'ARMED') continue
       const last = botFired.current[bot.id] ?? 0
@@ -779,6 +797,11 @@ export default function TerminalApp() {
   }
 
   const openFromSetup = (row: SetupRecord, mark: number) => {
+    const blocked = guardBlock('setups', row.sym, row.tf ?? tf)
+    if (blocked) {
+      flash(blocked)
+      return
+    }
     if (book.locked || !row.governor || row.governor.action === 'VETO' || row.status === 'VETO' || row.timing !== 'ACTIVE') {
       flash(book.locked ? 'Trading is locked' : row.timing === 'INVALIDATED' ? 'INVALIDATED — stop broke before entry' : row.timing === 'WAIT' ? entryBlock(row) || `WAIT FOR ENTRY — trigger ${row.entryZone[0].toFixed(2)}–${row.entryZone[1].toFixed(2)}` : 'Setup is not executable')
       return
@@ -805,6 +828,10 @@ export default function TerminalApp() {
   const openTicket = () => {
     if (!snap || book.locked) {
       flash(book.locked ? 'Trading is locked' : 'Waiting for market data')
+      return
+    }
+    if (pause) {
+      flash(`Money Guard: ${pause}`)
       return
     }
     const entry = Number(ticketEntry) || snap.last
@@ -842,39 +869,30 @@ export default function TerminalApp() {
     flash('Kill switch locked trading')
   }
 
-  const runBacktest = () => {
-    if (!snap?.candles.length) return
-    void import('../core/walkforward').then((m) => setWf(m.walkForward(snap.candles, Date.now() % 1000)))
-  }
+  const runBacktest = () => setTestRun((n) => n + 1)
 
   const latestBox = useMemo(() => {
     if (!snap || snap.sym !== sym || snap.tf !== tf || candlesAreStale(snap.candles, tf)) return null
     return currentBox(snap.candles.slice(0, -1))
   }, [barKey, sym, tf])
 
-  const [boxHistory, setBoxHistory] = useState<{ key: string; record: BoxRecord } | null>(null)
-  const [boxHistoryFailed, setBoxHistoryFailed] = useState('')
-  useEffect(() => {
-    let dead = false
-    const key = `${sym}:${tf}`
-    setBoxHistoryFailed('')
-    const timer = window.setTimeout(() => {
-      loadHistory(sym, tf)
-        .then((rows) => !dead && setBoxHistory({ key, record: boxRecord(rows) }))
-        .catch(() => !dead && setBoxHistoryFailed(key))
-    }, 1500)
-    return () => {
-      dead = true
-      window.clearTimeout(timer)
-    }
-  }, [sym, tf])
+  const pause = settings.guard ? pauseReason(book.history, book.startEquity) : ''
+  /** Why Money Guard will not open a trade from this rule. Empty when it may. */
+  const guardBlock = (rule: 'setups' | 'box', forSym: Sym, forTf: Timeframe): string => {
+    if (!settings.guard) return ''
+    if (pause) return pause
+    const test = tests[`${forSym}:${forTf}`]?.[rule] ?? null
+    if (test?.verdict === 'PROVEN') return ''
+    return `Money Guard: ${guardMessage(rule === 'box' ? 'Black Box taps' : 'Setups', test)}`
+  }
+  guardRef.current = guardBlock
 
   // Alert on the live touch, not when the candle closes later.
   useEffect(() => {
     const box = latestBox?.box
     if (!box || box.state === 'FORMING' || latestBox?.outcome !== 'WAITING' || !snap?.live || snap.sym !== sym) return
     const tapped = box.state === 'BUY' ? snap.last <= box.entry && snap.last > box.stop : snap.last >= box.entry && snap.last < box.stop
-    if (tapped) alertOnce(`box:${sym}:${tf}:${box.id}`, `Black Box ${box.state} tap: ${sym} ${tf} at ${formatPrice(sym, box.entry)}`, settings.chime)
+    if (tapped) alertOnce(`box:${sym}:${tf}:${box.id}`, `Black Box ${box.state} tap: ${sym} ${tf} at ${formatPrice(sym, box.entry)}`, settings.chime, guardRef.current('box', sym, tf))
   }, [latestBox, snap?.last, snap?.live])
 
   const goTo = (tab: (typeof MOBILE_TABS)[number]) => {
@@ -888,8 +906,9 @@ export default function TerminalApp() {
       box={latestBox?.box ?? null}
       outcome={latestBox?.outcome ?? 'WAITING'}
       mark={snap?.sym === sym ? snap.last : undefined}
-      record={boxHistory?.key === `${sym}:${tf}` ? boxHistory.record : null}
-      failed={boxHistoryFailed === `${sym}:${tf}`}
+      test={tests[`${sym}:${tf}`]?.box ?? null}
+      failed={testFailed === `${sym}:${tf}`}
+      blocked={guardBlock('box', sym, tf)}
       onUse={(box) => {
         setTicketSide(box.state === 'BUY' ? 'LONG' : 'SHORT')
         setTicketEntry(formatPrice(sym, snap?.last ?? box.entry))
@@ -897,6 +916,19 @@ export default function TerminalApp() {
         setTicketTp(formatPrice(sym, box.target))
         goTo('Trade')
       }}
+    />
+  )
+
+  const guardCard = (
+    <MoneyGuardCard
+      sym={sym}
+      tf={tf}
+      setups={tests[`${sym}:${tf}`]?.setups ?? null}
+      box={tests[`${sym}:${tf}`]?.box ?? null}
+      failed={testFailed === `${sym}:${tf}`}
+      pause={pause}
+      on={settings.guard}
+      onToggle={() => setSettings((prev) => ({ ...prev, guard: !prev.guard }))}
     />
   )
 
@@ -1031,6 +1063,7 @@ export default function TerminalApp() {
             </div>
             {indicatorsOpen ? <IndicatorSheet overlays={overlays} setOverlays={setOverlays} showSub={showSub} setShowSub={setShowSub} /> : null}
             {chartBlock}
+            {guardCard}
             {boxCard}
             {activePanel}
             <PulseHud pulse={pulse} last={snap?.last} />
@@ -1042,7 +1075,7 @@ export default function TerminalApp() {
         {mobileTab === 'Signals' && (
           <div className="space-y-3">
             {signals.map((row) => (
-              <SignalCard key={row.id} row={row} quote={quote(row.sym)} wf={row.sym === sym ? wf : null} equity={equity} sprint={settings.sprint} onChart={() => openActivePanel(row)} onTrade={() => openFromSetup(row, quote(row.sym).last ?? row.entry)} />
+              <SignalCard key={row.id} row={row} quote={quote(row.sym)} wf={tests[`${row.sym}:${row.tf}`]?.setups ?? null} equity={equity} sprint={settings.sprint} onChart={() => openActivePanel(row)} onTrade={() => openFromSetup(row, quote(row.sym).last ?? row.entry)} />
             ))}
             {!signals.length ? <p className="text-sm text-[#8A94A6]">Scanning markets…</p> : null}
           </div>
@@ -1058,9 +1091,9 @@ export default function TerminalApp() {
         {mobileTab === 'Positions' && (
           <div className="space-y-3">
             <ModeToggle sprint={settings.sprint} onChange={(sprint) => { setSettings((prev) => ({ ...prev, sprint })); setSetupEpoch((n) => n + 1) }} />
-            <SprintTracker equity={equity} history={book.history} winRate={wf?.winRate ?? 0.45} payoff={Math.max(1.2, wf?.profitFactor ?? 1.8)} riskPct={settings.riskPct} leverage={setup?.governor?.leverage ?? 5} />
+            <SprintTracker equity={equity} history={book.history} winRate={wf?.winRate ?? 0} payoff={wf?.payoff ?? 0} riskPct={settings.riskPct} leverage={setup?.governor?.leverage ?? 5} />
             <PositionsPanel book={book} equity={equity} openPnl={openPnl} winRate={winRate} marks={marks} view={posView} setView={setPosView} onKill={killAll} onUnlock={() => persist({ ...book, locked: false })} onClose={(id) => persist(closePaper(book, id, marks[book.positions.find((p) => p.id === id)?.sym ?? sym] ?? 0, 'MANUAL', setup?.regime ?? ''))} onBe={(id) => persist(moveStopToBe(book, id))} />
-            <CompoundCard start={100} winRate={wf?.winRate ?? 0.45} payoff={Math.max(1.2, wf?.profitFactor ?? 1.8)} riskPct={settings.riskPct} leverage={setup?.governor?.leverage ?? 5} equity={equity} />
+            <CompoundCard start={100} winRate={wf?.winRate ?? 0} payoff={wf?.payoff ?? 0} riskPct={settings.riskPct} leverage={setup?.governor?.leverage ?? 5} equity={equity} />
           </div>
         )}
         {mobileTab === 'AI Brain' && (
@@ -1070,7 +1103,7 @@ export default function TerminalApp() {
             <BrainPanel council={derived?.council ?? []} gates={derived?.gates ?? []} setup={setup} wf={wf} onRun={runBacktest} />
             <NewsPanel news={news} />
             <BotPanel bots={bots} auto={botAuto} onToggle={(id) => setBotAuto((prev) => { const next = { ...prev, [id]: !prev[id] }; localStorage.setItem('jimmy.bots', JSON.stringify(next)); return next })} />
-            <CompoundCard start={100} winRate={wf?.winRate ?? 0.45} payoff={Math.max(1.2, wf?.profitFactor ?? 1.8)} riskPct={settings.riskPct} leverage={setup?.governor?.leverage ?? 5} equity={equity} />
+            <CompoundCard start={100} winRate={wf?.winRate ?? 0} payoff={wf?.payoff ?? 0} riskPct={settings.riskPct} leverage={setup?.governor?.leverage ?? 5} equity={equity} />
           </div>
         )}
       </div> : null}
@@ -1096,8 +1129,8 @@ export default function TerminalApp() {
                 <button key={tab} onClick={() => setDeskTab(tab)} className={`rounded-full px-3 py-1 text-xs ${deskTab === tab ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'text-[#8A94A6]'}`}>{tab}</button>
               ))}
             </div>
-            {deskTab === 'Positions' && <div className="space-y-3"><SprintTracker equity={equity} history={book.history} winRate={wf?.winRate ?? 0.45} payoff={Math.max(1.2, wf?.profitFactor ?? 1.8)} riskPct={settings.riskPct} leverage={setup?.governor?.leverage ?? 5} /><PositionsPanel book={book} equity={equity} openPnl={openPnl} winRate={winRate} marks={marks} view={posView} setView={setPosView} onKill={killAll} onUnlock={() => persist({ ...book, locked: false })} onClose={(id) => persist(closePaper(book, id, marks[book.positions.find((p) => p.id === id)?.sym ?? sym] ?? 0, 'MANUAL', setup?.regime ?? ''))} onBe={(id) => persist(moveStopToBe(book, id))} /></div>}
-            {deskTab === 'Signals Scanner' && <div className="grid gap-2">{signals.map((row) => <SignalCard key={row.id} row={row} quote={quote(row.sym)} wf={wf} equity={equity} sprint={settings.sprint} onChart={() => switchMarket(row.sym, row.tf)} onTrade={() => openFromSetup(row, quote(row.sym).last ?? row.entry)} />)}</div>}
+            {deskTab === 'Positions' && <div className="space-y-3"><SprintTracker equity={equity} history={book.history} winRate={wf?.winRate ?? 0} payoff={wf?.payoff ?? 0} riskPct={settings.riskPct} leverage={setup?.governor?.leverage ?? 5} /><PositionsPanel book={book} equity={equity} openPnl={openPnl} winRate={winRate} marks={marks} view={posView} setView={setPosView} onKill={killAll} onUnlock={() => persist({ ...book, locked: false })} onClose={(id) => persist(closePaper(book, id, marks[book.positions.find((p) => p.id === id)?.sym ?? sym] ?? 0, 'MANUAL', setup?.regime ?? ''))} onBe={(id) => persist(moveStopToBe(book, id))} /></div>}
+            {deskTab === 'Signals Scanner' && <div className="grid gap-2">{signals.map((row) => <SignalCard key={row.id} row={row} quote={quote(row.sym)} wf={tests[`${row.sym}:${row.tf}`]?.setups ?? null} equity={equity} sprint={settings.sprint} onChart={() => switchMarket(row.sym, row.tf)} onTrade={() => openFromSetup(row, quote(row.sym).last ?? row.entry)} />)}</div>}
             {deskTab === 'Backtest Lab' && <BacktestCard wf={wf} onRun={runBacktest} />}
             {deskTab === 'History' && <HistoryList book={book} />}
             {deskTab === 'AI Council' && (
@@ -1111,6 +1144,7 @@ export default function TerminalApp() {
           </div>
         </div>
         <div className="space-y-3">
+          {guardCard}
           {boxCard}
           {activePanel}
           <BookPanel snap={snap} ladder={ladder} />
@@ -1376,7 +1410,7 @@ function Metric({ label, value }: { label: string; value: string }) {
   return <div className="rounded-xl bg-[#101826] p-2"><div className="text-[10px] text-[#8A94A6]">{label}</div><div className="num mt-1 text-xs">{value}</div></div>
 }
 
-function SignalCard({ row, quote, wf, equity, sprint, onChart, onTrade }: { row: SetupRecord; quote: { last?: number; change?: number }; wf: WalkForwardResult | null; equity: number; sprint: boolean; onChart: () => void; onTrade: () => void }) {
+function SignalCard({ row, quote, wf, equity, sprint, onChart, onTrade }: { row: SetupRecord; quote: { last?: number; change?: number }; wf: RuleTest | null; equity: number; sprint: boolean; onChart: () => void; onTrade: () => void }) {
   return (
     <div className="glass rounded-2xl p-4">
       <div className="flex items-center justify-between">
@@ -1393,7 +1427,7 @@ function SignalCard({ row, quote, wf, equity, sprint, onChart, onTrade }: { row:
         <span>Entry {row.entry.toFixed(2)}</span><span>SL {row.sl.toFixed(2)}</span>
         <span>TP1 {row.tps[0].toFixed(2)}</span><span>TP2 {row.tps[1].toFixed(2)}</span>
         <span>TP3 {row.tps[2].toFixed(2)}</span><span>Lev {row.governor?.leverage ?? '—'}x</span>
-        <span>Net R:R {row.netRR.toFixed(2)}R</span><span>{wf ? `Backtest win ${(wf.winRate * 100).toFixed(0)}% · PF ${wf.profitFactor.toFixed(2)}` : 'Backtest: open the chart'}</span>
+        <span>Net R:R {row.netRR.toFixed(2)}R</span><span>{wf ? `Tested win ${(wf.winRate * 100).toFixed(0)}% · ${wf.older.netR + wf.newest.netR >= 0 ? '+' : ''}${(wf.older.netR + wf.newest.netR).toFixed(1)}R` : 'Not tested: open its chart'}</span>
       </div>
       <div className="mt-3 h-2 overflow-hidden rounded-full bg-[#101826]">
         <div className={`h-2 rounded-full ${row.side === 'LONG' ? 'bg-[#00F5A0]' : 'bg-[#FF3B6B]'}`} style={{ width: `${Math.min(100, Math.max(8, row.netRR * 28))}%` }} />
@@ -1505,7 +1539,7 @@ const GATE_NAMES: Record<string, string> = {
   'spread-blowout': 'Spread',
 }
 
-function BrainPanel({ council, gates, setup, wf, onRun }: { council: AgentVerdict[]; gates: GateResult[]; setup: SetupRecord | null; wf: WalkForwardResult | null; onRun: () => void }) {
+function BrainPanel({ council, gates, setup, wf, onRun }: { council: AgentVerdict[]; gates: GateResult[]; setup: SetupRecord | null; wf: RuleTest | null; onRun: () => void }) {
   const bias = council.reduce((s, a) => s + (a.abstain ? 0 : a.stance), 0)
   return (
     <div className="space-y-3">
@@ -1537,7 +1571,7 @@ function reading(agent: AgentVerdict): string {
   return `Funding: ${((agent.evidence[0]?.value ?? 0) * 100).toFixed(2)}%.`
 }
 
-function BacktestCard({ wf, onRun }: { wf: WalkForwardResult | null; onRun: () => void }) {
+function BacktestCard({ wf, onRun }: { wf: RuleTest | null; onRun: () => void }) {
   const pts = wf?.equity ?? []
   const min = Math.min(...pts, 0)
   const max = Math.max(...pts, 1)
@@ -1545,10 +1579,10 @@ function BacktestCard({ wf, onRun }: { wf: WalkForwardResult | null; onRun: () =
   const line = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${(i / Math.max(pts.length - 1, 1)) * 320} ${70 - ((p - min) / span) * 56}`).join(' ')
   return (
     <div className="glass rounded-2xl p-4">
-      <div className="flex justify-between"><span className="font-semibold">Walk-forward lab</span><span className="text-xs">{wf?.quarantined ? 'Quarantined' : wf?.stage ?? 'Paper'}</span></div>
-      {pts.length > 1 ? <svg viewBox="0 0 320 80" className="mt-3 h-20 w-full"><path d={`${line} L 320 80 L 0 80 Z`} fill="rgba(0,245,160,0.16)" /><path d={line} fill="none" stroke="#00F5A0" strokeWidth="2" /></svg> : <p className="mt-2 text-xs text-[#8A94A6]">Run the test to draw the equity curve.</p>}
-      <div className="num mt-2 grid grid-cols-4 gap-2 text-[11px] text-[#8A94A6]"><span>Win {((wf?.winRate ?? 0) * 100).toFixed(0)}%</span><span>PF {(wf?.profitFactor ?? 0).toFixed(2)}</span><span>Exp {(wf?.oosExpectancy ?? 0).toFixed(2)}</span><span>DD {(wf?.maxDrawdown ?? 0).toFixed(1)}</span></div>
-      <button className="mt-3 h-10 w-full rounded-xl bg-[#00F5A0] text-sm font-semibold text-[#05070D]" onClick={onRun}>Run Walk-Forward Test</button>
+      <div className="flex justify-between"><span className="font-semibold">Setup test on past prices</span><span className={`text-xs ${wf?.verdict === 'PROVEN' ? 'text-[#00F5A0]' : 'text-[#FFB800]'}`}>{wf?.verdict ?? 'Testing…'}</span></div>
+      {pts.length > 1 ? <svg viewBox="0 0 320 80" className="mt-3 h-20 w-full"><path d={`${line} L 320 80 L 0 80 Z`} fill="rgba(0,245,160,0.16)" /><path d={line} fill="none" stroke="#00F5A0" strokeWidth="2" /></svg> : <p className="mt-2 text-xs text-[#8A94A6]">The curve appears when the test is done.</p>}
+      <div className="num mt-2 grid grid-cols-4 gap-2 text-[11px] text-[#8A94A6]"><span>Win {((wf?.winRate ?? 0) * 100).toFixed(0)}%</span><span>PF {(wf?.profitFactor ?? 0).toFixed(2)}</span><span>Avg {(wf?.expectancy ?? 0).toFixed(2)}R</span><span>Worst {(wf?.maxDrawdown ?? 0).toFixed(1)}R</span></div>
+      <button className="mt-3 h-10 w-full rounded-xl bg-[#00F5A0] text-sm font-semibold text-[#05070D]" onClick={onRun}>Test again</button>
     </div>
   )
 }

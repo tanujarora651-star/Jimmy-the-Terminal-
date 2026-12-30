@@ -1,4 +1,5 @@
-import { ENOUGH_SIGNALS, type BlackBox, type BoxOutcome, type BoxRecord } from '../core/blackbox'
+import type { BlackBox, BoxOutcome } from '../core/blackbox'
+import type { RuleTest } from '../core/guard'
 import { formatPrice } from '../venues/tfguard'
 
 function headline(box: BlackBox | null, outcome: BoxOutcome, touching: boolean): { text: string; tone: string; detail: string } {
@@ -11,14 +12,15 @@ function headline(box: BlackBox | null, outcome: BoxOutcome, touching: boolean):
   return { text: 'WAIT', tone: 'text-[#FFB800]', detail: `The last ${box.state} box ${ended}. Wait for a new box.` }
 }
 
-export function BlackBoxCard({ sym, tf, box, outcome, mark, record, failed, onUse }: {
+export function BlackBoxCard({ sym, tf, box, outcome, mark, test, failed, blocked, onUse }: {
   sym: string
   tf: string
   box: BlackBox | null
   outcome: BoxOutcome
   mark?: number
-  record: BoxRecord | null
+  test: RuleTest | null
   failed: boolean
+  blocked: string
   onUse: (box: BlackBox) => void
 }) {
   const touching = Boolean(box && mark && box.state !== 'FORMING' && (box.state === 'BUY' ? mark <= box.entry && mark > box.stop : mark >= box.entry && mark < box.stop))
@@ -28,8 +30,8 @@ export function BlackBoxCard({ sym, tf, box, outcome, mark, record, failed, onUs
   const risk = live ? Math.abs(live.entry - live.stop) : 0
   const gone = live && mark ? ((mark - live.entry) * (live.state === 'BUY' ? 1 : -1)) / risk : 0
   const late = !waiting && gone > 0.5
-  const enough = Boolean(record && record.signals >= ENOUGH_SIGNALS)
-  const losing = Boolean(enough && record!.netR <= 0)
+  const trades = test ? test.older.trades + test.newest.trades : 0
+  const net = test ? test.older.netR + test.newest.netR : 0
   return (
     <section data-black-box="1" className="rounded-2xl border border-white/20 bg-black p-3">
       <div className="flex items-center gap-2">
@@ -48,26 +50,22 @@ export function BlackBoxCard({ sym, tf, box, outcome, mark, record, failed, onUs
               </div>
             ))}
           </div>
-          <button disabled={late || waiting} onClick={() => onUse(live)} className={`mt-2 h-10 w-full rounded-xl text-sm font-semibold ${late || waiting ? 'bg-[#171E2B] text-[#8A94A6]' : 'bg-[#F3F6FA] text-[#05070D]'}`}>
-            {waiting ? 'Waiting for the tap' : late ? 'Too late, price already moved' : 'Fill paper ticket'}
+          <button disabled={late || waiting || Boolean(blocked)} onClick={() => onUse(live)} className={`mt-2 h-10 w-full rounded-xl text-sm font-semibold ${late || waiting || blocked ? 'bg-[#171E2B] text-[#8A94A6]' : 'bg-[#F3F6FA] text-[#05070D]'}`}>
+            {blocked ? 'Locked by Money Guard' : waiting ? 'Waiting for the tap' : late ? 'Too late, price already moved' : 'Fill paper ticket'}
           </button>
         </>
       ) : null}
       <div className="mt-2 border-t border-white/10 pt-2 text-xs" data-box-record="1">
-        {record ? (
+        {test ? (
           <>
             <div className="num flex flex-wrap gap-x-3">
-              <span>{record.signals} past taps</span>
-              <span>{record.signals ? `${(record.winRate * 100).toFixed(0)}% hit target` : 'none finished'}</span>
-              <span className={record.netR > 0 ? 'text-[#00F5A0]' : 'text-[#FF3B6B]'}>{record.netR >= 0 ? '+' : ''}{record.netR.toFixed(1)}R after fees</span>
+              <span>{trades} past taps</span>
+              <span>{(test.winRate * 100).toFixed(0)}% won</span>
+              <span className={net > 0 ? 'text-[#00F5A0]' : 'text-[#FF3B6B]'}>{net >= 0 ? '+' : ''}{net.toFixed(1)}R after fees</span>
             </div>
-            <p className={`mt-1 text-[11px] ${losing ? 'text-[#FFB800]' : 'text-[#8A94A6]'}`}>
-              {!enough
-                ? `Fewer than ${ENOUGH_SIGNALS} taps, so this proves nothing yet.`
-                : losing
-                  ? `This rule lost money on ${sym} ${tf}. Do not trade it here.`
-                  : 'Past results on this history. They can stop working at any time.'}{' '}
-              Tested on the last {record.candles.toLocaleString('en-US')} candles.
+            <p className={`mt-1 text-[11px] ${test.verdict === 'PROVEN' ? 'text-[#8A94A6]' : 'text-[#FFB800]'}`}>
+              {test.verdict === 'LOSING' ? `This rule lost money on ${sym} ${tf}. Do not trade it here.` : test.verdict === 'UNPROVEN' ? 'Not enough proof that this works here.' : 'Past results can stop working at any time.'}{' '}
+              Tested on the last {test.candles.toLocaleString('en-US')} candles.
             </p>
           </>
         ) : (
