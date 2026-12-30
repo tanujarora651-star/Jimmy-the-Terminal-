@@ -136,7 +136,7 @@ export function ChartPane({
         const mid = (res.priceRange.minValue + res.priceRange.maxValue) / 2
         const levels = (locked ? [locked.entry, locked.sl, locked.tps[0]] : []).filter((price) => mid > 0 && Math.abs(price - mid) / mid <= 0.2)
         // A plan far from price would flatten the candles, so only nearby parts stretch the scale.
-        if (next) levels.push(...[...next.zone, next.stop, ...next.targets].filter((price) => mid > 0 && Math.abs(price - mid) / mid <= 0.025))
+        if (next) levels.push(...[...next.zone, next.stop].filter((price) => mid > 0 && Math.abs(price - mid) / mid <= 0.025))
         if (!levels.length) return res
         return {
           priceRange: {
@@ -333,7 +333,7 @@ export function ChartPane({
   }, [picked, showSubPanes])
 
   // The plan sits to the right of the last candle and moves only when the plan or the last candle does.
-  const planKey = planShown ? [planShown.side, ...planShown.zone, planShown.stop, ...planShown.targets, planShown.active].join('|') : ''
+  const planKey = planShown ? [planShown.side, ...planShown.zone, planShown.stop, planShown.target, planShown.active, planShown.running].join('|') : ''
   useEffect(() => {
     planRef.current?.setPlan(planShown, sanitizeCandles(candles).length - 1)
   }, [planKey, planShown?.price, candles.length, candles.at(-1)?.time, chartKey, showSubPanes])
@@ -341,7 +341,7 @@ export function ChartPane({
     const series = candleRef.current
     const spec = planSpecRef.current
     if (!series || !spec) return
-    const lines = ([[spec.stop, '#FF3B6B'], [spec.side === 'LONG' ? spec.zone[1] : spec.zone[0], '#F3F6FA'], [spec.targets[0], '#00F5A0'], [spec.targets[1], '#00C984']] as const).map(([price, color]) =>
+    const lines = ([[spec.stop, '#FF3B6B'], [(spec.zone[0] + spec.zone[1]) / 2, '#F3F6FA'], [spec.target, '#00F5A0']] as const).map(([price, color]) =>
       series.createPriceLine({ price, color, lineVisible: false, lineWidth: 1, axisLabelVisible: true, title: '', id: PLAN_LINE }),
     )
     return () => {

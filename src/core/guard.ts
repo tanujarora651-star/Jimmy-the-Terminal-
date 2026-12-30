@@ -98,7 +98,7 @@ export function testRule(rows: Candle[], start: number, rule: (index: number) =>
   return summarize(results, older, newest, rows.length)
 }
 
-function summarize(results: number[], older: Tally, newest: Tally, candles: number): RuleTest {
+export function summarize(results: number[], older: Tally, newest: Tally, candles: number): RuleTest {
   const wins = results.filter((r) => r > 0)
   const losses = results.filter((r) => r <= 0)
   const won = wins.reduce((s, r) => s + r, 0)

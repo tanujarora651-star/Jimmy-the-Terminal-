@@ -1,6 +1,8 @@
 import type { Sym } from './events'
 
 export interface PaperPosition {
+  /** Opened from the Final answer, so it also ends when the 4-hour trend breaks. */
+  trail?: boolean
   id: string
   sym: Sym
   side: 'LONG' | 'SHORT'
@@ -136,6 +138,7 @@ export function markBook(book: PaperBook, marks: Partial<Record<Sym, number>>, r
     const hit = (tp: number) => (live.side === 'LONG' ? mark >= tp : mark <= tp)
     const orig = live.origQty ?? live.qty
     if (hitSl) next = closePaper(next, live.id, live.sl, 'SL', regime)
+    else if (live.trail && hit(live.tps[0])) next = closePaper(next, live.id, live.tps[0], 'TARGET', regime)
     else if (!live.hitTp1 && hit(live.tps[0])) {
       next = realizePartial(next, live, orig * 0.4, live.tps[0], 'TP1', regime, { hitTp1: true, origQty: orig, sl: live.entry })
     } else if (live.hitTp1 && !live.hitTp2 && hit(live.tps[1])) {

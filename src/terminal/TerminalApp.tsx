@@ -25,8 +25,8 @@ import { readCache, writeCache } from '../venues/cache'
 import { applyCandle, applyTrade, mergeCandles, startStreams } from '../venues/stream'
 import { ChartPane, type OverlayFlags } from './ChartPane'
 import { BlackBoxCard, headline, isTouching } from './BlackBoxCard'
-import { CallCard, callIsOpen, planState, sideWord } from './CallCard'
-import { CALL_STEP, type Call } from '../core/call'
+import { CallCard, callIsOpen, callStatus, sideWord } from './CallCard'
+import { CALL_PAGES, CALL_STEP, type Call } from '../core/call'
 import { guardMessage, MoneyGuardCard } from './MoneyGuardCard'
 import { currentBox, type BlackBox, type BoxOutcome } from '../core/blackbox'
 import { ErrorBoundary } from '../components/ErrorBoundary'
@@ -846,16 +846,19 @@ export default function TerminalApp() {
     const lev = settings.riskGuard ? Math.min(ticketLev, setup?.governor?.leverage ?? settings.maxLev, settings.maxLev) : Math.min(ticketLev, settings.maxLev)
     const riskUsd = book.equity * (ticketRisk / 100)
     const qty = riskUsd / Math.max(Math.abs(entry - sl), entry * 0.0001)
+    // A ticket filled from the Final answer has one target and follows that rule's exit.
+    const trail = Boolean(freshCall && ticketSide === freshCall.side && ticketSl === formatPrice(sym, freshCall.stop) && ticketTp === formatPrice(sym, freshCall.target))
     persist(
       openPaper(book, {
         id: `ticket_${Date.now()}`,
+        trail,
         sym,
         side: ticketSide,
         entry,
         qty,
         leverage: lev,
         sl,
-        tps: [tp, setup?.tps[1] ?? tp, setup?.tps[2] ?? tp],
+        tps: trail ? [tp, tp, tp] : [tp, setup?.tps[1] ?? tp, setup?.tps[2] ?? tp],
         openedAt: Date.now(),
         riskUsd,
       }),
@@ -923,37 +926,42 @@ export default function TerminalApp() {
 
   const [calls, setCalls] = useState<Partial<Record<Sym, { call: Call | null; test: RuleTest | null }>>>({})
   const [callFailed, setCallFailed] = useState('')
-  // The answer always comes from the same 15m, 1H and 4H candles, so it does not depend on the chart being viewed.
+  // The answer always comes from the same 4H candles, so it does not depend on the chart being viewed.
   useEffect(() => {
     let dead = false
-    let tested = false
+    let decidedAt = 0
     let worker: Worker | null = null
     let timer = 0
     const think = () => {
-      loadHistory(sym, '15m')
+      let wait = CALL_STEP - (Date.now() % CALL_STEP) + 4000
+      loadHistory(sym, '4h', CALL_PAGES)
         .then((candles) => {
           if (dead) return
           worker ??= new Worker(new URL('../workers/call.worker.ts', import.meta.url), { type: 'module' })
-          worker.onmessage = (ev: MessageEvent<{ sym: Sym; call: Call | null; test: RuleTest | null }>) => {
+          worker.onmessage = (ev: MessageEvent<{ sym: Sym; call: Call | null; test: RuleTest }>) => {
             if (dead) return
-            tested = tested || Boolean(ev.data.test)
-            setCallFailed('')
-            setCalls((prev) => ({ ...prev, [ev.data.sym]: { call: ev.data.call, test: ev.data.test ?? prev[ev.data.sym]?.test ?? null } }))
+            setCallFailed(ev.data.call ? '' : sym)
+            decidedAt = ev.data.call?.decidedAt ?? 0
+            setCalls((prev) => ({ ...prev, [ev.data.sym]: { call: ev.data.call, test: ev.data.test } }))
           }
           worker.onerror = () => setCallFailed(sym)
-          worker.postMessage({ sym, candles, test: !tested })
+          worker.postMessage({ sym, candles })
         })
-        .catch(() => !dead && setCallFailed(sym))
+        .catch(() => {
+          wait = 60_000
+          if (!dead) setCallFailed(sym)
+        })
         .finally(() => {
           if (dead) return
-          // Think again just after the next 15-minute candle closes.
-          timer = window.setTimeout(think, CALL_STEP - (Date.now() % CALL_STEP) + 4000)
+          // Think again just after the next 4-hour candle closes, or in a minute if loading failed.
+          timer = window.setTimeout(think, wait)
         })
     }
     const first = window.setTimeout(think, 600)
     // Timers sleep with the phone, so an old answer is renewed as soon as the app is opened again.
     const onVisible = () => {
       if (document.visibilityState !== 'visible') return
+      if (Date.now() < decidedAt + CALL_STEP) return
       window.clearTimeout(timer)
       timer = window.setTimeout(think, 300)
     }
@@ -971,17 +979,28 @@ export default function TerminalApp() {
   // An answer more than one candle old is not an answer.
   const freshCall = rawCall && Date.now() - rawCall.decidedAt < CALL_STEP * 1.5 ? rawCall : null
   const callTest = calls[sym]?.test ?? null
+  const callLive = snap?.sym === sym ? snap.last : undefined
+  const callOpen = callIsOpen(freshCall, callTest, pause, settings.guard, callLive)
   useEffect(() => {
-    if (!freshCall?.setup || !callIsOpen(freshCall, callTest, pause, settings.guard) || !settings.guard) return
-    alertOnce(`call:${sym}:${freshCall.setup.id}`, `Final answer: ${sym} ${sideWord(freshCall.side!)}`, settings.chime)
-  }, [freshCall, callTest])
+    if (!freshCall || !callOpen || !settings.guard) return
+    alertOnce(`call:${sym}:${freshCall.since}`, `Final answer: ${sym} ${sideWord(freshCall.side)}`, settings.chime)
+  }, [freshCall, callOpen])
 
-  const plan = freshCall?.plan ?? null
-  const planLive = snap?.sym === sym ? snap.last : undefined
-  const planOpen = Boolean(plan && !plan.missing.length && (!settings.guard || (callTest?.verdict === 'PROVEN' && !pause)))
-  const planNow = plan ? planState(plan, planLive, planOpen) : null
-  const planSpec = plan && planNow && !planNow.broken && planLive
-    ? { side: plan.side, zone: plan.setup.entryZone, stop: plan.setup.sl, targets: [plan.setup.tps[0], plan.setup.tps[1]] as [number, number], price: planLive, active: planOpen }
+  // A paper trade opened from the Final answer ends the way the rule was tested: on a 4H close beyond the exit line.
+  useEffect(() => {
+    if (!freshCall || !callLive) return
+    const [low, high] = freshCall.channel
+    let next = book
+    for (const pos of book.positions) {
+      if (!pos.trail || pos.sym !== sym || freshCall.decidedAt <= pos.openedAt) continue
+      if (pos.side === 'LONG' ? freshCall.close < low : freshCall.close > high) next = closePaper(next, pos.id, callLive, 'TREND EXIT', '')
+    }
+    if (next !== book) persist(next)
+  }, [freshCall, book, callLive])
+
+  const callNow = freshCall ? callStatus(freshCall, callOpen, callLive) : ''
+  const planSpec = freshCall && callLive && callNow !== 'STOPPED OUT'
+    ? { side: freshCall.side, zone: freshCall.zone, stop: freshCall.stop, target: freshCall.target, price: callLive, active: callOpen, running: freshCall.state === 'RUNNING' }
     : null
 
   const callCard = (
@@ -994,10 +1013,10 @@ export default function TerminalApp() {
       guardOn={settings.guard}
       mark={snap?.sym === sym ? snap.last : undefined}
       onUse={(call) => {
-        setTicketSide(call.side!)
-        setTicketEntry(formatPrice(sym, snap?.last ?? call.setup!.entry))
-        setTicketSl(formatPrice(sym, call.setup!.sl))
-        setTicketTp(formatPrice(sym, call.setup!.tps[0]))
+        setTicketSide(call.side)
+        setTicketEntry(formatPrice(sym, snap?.last ?? call.entry))
+        setTicketSl(formatPrice(sym, call.stop))
+        setTicketTp(formatPrice(sym, call.target))
         goTo('Trade')
       }}
     />
@@ -1068,7 +1087,7 @@ export default function TerminalApp() {
           funding={snap.fundingHist.length ? snap.fundingHist : [{ time: snap.candles.at(-1)!.time, value: snap.funding }]}
           overlays={overlays}
           plan={planSpec}
-          planStatus={plan && planNow ? `NEXT: ${sideWord(plan.side)} · ${planNow.text}` : ''}
+          planStatus={freshCall ? (callOpen ? `${sideWord(freshCall.side)} NOW · 4H trend` : `${freshCall.state === 'WAITING' ? 'NEXT' : 'PLAN'}: ${sideWord(freshCall.side)} · ${callNow}`) : ''}
           boxStatus={latestBox ? boxStatusText(latestBox, snap.last, Boolean(guardBlock('box', sym, tf))) : ''}
         />
         </ErrorBoundary>

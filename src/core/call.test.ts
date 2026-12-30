@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { makeCall, testCall, sizeFor } from './call.ts'
+import { CALL_STEP, REPLAY_FROM, makeCall, sizeFor, testCall } from './call.ts'
 import type { Candle } from './events.ts'
+import { closePaper, emptyBook, markBook, openPaper } from './paper.ts'
 
 function market(n: number, seed: number, drift: number): Candle[] {
   let state = seed
@@ -9,56 +10,62 @@ function market(n: number, seed: number, drift: number): Candle[] {
   let px = 48000
   return Array.from({ length: n }, (_, i) => {
     const open = px
-    px += rnd() * 260 + drift
-    return { time: i * 900_000, open, high: Math.max(open, px) + 40, low: Math.min(open, px) - 40, close: px, volume: 1 }
+    px *= 1 + rnd() * 0.02 + drift
+    return { time: REPLAY_FROM + i * CALL_STEP, open, high: Math.max(open, px) * 1.002, low: Math.min(open, px) * 0.998, close: px, volume: 1 }
   })
 }
 
-test('a trade is called only when every check passes, and in the direction of both trends', () => {
-  let calls = 0
-  for (const drift of [-12, 0, 12]) {
-    for (let seed = 1; seed <= 25; seed++) {
-      const call = makeCall(market(900, seed * 7919, drift), 'BTC')!
-      assert.equal(call.side != null, call.checks.every((c) => c.ok))
-      if (!call.side) continue
-      calls += 1
-      assert.equal(call.setup!.side, call.side)
-      assert.match(call.checks[0]!.detail, call.side === 'LONG' ? /4H Bull, 1H Bull/ : /4H Bear, 1H Bear/)
-      assert.ok(call.side === 'LONG' ? call.setup!.sl < call.setup!.entry : call.setup!.sl > call.setup!.entry)
+test('an entry comes only on a pullback that closes back with the trend', () => {
+  const markets = [-0.001, 0, 0.001].map((drift, k) => market(1500, 7919 * (k + 1), drift))
+  const seen = { SIGNAL: 0, RUNNING: 0, WAITING: 0 }
+  for (let k = 0; k < 1200; k++) {
+    const call = makeCall(markets[k % 3]!.slice(0, 300 + k))!
+    seen[call.state] += 1
+    const dir = call.side === 'LONG' ? 1 : -1
+    assert.ok((call.entry - call.stop) * dir > 0 && (call.target - call.entry) * dir > 0)
+    if (call.state === 'SIGNAL') {
+      assert.ok(call.checks.every((c) => c.ok))
+      assert.equal(call.entry, call.close)
+      assert.equal(call.since, call.decidedAt)
+      assert.equal(call.checks[0]!.detail, call.side === 'LONG' ? 'Up' : 'Down')
     }
   }
-  assert.ok(calls > 5, `only ${calls} calls`)
+  assert.ok(seen.SIGNAL > 3 && seen.RUNNING > 20 && seen.WAITING > 5, JSON.stringify(seen))
 })
 
-test('without enough history there is no trade', () => {
-  assert.equal(makeCall(market(100, 3, 0), 'BTC'), null)
-  assert.equal(makeCall(market(300, 3, 12), 'BTC')!.side, null)
+test('without enough history there is no answer', () => {
+  assert.equal(makeCall(market(150, 3, 0)), null)
 })
 
-test('the past-price test cannot see the future', () => {
-  const rows = market(1400, 21, 8)
-  const altered = [...rows.slice(0, 1000), ...market(400, 99, -20).map((c, k) => ({ ...c, time: (1000 + k) * 900_000 }))]
-  const a = testCall(rows).equity
-  const b = testCall(altered).equity
-  assert.ok(a.length > 6)
-  assert.deepEqual(a.slice(0, 5), b.slice(0, 5))
-})
-
-test('there is one plan, on the side the trends favour, with levels in order and a size that risks 1%', () => {
-  let seen = 0
-  for (let seed = 1; seed <= 40; seed++) {
-    const call = makeCall(market(900, seed * 104729, (seed % 3) * 8 - 8), 'BTC')!
-    const plan = call.plan
-    if (call.side) assert.deepEqual([plan!.side, plan!.missing, plan!.setup.entry], [call.side, [], call.setup!.entry])
-    if (!plan) continue
-    seen += 1
-    const { side, setup } = plan
-    const [low, high] = setup.entryZone
-    if (side === 'LONG') assert.ok(setup.sl < low && low <= high && high < setup.tps[1] && setup.tps[0] < setup.tps[1])
-    else assert.ok(setup.sl > high && low <= high && low > setup.tps[1] && setup.tps[0] > setup.tps[1])
-    const entry = side === 'LONG' ? high : low
-    const size = sizeFor(100, side, setup)
-    assert.ok(Math.abs(size.position * (Math.abs(entry - setup.sl) / entry + 0.0012) - 1) < 1e-9)
+test('an entry and its stop never change afterwards, and the test cannot see the future', () => {
+  const rows = market(4000, 21, 0.0005)
+  for (let n = 300; n < 1200; n += 1) {
+    const now = makeCall(rows.slice(0, n))!
+    const later = makeCall(rows.slice(0, n + 1))!
+    if (now.state !== 'WAITING' && later.state === 'RUNNING' && later.since === now.since) assert.deepEqual([later.entry, later.stop, later.target], [now.entry, now.stop, now.target])
   }
-  assert.ok(seen > 20, String(seen))
+  const altered = [...rows.slice(0, 3000), ...market(1000, 99, -0.002).map((c, k) => ({ ...c, time: rows[3000 + k]!.time }))]
+  const a = testCall(rows).equity
+  assert.ok(a.length > 12)
+  assert.deepEqual(a.slice(0, 6), testCall(altered).equity.slice(0, 6))
+})
+
+test('a market with no trend does not pass as proven', () => {
+  let proven = 0
+  for (let seed = 1; seed <= 30; seed++) if (testCall(market(6000, seed * 104729, 0)).verdict === 'PROVEN') proven += 1
+  assert.ok(proven <= 6, `${proven} of 30 random markets passed`)
+})
+
+test('the size risks 1% at the stop, fees included', () => {
+  const size = sizeFor(100, 48000, 46500, 60000)
+  assert.ok(Math.abs(size.position * (1500 / 48000 + 0.0012) - 1) < 1e-9)
+  assert.ok(size.gain > 7 && size.gain < 8)
+})
+
+test('a paper trade from the Final answer closes whole at its one target', () => {
+  const book = openPaper(emptyBook(), { id: 'a', sym: 'BTC', side: 'LONG', entry: 100, qty: 1, leverage: 1, sl: 90, tps: [180, 180, 180], openedAt: 0, riskUsd: 10, trail: true })
+  const done = markBook(book, { BTC: 181 }, '')
+  assert.equal(done.positions.length, 0)
+  assert.equal(done.history[0]!.reason, 'TARGET')
+  assert.equal(closePaper(book, 'a', 95, 'TREND EXIT', '').history[0]!.reason, 'TREND EXIT')
 })
