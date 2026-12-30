@@ -14,6 +14,8 @@ export interface PlanSpec {
   stop: number
   target: number
   targetName: string
+  /** A nearer mark on the way. */
+  first: number | null
   price: number
   /** Solid when the trade is open for use, dashed while it is only a plan. */
   active: boolean
@@ -76,13 +78,15 @@ class PlanRenderer implements IPrimitivePaneRenderer {
       }
       line(stop, '#FF3B6B')
       line(goal, '#00F5A0')
+      const part = spec.first == null ? null : y(spec.first)
+      if (part != null) line(part, '#00F5A0')
 
       // The path: from price now, into the entry area, then to the target.
       const mid = zoneTop + h / 2
       const points: [number, number][] = [
         [left, y(spec.price)],
         [left + room * 0.35, edge(mid)],
-        [left + room * 0.9, edge(goal)],
+        [left + room * 0.9, edge(part ?? goal)],
       ]
       ctx.strokeStyle = '#00D9FF'
       ctx.lineWidth = 2 * hpr
@@ -121,6 +125,7 @@ class PlanRenderer implements IPrimitivePaneRenderer {
       const word = long ? 'BUY' : 'SELL'
       label(`${word} ZONE ${shown((spec.zone[0] + spec.zone[1]) / 2)}${far(mid)}`, edge(mid), '#F3F6FA')
       label(`STOP ${shown(spec.stop)}${far(stop)}`, edge(stop), '#FF3B6B')
+      if (part != null) label(`TARGET 1 ${shown(spec.first!)}${far(part)}`, edge(part), '#00F5A0')
       label(`${spec.targetName} ${shown(spec.target)}${far(goal)}`, edge(goal), '#00F5A0')
       ctx.restore()
     })

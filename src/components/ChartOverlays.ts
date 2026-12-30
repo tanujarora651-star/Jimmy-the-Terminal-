@@ -72,7 +72,7 @@ class LabelRenderer implements IPrimitivePaneRenderer {
         const w = ctx.measureText(label.text).width + 10 * hpr
         const h = 16 * vpr
         const left = Math.min(scope.bitmapSize.width - w - 4 * hpr, Math.max(4 * hpr, label.x))
-        ctx.fillStyle = 'rgba(5,7,13,0.94)'
+        ctx.fillStyle = 'rgba(5,7,13,0.5)'
         roundRect(ctx, left, label.y - h / 2, w, h, 4 * vpr)
         ctx.fill()
         ctx.fillStyle = label.color
