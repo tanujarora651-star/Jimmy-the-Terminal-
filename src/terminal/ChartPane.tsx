@@ -241,6 +241,7 @@ export function ChartPane({
       const oldest = Math.min(...rendered)
       const hasGap = bars.slice(0, -1).some((bar) => Number(bar.time) > oldest && !rendered.has(Number(bar.time)))
       try {
+        if (hasGap) cvdRef.current?.setData(clean.map((c, i) => ({ time: Math.floor(c.time / 1000) as UTCTimestamp, value: cvd[i] ?? 0 })))
         if (!hasGap && lastTime >= lastRenderedTimeRef.current) {
           series.update(last)
           rendered.add(lastTime)
@@ -293,11 +294,52 @@ export function ChartPane({
     if (chartRef.current) showLatest(chartRef.current, sanitizeCandles(candles).length)
   }, [resetTick])
 
-  // Inside the page a vertical swipe scrolls the page. Full screen, it pans the price axis.
-  const pagePan = !expanded && window.innerWidth < 1024
+  // Inside the page a vertical swipe scrolls the page. Once the price scale has been stretched, or in
+  // full screen, the chart takes it instead so the candles can be moved up and down.
+  const [stretched, setStretched] = useState(false)
+  const pagePan = !expanded && !stretched && window.innerWidth < 1024
   useEffect(() => {
-    chartRef.current?.applyOptions({ handleScroll: { vertTouchDrag: !pagePan } })
-  }, [pagePan, showSubPanes])
+    const el = wrap.current
+    if (!el) return
+    const check = () => window.setTimeout(() => {
+      if (chartRef.current) setStretched(!chartRef.current.priceScale('right').options().autoScale)
+    }, 0)
+    // iOS Safari would otherwise zoom the whole page on a pinch.
+    const stop = (ev: Event) => ev.preventDefault()
+    el.addEventListener('touchend', check)
+    el.addEventListener('mouseup', check)
+    el.addEventListener('dblclick', check)
+    el.addEventListener('gesturestart', stop)
+    check()
+    return () => {
+      el.removeEventListener('touchend', check)
+      el.removeEventListener('mouseup', check)
+      el.removeEventListener('dblclick', check)
+      el.removeEventListener('gesturestart', stop)
+    }
+  }, [showSubPanes, chartKey, resetTick])
+  // The library uses vertTouchDrag for both the candles and the price scale, so turning it off to let the
+  // page scroll would also stop the scale from stretching. Choose per touch, by where the finger lands.
+  const pagePanRef = useRef(pagePan)
+  pagePanRef.current = pagePan
+  const vertRef = useRef<boolean | null>(null)
+  useEffect(() => {
+    vertRef.current = null
+    const el = wrap.current
+    if (!el) return
+    const onTouch = (ev: TouchEvent) => {
+      const chart = chartRef.current
+      if (!chart || !(ev.target instanceof Element)) return
+      const cell = ev.target.closest('td')
+      const onScale = Boolean(cell && !cell.nextElementSibling)
+      const own = onScale || !pagePanRef.current || ev.touches.length > 1
+      if (vertRef.current === own) return
+      vertRef.current = own
+      chart.applyOptions({ handleScroll: { vertTouchDrag: own } })
+    }
+    el.addEventListener('touchstart', onTouch, { capture: true, passive: true })
+    return () => el.removeEventListener('touchstart', onTouch, { capture: true })
+  }, [showSubPanes])
 
   // Everything below is drawn from closed candles, so it changes once per bar instead of on every trade.
   const closed = candles.slice(0, -1)
@@ -371,8 +413,8 @@ export function ChartPane({
   }, [drawKey, overlays, chartSym, showSubPanes])
 
   return (
-    <div className="relative h-full w-full min-w-0 max-w-full overflow-hidden" style={{ touchAction: pagePan ? 'pan-y' : 'none' }}>
-      <div ref={wrap} data-chart-pane="1" data-chart-sym={chartSym} className="h-full w-full min-w-0 max-w-full overflow-hidden" style={{ touchAction: pagePan ? 'pan-y' : 'none' }} />
+    <div className="relative h-full w-full min-w-0 max-w-full overflow-hidden">
+      <div ref={wrap} data-chart-pane="1" data-chart-sym={chartSym} data-page-pan={pagePan ? '1' : '0'} className="h-full w-full min-w-0 max-w-full overflow-hidden" />
       <div className={`absolute left-2 z-10 flex gap-1 ${expanded ? 'top-[calc(0.5rem+env(safe-area-inset-top))]' : 'top-2'}`} data-chart-toolbar="1">
         <button className="glass h-8 w-8 rounded-full text-[14px] text-[#F3F6FA]" onClick={() => zoomChart(chartRef.current, 1.25)} aria-label="Zoom out">−</button>
         <button className="glass h-8 w-8 rounded-full text-[14px] text-[#F3F6FA]" onClick={() => zoomChart(chartRef.current, 0.75)} aria-label="Zoom in">+</button>

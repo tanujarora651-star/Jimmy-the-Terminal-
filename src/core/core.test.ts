@@ -395,3 +395,66 @@ test('paper book opens and closes a stop', async () => {
   assert.equal(closed.positions.length, 0)
   assert.equal(closed.history[0]?.reason, 'SL')
 })
+
+test('a pullback setup is never built on a zone price already broke', async () => {
+  const { buildSetup } = await import('./setup.ts')
+  const governor = { action: 'APPROVE' as const, leverage: 5, riskPct: 0.5, qty: 1, maxLossUsd: 50, reasons: ['ok'] }
+  let seed = 11
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5
+  for (let run = 0; run < 200; run++) {
+    let px = 48000
+    const rows: Candle[] = Array.from({ length: 120 }, (_, i) => {
+      const open = px
+      px += rnd() * 320
+      return { time: i * 900_000, open, high: Math.max(open, px) + 40, low: Math.min(open, px) - 40, close: px, volume: 10 }
+    })
+    const mark = rows.at(-1)!.close
+    const setup = buildSetup({ sym: 'BTC', candles: rows, side: 'LONG', spread: 1, feeBps: 4, slipBps: 2, funding: 0, similarCount: 0, gates: [], governor, regime: 'Range', tf: '15m', mark })
+    if (!setup) continue
+    assert.ok(setup.side === 'LONG' ? mark > setup.sl : mark < setup.sl, `${setup.side} already stopped: mark ${mark} sl ${setup.sl}`)
+    if (setup.playbook === 'Zone / FVG Pullback') assert.ok(setup.side === 'LONG' ? mark > setup.entryZone[0] : mark < setup.entryZone[1])
+  }
+})
+
+test('a setup against the brains is blocked, not open', async () => {
+  const { buildSetup, classifyEntry, refreshLockedSetup } = await import('./setup.ts')
+  const { runDualBrain } = await import('./brains.ts')
+  const rows = trend(90, 0.4)
+  const base = runDualBrain({ candles: rows, imbalance: 0.2, cvd: 12, funding: 0, oiChange: 0, regime: 'Trend', newsBias: 0, highImpactNews: false })
+  const governor = { action: 'APPROVE' as const, leverage: 5, riskPct: 0.5, qty: 1, maxLossUsd: 50, reasons: ['ok'] }
+  const setup = buildSetup({ sym: 'BTC', candles: rows, side: 'LONG', spread: 0.05, feeBps: 4, slipBps: 2, funding: 0, similarCount: 0, gates: [], governor, regime: 'Trend', tf: '15m', mark: rows.at(-1)!.close })
+  assert.ok(setup)
+  const against = { ...setup, brains: { ...base, direction: setup.side === 'LONG' ? ('SHORT' as const) : ('LONG' as const) } }
+  const mid = (setup.entryZone[0] + setup.entryZone[1]) / 2
+  assert.equal(classifyEntry(against, mid).status, 'BLOCKED')
+  assert.equal(refreshLockedSetup(against, mid, 1, governor, setup.createdAt, 900_000).timing, 'WAIT')
+  assert.equal(classifyEntry({ ...setup, brains: { ...base, direction: setup.side } }, mid).status, 'ENTRY OPEN')
+})
+
+test('a setup waiting for its pullback is not hit or missed before entry', async () => {
+  const { buildSetup, classifyEntry, refreshLockedSetup } = await import('./setup.ts')
+  const governor = { action: 'APPROVE' as const, leverage: 5, riskPct: 0.5, qty: 1, maxLossUsd: 50, reasons: ['ok'] }
+  let seed = 5
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5
+  let waiting = 0
+  for (let run = 0; run < 300; run++) {
+    let px = 59
+    const rows: Candle[] = Array.from({ length: 180 }, (_, i) => {
+      const open = px
+      px += rnd() * 0.35
+      return { time: i * 900_000, open, high: Math.max(open, px) + 0.05, low: Math.min(open, px) - 0.05, close: px, volume: 10 }
+    })
+    const setup = buildSetup({ sym: 'SOL', candles: rows, side: 'LONG', spread: 0.001, feeBps: 4, slipBps: 2, funding: 0, similarCount: 0, gates: [], governor, regime: 'Range', tf: '15m', mark: px })
+    if (!setup) continue
+    const view = classifyEntry(setup, px)
+    assert.ok(['ENTRY OPEN', 'WAIT FOR ENTRY'].includes(view.status), `${view.status} at creation`)
+    if (view.status !== 'WAIT FOR ENTRY') continue
+    waiting += 1
+    // Entering the zone opens it, and only then can it run to target.
+    const mid = (setup.entryZone[0] + setup.entryZone[1]) / 2
+    const entered = refreshLockedSetup(setup, mid, 1, governor, setup.createdAt, 900_000)
+    assert.equal(classifyEntry(entered, mid).status, 'ENTRY OPEN')
+    assert.equal(classifyEntry(entered, setup.tps[0]).status, 'TP HIT')
+  }
+  assert.ok(waiting > 20)
+})

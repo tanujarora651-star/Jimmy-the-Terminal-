@@ -132,9 +132,9 @@ function handleBinanceFrame(raw: unknown, tf: Timeframe, live: () => boolean, ha
     })
   }
   if (data.e === 'kline') {
-    const k = data.k as { t: number; o: string; h: string; l: string; c: string; v: string; i?: string }
+    const k = data.k as { t: number; o: string; h: string; l: string; c: string; v: string; V?: string; i?: string }
     if (k.i && k.i !== tf) return
-    handlers.onCandle({ time: k.t, open: Number(k.o), high: Number(k.h), low: Number(k.l), close: Number(k.c), volume: Number(k.v) })
+    handlers.onCandle({ time: k.t, open: Number(k.o), high: Number(k.h), low: Number(k.l), close: Number(k.c), volume: Number(k.v), buyVolume: Number(k.V) || 0 })
   }
   const bidRows = (Array.isArray(data.b) ? data.b : Array.isArray(data.bids) ? data.bids : null) as string[][] | null
   const askRows = (Array.isArray(data.a) ? data.a : Array.isArray(data.asks) ? data.asks : null) as string[][] | null
@@ -268,7 +268,7 @@ export function applyTrade(snap: VenueSnapshot, trade: { price: number; qty: num
     if (last && bucket > last.time + step) {
       // Bars are missing in between. Keep the price live and let the REST refresh fill the history first.
     } else if (last && bucket > last.time) {
-      candles.push({ time: bucket, open: trade.price, high: trade.price, low: trade.price, close: trade.price, volume: trade.qty })
+      candles.push({ time: bucket, open: trade.price, high: trade.price, low: trade.price, close: trade.price, volume: trade.qty, buyVolume: trade.side === 'buy' ? trade.qty : 0 })
     } else if (last) {
       candles[candles.length - 1] = {
         ...last,
@@ -276,6 +276,7 @@ export function applyTrade(snap: VenueSnapshot, trade: { price: number; qty: num
         high: Math.max(last.high, trade.price),
         low: Math.min(last.low, trade.price),
         volume: last.volume + trade.qty,
+        buyVolume: (last.buyVolume ?? 0) + (trade.side === 'buy' ? trade.qty : 0),
       }
     }
   }
