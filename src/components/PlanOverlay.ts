@@ -12,10 +12,12 @@ export interface PlanSpec {
   side: 'LONG' | 'SHORT'
   zone: [number, number]
   stop: number
-  targets: [number, number]
+  target: number
   price: number
   /** Solid when the trade is open for use, dashed while it is only a plan. */
   active: boolean
+  /** The entry has already happened. */
+  running: boolean
 }
 
 class PlanRenderer implements IPrimitivePaneRenderer {
@@ -32,6 +34,10 @@ class PlanRenderer implements IPrimitivePaneRenderer {
       const hpr = scope.horizontalPixelRatio
       const vpr = scope.verticalPixelRatio
       const width = scope.bitmapSize.width
+      const height = scope.bitmapSize.height
+      // Levels beyond the visible prices are kept at the edge, with an arrow in the label.
+      const edge = (at: number) => Math.min(height - 12 * vpr, Math.max(104 * vpr, at))
+      const far = (at: number) => (at < 0 ? ' ↑' : at > height ? ' ↓' : '')
       const y = (price: number) => (series.priceToCoordinate(price) ?? 0) * vpr
       const lastX = chart.timeScale().logicalToCoordinate(lastIndex as never)
       if (lastX == null) return
@@ -44,15 +50,15 @@ class PlanRenderer implements IPrimitivePaneRenderer {
       const top = y(spec.zone[1])
       const bottom = y(spec.zone[0])
       const stop = y(spec.stop)
-      const [t1, t2] = [y(spec.targets[0]), y(spec.targets[1])]
+      const goal = y(spec.target)
+      const shown = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: n < 1000 ? 2 : 0 })
       const band = (a: number, b: number, fill: string) => {
         ctx.fillStyle = fill
         ctx.fillRect(left, Math.min(a, b), room, Math.max(2 * vpr, Math.abs(a - b)))
       }
       ctx.save()
       band(long ? bottom : top, stop, 'rgba(255,59,107,0.20)')
-      band(y(near), t1, 'rgba(0,245,160,0.13)')
-      band(t1, t2, 'rgba(0,245,160,0.07)')
+      band(y(near), goal, 'rgba(0,245,160,0.10)')
       const dash = spec.active ? [] : [5 * hpr, 4 * hpr]
       ctx.setLineDash(dash)
       ctx.lineWidth = 1.5 * hpr
@@ -70,16 +76,14 @@ class PlanRenderer implements IPrimitivePaneRenderer {
         ctx.stroke()
       }
       line(stop, '#FF3B6B')
-      line(t1, '#00F5A0')
-      line(t2, '#00F5A0')
+      line(goal, '#00F5A0')
 
-      // The path: from price now, into the entry area, then to each target.
+      // The path: from price now, into the entry area, then to the target.
       const mid = zoneTop + h / 2
       const points: [number, number][] = [
         [left, y(spec.price)],
-        [left + room * 0.3, mid],
-        [left + room * 0.62, t1],
-        [left + room * 0.9, t2],
+        ...(spec.running ? [] : [[left + room * 0.35, edge(mid)] as [number, number]]),
+        [left + room * 0.9, edge(goal)],
       ]
       ctx.strokeStyle = '#00D9FF'
       ctx.lineWidth = 2 * hpr
@@ -87,8 +91,8 @@ class PlanRenderer implements IPrimitivePaneRenderer {
       points.forEach(([px, py], i) => (i ? ctx.lineTo(px, py) : ctx.moveTo(px, py)))
       ctx.stroke()
       ctx.setLineDash([])
-      const [ax, ay] = points[3]!
-      const [bx, by] = points[2]!
+      const [ax, ay] = points.at(-1)!
+      const [bx, by] = points.at(-2)!
       const angle = Math.atan2(ay - by, ax - bx)
       ctx.fillStyle = '#00D9FF'
       ctx.beginPath()
@@ -103,7 +107,10 @@ class PlanRenderer implements IPrimitivePaneRenderer {
       const used: number[] = []
       const label = (text: string, at: number, color: string) => {
         const gap = 14 * vpr
-        const spot = [0, gap, -gap, 2 * gap, -2 * gap].map((d) => at + d).find((v) => used.every((u) => Math.abs(u - v) >= gap))
+        const spot = [0, gap, -gap, 2 * gap, -2 * gap]
+          .map((d) => at + d)
+          .filter((v) => v >= 100 * vpr && v <= height - 8 * vpr)
+          .find((v) => used.every((u) => Math.abs(u - v) >= gap))
         if (spot == null) return
         used.push(spot)
         const w = ctx.measureText(text).width + 8 * hpr
@@ -112,10 +119,10 @@ class PlanRenderer implements IPrimitivePaneRenderer {
         ctx.fillStyle = color
         ctx.fillText(text, left + 7 * hpr, spot)
       }
-      label(long ? 'BUY AREA' : 'SELL AREA', mid, '#F3F6FA')
-      label('STOP', stop, '#FF3B6B')
-      label('TARGET 1', t1, '#00F5A0')
-      label('TARGET 2', t2, '#00F5A0')
+      const word = long ? 'BUY' : 'SELL'
+      label(`${word} ${spec.running ? 'WAS' : 'AREA'} ${shown((spec.zone[0] + spec.zone[1]) / 2)}${far(mid)}`, edge(mid), '#F3F6FA')
+      label(`STOP ${shown(spec.stop)}${far(stop)}`, edge(stop), '#FF3B6B')
+      label(`BIG TARGET ${shown(spec.target)}${far(goal)}`, edge(goal), '#00F5A0')
       ctx.restore()
     })
   }

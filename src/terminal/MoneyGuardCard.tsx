@@ -23,13 +23,13 @@ export function MoneyGuardCard({ sym, tf, setups, box, failed, pause, on, onTogg
 }) {
   const testing = !failed && (!setups || !box)
   const anyProven = setups?.verdict === 'PROVEN' || box?.verdict === 'PROVEN'
-  const status = !on ? 'OFF' : pause ? 'PAUSED' : testing ? 'TESTING…' : anyProven ? 'UNLOCKED' : 'DO NOT TRADE'
-  const tone = status === 'UNLOCKED' ? 'text-[#00F5A0]' : status === 'DO NOT TRADE' || status === 'PAUSED' ? 'text-[#FF3B6B]' : 'text-[#FFB800]'
+  const status = !on ? 'OFF' : pause ? 'PAUSED' : testing ? 'TESTING…' : anyProven ? 'UNLOCKED' : 'IDEAS LOCKED'
+  const tone = status === 'UNLOCKED' ? 'text-[#00F5A0]' : status === 'IDEAS LOCKED' || status === 'PAUSED' ? 'text-[#FF3B6B]' : 'text-[#FFB800]'
   return (
     <section data-money-guard="1" className="glass rounded-2xl p-3">
       <div className="flex items-center gap-2">
         <h2 className="text-sm font-semibold">Money Guard</h2>
-        <span className="text-[11px] text-[#8A94A6]">{sym} · {tf}</span>
+        <span className="text-[11px] text-[#8A94A6]">{sym} · {tf} chart ideas only</span>
         <span className={`ml-auto text-sm font-bold ${tone}`}>{status}</span>
       </div>
       {pause && on ? <p className="mt-1 text-xs text-[#FF3B6B]">{pause}</p> : null}
