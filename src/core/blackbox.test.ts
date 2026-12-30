@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { boxOutcome, boxRecord, currentBox, detectBlackBoxes } from './blackbox.ts'
+import { boxOutcome, currentBox, detectBlackBoxes } from './blackbox.ts'
 import type { Candle } from './events.ts'
 
 const bar = (i: number, open: number, high: number, low: number, close: number): Candle => ({ time: i * 900_000, open, high, low, close, volume: 1 })
@@ -73,6 +73,4 @@ test('signals never change when later candles arrive', () => {
     assert.deepEqual(then, { ...box, tapIndex: null, tapTime: null })
     if (box.tapIndex != null) assert.deepEqual(detectBlackBoxes(rows.slice(0, box.tapIndex + 1)).find((b) => b.id === box.id), box)
   }
-  const rec = boxRecord(rows)
-  assert.equal(rec.signals, rec.wins + rec.losses + rec.timeouts)
 })

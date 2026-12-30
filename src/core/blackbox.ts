@@ -26,17 +26,6 @@ export interface BlackBox {
   target: number
 }
 
-export interface BoxRecord {
-  signals: number
-  wins: number
-  losses: number
-  timeouts: number
-  winRate: number
-  /** Total result in units of risk, after fees and slippage. */
-  netR: number
-  candles: number
-}
-
 const MIN_BARS = 3
 const MAX_BARS = 10
 const REWARD = 2
@@ -47,7 +36,6 @@ const TAP_WINDOW = 48
 const MIN_RISK = 0.0025
 /** Taker fee and slippage, in and out. */
 const ROUND_TRIP_COST = 0.0012
-export const ENOUGH_SIGNALS = 30
 
 export function detectBlackBoxes(candles: Candle[]): BlackBox[] {
   const out: BlackBox[] = []
@@ -164,24 +152,4 @@ export function boxOutcome(box: BlackBox, candles: Candle[]): { outcome: BoxOutc
 export function currentBox(candles: Candle[]): { box: BlackBox; outcome: BoxOutcome } | null {
   const rows = detectBlackBoxes(candles).slice(-8).map((box) => ({ box, outcome: boxOutcome(box, candles).outcome })).reverse()
   return rows.find((r) => r.outcome === 'OPEN') ?? rows.find((r) => r.outcome === 'WAITING' && r.box.state !== 'FORMING') ?? rows[0] ?? null
-}
-
-/** Every finished tap in the history, one trade at a time, with nothing left out. */
-export function boxRecord(candles: Candle[]): BoxRecord {
-  const rec: BoxRecord = { signals: 0, wins: 0, losses: 0, timeouts: 0, winRate: 0, netR: 0, candles: candles.length }
-  let busyUntil = -1
-  const tapped = detectBlackBoxes(candles).filter((box) => box.tapIndex != null).sort((x, y) => x.tapIndex! - y.tapIndex!)
-  for (const box of tapped) {
-    if (box.tapIndex! <= busyUntil) continue
-    const { outcome, r, endIndex } = boxOutcome(box, candles)
-    busyUntil = endIndex
-    if (outcome === 'OPEN') continue
-    rec.signals += 1
-    rec.netR += r
-    if (outcome === 'WIN') rec.wins += 1
-    else if (outcome === 'LOSS') rec.losses += 1
-    else rec.timeouts += 1
-  }
-  rec.winRate = rec.signals ? rec.wins / rec.signals : 0
-  return rec
 }
