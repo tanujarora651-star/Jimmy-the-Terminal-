@@ -141,3 +141,24 @@ test('a live trade never adds a candle after a gap in saved history', () => {
   assert.equal(candlesAreStale([bar], '15m', step * 112), true)
   assert.equal(candlesAreStale([bar], '15m', step * 101), false)
 })
+
+test('returning to the app reopens feeds that went quiet in the background', () => {
+  const listeners: (() => void)[] = []
+  const g = globalThis as unknown as { document?: unknown }
+  g.document = { visibilityState: 'visible', addEventListener: (_: string, fn: () => void) => listeners.push(fn), removeEventListener: () => listeners.pop() }
+  try {
+    const { stop } = run()
+    const first = open('/market/')[0]!
+    first.emit(trade(100))
+    listeners[0]!()
+    assert.equal(first.closed, false)
+    advance(10_000)
+    listeners[0]!()
+    assert.equal(first.closed, true)
+    assert.equal(open('/market/').length, 1)
+    stop()
+    assert.equal(listeners.length, 0)
+  } finally {
+    delete g.document
+  }
+})

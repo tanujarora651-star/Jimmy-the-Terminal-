@@ -12,6 +12,10 @@ The frontend is built with Vite using `base: './'` so asset URLs work on project
 2. In the repo: **Settings → Pages → Source: GitHub Actions**.
 3. Open the Pages URL on desktop or mobile.
 
+### Install it on a phone
+
+Open the Pages URL, then on iPhone use Safari **Share → Add to Home Screen**, or on Android use Chrome's **Install app**. It opens full screen with its own icon.
+
 Local:
 
 ```bash
