@@ -115,6 +115,7 @@ interface Anchor {
 }
 
 function riskBand(tf: Timeframe | undefined): { min: number; max: number } {
+  if (tf === '1d') return { min: 0.015, max: 0.12 }
   if (tf === '1h' || tf === '4h') return { min: 0.005, max: 0.03 }
   return { min: 0.0025, max: 0.015 }
 }

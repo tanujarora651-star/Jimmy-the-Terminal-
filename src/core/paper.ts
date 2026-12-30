@@ -1,8 +1,8 @@
 import type { Sym } from './events'
 
 export interface PaperPosition {
-  /** Opened from the Final answer, so it also ends when the 4-hour trend breaks. */
-  trail?: boolean
+  /** Opened from the Final answer, so it also ends when that rule's trend breaks. Older trades hold `true` for slow. */
+  trail?: boolean | 'slow' | 'fast'
   id: string
   sym: Sym
   side: 'LONG' | 'SHORT'

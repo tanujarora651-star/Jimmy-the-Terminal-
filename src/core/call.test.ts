@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { CALL_STEP, REPLAY_FROM, callFills, makeCall, portfolio, sizeFor, testCall } from './call.ts'
+import { REPLAY_FROM, RULES, callRecord, makeCall as makeRuleCall, portfolio, sizeFor, testRecord } from './call.ts'
+import { FAST_TESTED_UNTIL, fastRecord, fastTest } from './fastRecord.ts'
 import type { Candle } from './events.ts'
 import { closePaper, emptyBook, markBook, openPaper } from './paper.ts'
+
+const CALL_STEP = RULES.slow.step
+const makeCall = (rows: Candle[]) => makeRuleCall(rows, RULES.slow)
+const testCall = (rows: Candle[]) => testRecord(callRecord(rows, RULES.slow), RULES.slow)
+const callFills = (rows: Candle[]) => callRecord(rows, RULES.slow).fills
 
 function market(n: number, seed: number, drift: number): Candle[] {
   let state = seed
@@ -82,4 +88,29 @@ test('one account over several coins counts every trade once', () => {
   // Two losing trades open together both come off the account.
   const both = portfolio([{ open: 1, close: 5, r: -1 }, { open: 2, close: 5, r: -1 }], 0.1)
   assert.ok(Math.abs(both.growth - 0.8) < 1e-9 && Math.abs(both.worst - 0.2) < 1e-9)
+})
+
+test('the fast rule trades only with the 4-hour trend, and a short window gives the same answer', () => {
+  const hourly = market(9000, 77, 0.0002).map((c, i) => ({ ...c, time: REPLAY_FROM + i * RULES.fast.step }))
+  let running = 0
+  for (let n = 6000; n <= 9000; n += 100) {
+    const full = makeRuleCall(hourly.slice(0, n), RULES.fast)!
+    const part = makeRuleCall(hourly.slice(n - 3000, n), RULES.fast)!
+    assert.deepEqual([part.state, part.since, part.side], [full.state, full.since, full.side])
+    if (full.state === 'RUNNING') running += 1
+    if (full.state === 'SIGNAL') assert.ok(full.checks[0]!.ok)
+  }
+  assert.ok(running > 5, String(running))
+})
+
+test('the saved record of the fast rule is complete and in order', () => {
+  assert.equal(new Date(FAST_TESTED_UNTIL).getUTCFullYear(), 2026)
+  for (const sym of ['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'ADA', 'DOGE', 'AVAX', 'LINK', 'DOT'] as const) {
+    const { fills } = fastRecord(sym)
+    assert.ok(fills.length > 100)
+    assert.ok(fills.every((f, i) => f.close > f.open && (i === 0 || f.open >= fills[i - 1]!.close)))
+  }
+  assert.equal(fastTest('BTC').verdict, 'PROVEN')
+  assert.equal(fastTest('XRP').verdict, 'LOSING')
+  assert.notEqual(fastTest('XAU').verdict, 'PROVEN')
 })
