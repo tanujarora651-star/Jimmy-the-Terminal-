@@ -552,10 +552,7 @@ export function liveFeeds(venue: Venue): LiveFeed[] {
       return Number.isFinite(price) ? price : null
     }
     return [
-      { url: `wss://fstream.binance.com/ws/${s}@aggTrade`, parse },
       { url: `wss://fstream.binance.com/market/ws/${s}@aggTrade`, parse },
-      { url: `wss://fstream.binance.com/public/ws/${s}@aggTrade`, parse },
-      { url: `wss://fstream.binancefuture.com/ws/${s}@aggTrade`, parse },
     ]
   }
   if (venue.id === 'bybit-perp') {

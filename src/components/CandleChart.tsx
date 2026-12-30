@@ -11,6 +11,8 @@ import {
   type AutoscaleInfo,
   type IChartApi,
   type ISeriesApi,
+  type ISeriesMarkersPluginApi,
+  type Time,
   type UTCTimestamp,
 } from 'lightweight-charts'
 import type { AssetId, Candle, TradeSignal } from '../types'
@@ -35,6 +37,7 @@ interface OverlayMark {
 export const CandleChart = memo(function CandleChart({ candles, signal, show, asset }: Props) {
   const wrap = useRef<HTMLDivElement>(null)
   const chartRef = useRef<IChartApi | null>(null)
+  const markersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null)
   const candleRef = useRef<ISeriesApi<'Candlestick'> | null>(null)
   const volRef = useRef<ISeriesApi<'Histogram'> | null>(null)
   const ema20Ref = useRef<ISeriesApi<'Line'> | null>(null)
@@ -87,6 +90,7 @@ export const CandleChart = memo(function CandleChart({ candles, signal, show, as
     const ema50 = chart.addSeries(LineSeries, { color: '#4C7DFF', lineWidth: 1, priceLineVisible: false, lastValueVisible: false })
     const zones = new SetupZones()
     candleSeries.attachPrimitive(zones)
+    markersRef.current = createSeriesMarkers(candleSeries, [])
     zonesRef.current = zones
     chartRef.current = chart
     candleRef.current = candleSeries
@@ -172,8 +176,7 @@ export const CandleChart = memo(function CandleChart({ candles, signal, show, as
       })
     }
 
-    createSeriesMarkers(
-      series,
+    markersRef.current?.setMarkers(
       overlays.structure.slice(-2).map((ev) => ({
         time: Math.floor(ev.time / 1000) as UTCTimestamp,
         position: ev.side === 'bull' ? 'belowBar' : 'aboveBar',

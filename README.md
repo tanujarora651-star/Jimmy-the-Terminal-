@@ -34,7 +34,7 @@ npm run preview
 | BTC / PAXG spot | `data-api.binance.vision` | `www.binance.com`, `api.binance.com` |
 | USD-M futures (klines, depth, funding, OI, trades) | `www.binance.com/fapi` | `fapi.binance.com` |
 | Spot websocket | `wss://data-stream.binance.vision` | `stream.binance.com` |
-| Futures websocket | `wss://fstream.binancefuture.com` | `fstream.binance.com` |
+| Futures websocket | `wss://fstream.binance.com` (`/market` for trades and candles, `/public` for the book) | REST polling, then spot |
 | XAU/USD overlay | `api.gold-api.com` | Swissquote, CoinGecko |
 | News | cryptocurrency.cv, Equation News public API | remaining CORS JSON feeds |
 | Calendar | Macro watch derived from live headlines (CPI/FOMC/NFP/gold) | public calendar JSON is not CORS-enabled |
@@ -90,7 +90,7 @@ Endpoints:
 - `GET /account` — also arms the max-drawdown kill-switch
 - `GET /positions`
 - `POST /order`
-- `POST /bracket` — market entry plus SL/TP
+- `POST /bracket` — market entry plus SL/TP. If the stop is rejected, the new entry is closed again
 - `POST /leverage`
 - `POST /kill`
 

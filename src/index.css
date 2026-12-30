@@ -66,3 +66,17 @@ body {
 }
 
 * { box-sizing: border-box; }
+
+/* Solid and extended past the viewport, so page content never shows between the tabs and Safari's floating toolbar. */
+.bottom-nav {
+  background: #090E18;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.bottom-nav::after {
+  content: "";
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 160px;
+  background: inherit;
+}
