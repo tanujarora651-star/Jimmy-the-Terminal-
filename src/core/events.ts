@@ -8,6 +8,8 @@ export interface Candle {
   low: number
   close: number
   volume: number
+  /** Part of volume bought at market, when the venue reports it. */
+  buyVolume?: number
 }
 
 export interface BookLevel {

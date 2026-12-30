@@ -23,6 +23,12 @@ function promptFor(setup: SetupRecord): string {
   ].join('\n')
 }
 
+function explain(name: string, status: number): string {
+  if (status === 401 || status === 403) return `${name} rejected the API key. Check it in Settings.`
+  if (status === 429) return `${name} is rate limited or out of credit.`
+  return `${name} did not answer (HTTP ${status}).`
+}
+
 async function askClaude(key: string, prompt: string): Promise<string> {
   const res = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
@@ -33,14 +39,14 @@ async function askClaude(key: string, prompt: string): Promise<string> {
       'anthropic-dangerous-direct-browser-access': 'true',
     },
     body: JSON.stringify({
-      model: 'claude-3-5-haiku-latest',
-      max_tokens: 280,
+      model: 'claude-haiku-5-5',
+      max_tokens: 600,
       messages: [{ role: 'user', content: prompt }],
     }),
   })
-  if (!res.ok) throw new Error(`Claude HTTP ${res.status}`)
+  if (!res.ok) throw new Error(explain('Claude', res.status))
   const json = (await res.json()) as { content?: { text?: string }[] }
-  return json.content?.[0]?.text?.trim() || 'Claude returned an empty audit.'
+  return json.content?.find((part) => part.text)?.text?.trim() || 'Claude returned an empty audit.'
 }
 
 async function askGrok(key: string, prompt: string): Promise<string> {
@@ -51,12 +57,12 @@ async function askGrok(key: string, prompt: string): Promise<string> {
       authorization: `Bearer ${key}`,
     },
     body: JSON.stringify({
-      model: 'grok-2-latest',
-      max_tokens: 280,
+      model: 'grok-4.7',
+      max_completion_tokens: 3000,
       messages: [{ role: 'user', content: prompt }],
     }),
   })
-  if (!res.ok) throw new Error(`Grok HTTP ${res.status}`)
+  if (!res.ok) throw new Error(explain('Grok', res.status))
   const json = (await res.json()) as { choices?: { message?: { content?: string } }[] }
   return json.choices?.[0]?.message?.content?.trim() || 'Grok returned an empty audit.'
 }

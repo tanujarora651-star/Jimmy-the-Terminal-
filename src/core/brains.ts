@@ -20,7 +20,7 @@ export interface DualBrainResult {
   direction: BrainVerdict
   consensus: number
   debate: { take: string; kill: string }
-  label: 'ALIGNED' | 'SPLIT / CONFLICT'
+  label: 'ALIGNED' | 'LEANING' | 'NO EDGE' | 'SPLIT / CONFLICT'
 }
 
 export interface DualBrainInput {
@@ -245,7 +245,7 @@ export function runDualBrain(input: DualBrainInput): DualBrainResult {
     direction,
     consensus: clampScore(consensus),
     debate: { take, kill },
-    label: opposed ? 'SPLIT / CONFLICT' : 'ALIGNED',
+    label: opposed ? 'SPLIT / CONFLICT' : direction === 'WAIT' ? 'NO EDGE' : claude.verdict === grok.verdict ? 'ALIGNED' : 'LEANING',
   }
 }
 

@@ -6,7 +6,7 @@ import { buildLevels, estimatedLiquidationLadder } from '../core/levels'
 import { evaluateGates, type GateResult } from '../core/gates'
 import { runCouncil, type AgentVerdict } from '../core/council'
 import { govern, liquidationPrice } from '../core/governor'
-import { buildSetup, classifyEntry, refreshLockedSetup, type LiveEntryStatus, type SetupRecord } from '../core/setup'
+import { buildSetup, classifyEntry, entryBlock, refreshLockedSetup, type LiveEntryStatus, type SetupRecord } from '../core/setup'
 import {
   closePaper,
   loadBook,
@@ -184,6 +184,11 @@ export default function TerminalApp() {
   const runAudit = async () => {
     if (!setup) {
       flash('No active setup to audit')
+      return
+    }
+    if (!llmKeys.claude && !llmKeys.grok) {
+      flash('Add a Claude or Grok API key first')
+      setSettingsOpen(true)
       return
     }
     setAuditBusy(true)
@@ -444,7 +449,11 @@ export default function TerminalApp() {
             tf,
             mark: snapshot.last,
           })
-          if (built && !dead) setScanner((rows) => [built, ...rows.filter((r) => r.sym !== built.sym)].slice(0, 8))
+          if (built && !dead) setScanner((rows) => {
+            // Keep a setup that is still running. Replacing it on every scan made its levels wander.
+            const running = rows.find((r) => r.sym === id && r.tf === tf && !['INVALIDATED', 'CLOSED', 'EXPIRED'].includes(r.state) && !classifyEntry(r, snapshot.last).finished)
+            return running ? rows : [built, ...rows.filter((r) => r.sym !== built.sym)].slice(0, 8)
+          })
         } catch {
           /* keep last scanner row */
         }
@@ -754,10 +763,10 @@ export default function TerminalApp() {
   }, [snap, overlayModel, ladder, derived])
   const cvdSeries = useMemo(() => {
     if (!snap) return []
+    // Market buys minus market sells per candle, from the exchange's own volume split.
     let run = 0
-    return snap.candles.map((_, i) => {
-      const t = snap.trades[Math.min(snap.trades.length - 1, i)]
-      if (t) run += t.side === 'buy' ? t.qty : -t.qty
+    return snap.candles.map((c) => {
+      if (c.buyVolume != null) run += 2 * c.buyVolume - c.volume
       return run
     })
   }, [snap])
@@ -769,7 +778,7 @@ export default function TerminalApp() {
 
   const openFromSetup = (row: SetupRecord, mark: number) => {
     if (book.locked || !row.governor || row.governor.action === 'VETO' || row.status === 'VETO' || row.timing !== 'ACTIVE') {
-      flash(book.locked ? 'Trading is locked' : row.timing === 'INVALIDATED' ? 'INVALIDATED — stop broke before entry' : row.timing === 'WAIT' ? `WAIT FOR ENTRY — trigger ${row.entryZone[0].toFixed(2)}–${row.entryZone[1].toFixed(2)}` : 'Setup is not executable')
+      flash(book.locked ? 'Trading is locked' : row.timing === 'INVALIDATED' ? 'INVALIDATED — stop broke before entry' : row.timing === 'WAIT' ? entryBlock(row) || `WAIT FOR ENTRY — trigger ${row.entryZone[0].toFixed(2)}–${row.entryZone[1].toFixed(2)}` : 'Setup is not executable')
       return
     }
     persist(
@@ -848,11 +857,17 @@ export default function TerminalApp() {
     if (!mark) return true
     return !classifyEntry(row, mark, book.positions.find((p) => p.sym === row.sym) ?? null).finished
   })
+  const goTo = (tab: (typeof MOBILE_TABS)[number]) => {
+    setMobileTab(tab)
+    window.scrollTo({ top: 0 })
+  }
   const openActivePanel = (row: SetupRecord) => {
     switchMarket(row.sym, row.tf)
+    // Lock the tapped setup in, so the chart shows these levels and not a freshly built one.
+    lockRef.current = { key: `${row.sym}:${row.tf}:${setupEpoch}`, setup: row }
     setSelectedSetupId(row.id)
-    setMobileTab('Chart')
     setSetup(row)
+    goTo('Chart')
   }
   const activePanel = (
     <ActiveSetupsPanel
@@ -975,7 +990,7 @@ export default function TerminalApp() {
         {mobileTab === 'Signals' && (
           <div className="space-y-3">
             {signals.map((row) => (
-              <SignalCard key={row.id} row={row} quote={quote(row.sym)} wf={wf} equity={equity} sprint={settings.sprint} onChart={() => { switchMarket(row.sym, row.tf); setMobileTab('Chart') }} onTrade={() => openFromSetup(row, quote(row.sym).last ?? row.entry)} />
+              <SignalCard key={row.id} row={row} quote={quote(row.sym)} wf={row.sym === sym ? wf : null} equity={equity} sprint={settings.sprint} onChart={() => openActivePanel(row)} onTrade={() => openFromSetup(row, quote(row.sym).last ?? row.entry)} />
             ))}
             {!signals.length ? <p className="text-sm text-[#8A94A6]">Scanning markets…</p> : null}
           </div>
@@ -1057,7 +1072,7 @@ export default function TerminalApp() {
       <nav className="bottom-nav fixed inset-x-0 bottom-0 z-30 lg:hidden">
         <div className="grid h-14 grid-cols-5" data-bottom-nav="1">
           {MOBILE_TABS.map((tab) => (
-            <button key={tab} onClick={() => setMobileTab(tab)} className={`relative flex flex-col items-center justify-center gap-1 text-[10px] ${mobileTab === tab ? 'text-[#00F5A0]' : 'text-[#8A94A6]'}`}>
+            <button key={tab} onClick={() => goTo(tab)} className={`relative flex flex-col items-center justify-center gap-1 text-[10px] ${mobileTab === tab ? 'text-[#00F5A0]' : 'text-[#8A94A6]'}`}>
               {mobileTab === tab ? <span className="absolute inset-x-5 top-0 h-0.5 rounded-full bg-[#00F5A0]" /> : null}
               <TabIcon tab={tab} />
               {tab}
@@ -1177,7 +1192,7 @@ function ActiveSetupsPanel({
                 <span>Zone {row.entryZone[0].toFixed(2)}–{row.entryZone[1].toFixed(2)}</span>
                 <span>Live {mark ? formatPrice(row.sym, mark) : '—'}</span>
                 <span>SL {row.sl.toFixed(2)}</span>
-                <span>TP {row.tps.map((tp) => tp.toFixed(0)).join(' / ')}</span>
+                <span>TP {row.tps.map((tp) => (tp >= 1000 ? tp.toFixed(0) : tp.toFixed(2))).join(' / ')}</span>
                 {view?.rMultiple != null && pos ? <span>P&L {view.rMultiple >= 0 ? '+' : ''}{view.rMultiple.toFixed(2)}R</span> : null}
               </div>
               <p className="mt-1 text-[11px] text-[#8A94A6]">{view?.detail ?? 'Waiting for a live price'}</p>
@@ -1261,7 +1276,9 @@ function EntryTiming({ setup, mark }: { setup: SetupRecord; mark?: number }) {
           ? `Price is inside ${low.toFixed(2)}–${high.toFixed(2)}. Enter now.`
           : setup.timing === 'INVALIDATED'
             ? `Stop ${setup.sl.toFixed(2)} broke before the entry zone.`
-            : `Trigger zone ${low.toFixed(2)}–${high.toFixed(2)}. Wait for price to reach it.`}
+            : outside === 0 && entryBlock(setup)
+              ? entryBlock(setup)
+              : `Trigger zone ${low.toFixed(2)}–${high.toFixed(2)}. Wait for price to reach it.`}
       </p>
     </div>
   )
@@ -1287,7 +1304,7 @@ function SignalSummary({ setup, snap, equity, sprint, onRefresh, onTrade }: { se
       <div className="mt-3 grid grid-cols-3 gap-2 text-xs">
         <Metric label="Entry" value={setup.entry.toFixed(2)} />
         <Metric label="Stop Loss (-1R)" value={setup.sl.toFixed(2)} />
-        <Metric label="TP1 / TP2 / TP3" value={`${setup.tps[0].toFixed(0)} / ${setup.tps[1].toFixed(0)} / ${setup.tps[2].toFixed(0)}`} />
+        <Metric label="TP1 / TP2 / TP3" value={setup.tps.map((tp) => (tp >= 1000 ? tp.toFixed(0) : tp.toFixed(2))).join(' / ')} />
       </div>
       <div className="num mt-3 flex justify-between text-xs text-[#8A94A6]">
         <span>Net R:R {setup.netRR.toFixed(2)}R</span>
@@ -1323,7 +1340,7 @@ function SignalCard({ row, quote, wf, equity, sprint, onChart, onTrade }: { row:
         <span>Entry {row.entry.toFixed(2)}</span><span>SL {row.sl.toFixed(2)}</span>
         <span>TP1 {row.tps[0].toFixed(2)}</span><span>TP2 {row.tps[1].toFixed(2)}</span>
         <span>TP3 {row.tps[2].toFixed(2)}</span><span>Lev {row.governor?.leverage ?? '—'}x</span>
-        <span>Net R:R {row.netRR.toFixed(2)}R</span><span>Win {((wf?.winRate ?? 0) * 100).toFixed(0)}% · PF {(wf?.profitFactor ?? 0).toFixed(2)}</span>
+        <span>Net R:R {row.netRR.toFixed(2)}R</span><span>{wf ? `Backtest win ${(wf.winRate * 100).toFixed(0)}% · PF ${wf.profitFactor.toFixed(2)}` : 'Backtest: open the chart'}</span>
       </div>
       <div className="mt-3 h-2 overflow-hidden rounded-full bg-[#101826]">
         <div className={`h-2 rounded-full ${row.side === 'LONG' ? 'bg-[#00F5A0]' : 'bg-[#FF3B6B]'}`} style={{ width: `${Math.min(100, Math.max(8, row.netRR * 28))}%` }} />
@@ -1335,7 +1352,7 @@ function SignalCard({ row, quote, wf, equity, sprint, onChart, onTrade }: { row:
       <p className="mt-1 text-xs text-[#8A94A6]">Invalidation: price trades through {row.sl.toFixed(2)}.</p>
       <div className="mt-3 grid grid-cols-2 gap-2">
         <button className="h-10 rounded-xl bg-[#171E2B] text-sm" onClick={onChart}>View Chart</button>
-        <button className="h-10 rounded-xl bg-[#00F5A0] text-sm font-semibold text-[#05070D]" onClick={onTrade}>Paper Trade</button>
+        <button className={`h-10 rounded-xl text-sm font-semibold ${row.timing === 'ACTIVE' ? 'bg-[#00F5A0] text-[#05070D]' : 'bg-[#171E2B] text-[#8A94A6]'}`} onClick={onTrade}>{row.timing === 'ACTIVE' ? 'Paper Trade' : row.timing === 'INVALIDATED' ? 'Setup ended' : 'Not ready yet'}</button>
       </div>
     </div>
   )
@@ -1424,6 +1441,17 @@ function HistoryList({ book }: { book: PaperBook }) {
   return <div className="space-y-2">{book.history.map((t) => <div key={t.id} className="rounded-xl bg-[#171E2B] px-3 py-2 text-xs"><div className="flex justify-between"><span>{t.sym} {t.side}</span><span className="num">{t.pnl.toFixed(2)}</span></div></div>)}{!book.history.length ? <p className="text-sm text-[#8A94A6]">No closed trades yet.</p> : null}</div>
 }
 
+const GATE_NAMES: Record<string, string> = {
+  'funding-crowding': 'Funding',
+  'oi-against-price': 'Open interest',
+  'leverage-buildup': 'Leverage',
+  'cvd-divergence': 'Volume flow',
+  'single-venue-breakout': 'Breakout',
+  'sweep-reclaim': 'Sweep',
+  'opposing-magnet': 'Path to TP1',
+  'spread-blowout': 'Spread',
+}
+
 function BrainPanel({ council, gates, setup, wf, onRun }: { council: AgentVerdict[]; gates: GateResult[]; setup: SetupRecord | null; wf: WalkForwardResult | null; onRun: () => void }) {
   const bias = council.reduce((s, a) => s + (a.abstain ? 0 : a.stance), 0)
   return (
@@ -1433,7 +1461,7 @@ function BrainPanel({ council, gates, setup, wf, onRun }: { council: AgentVerdic
         <div>
           <div className="text-xl font-semibold">{bias > 0.15 ? 'Bullish' : bias < -0.15 ? 'Bearish' : 'Neutral'}</div>
           <div className="text-sm text-[#8A94A6]">Governor {setup?.governor?.action ?? '—'}</div>
-          <div className="mt-2 flex flex-wrap gap-1">{gates.map((g) => <span key={g.id} className={`rounded-full px-2 py-1 text-[11px] ${g.status === 'pass' ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : g.status === 'shrink' ? 'bg-[#FFB800]/12 text-[#FFB800]' : 'bg-[#FF3B6B]/12 text-[#FF3B6B]'}`}>{g.status === 'pass' ? 'Pass' : g.status === 'shrink' ? 'Resize' : 'Block'}</span>)}</div>
+          <div className="mt-2 flex flex-wrap gap-1">{gates.map((g) => <span key={g.id} className={`rounded-full px-2 py-1 text-[11px] ${g.status === 'pass' ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : g.status === 'shrink' ? 'bg-[#FFB800]/12 text-[#FFB800]' : 'bg-[#FF3B6B]/12 text-[#FF3B6B]'}`}>{GATE_NAMES[g.id] ?? g.id}: {g.status === 'pass' ? 'OK' : g.status === 'shrink' ? 'half size' : 'blocked'}</span>)}</div>
         </div>
       </div>
       {council.map((agent) => (
@@ -1664,9 +1692,9 @@ function DualBrainCenter({ setup, council, audit, busy, equity, sprint, onAudit 
       <div className="flex items-center justify-between gap-2">
         <div>
           <div className="text-sm font-semibold tracking-[0.14em] text-[#00D9FF]">CLAUDE × GROK</div>
-          <div className="text-xs text-[#8A94A6]">Dual-brain command center</div>
+          <div className="text-xs text-[#8A94A6]">Built-in rule scores named after the two AIs. The real Claude and Grok answer only through the audit button, with your own API keys.</div>
         </div>
-        <button className="rounded-full bg-[#8B5CF6]/16 px-3 py-1.5 text-xs text-[#8B5CF6]" onClick={onAudit}>{busy ? 'Auditing…' : 'Deep Live Claude + Grok Audit'}</button>
+        <button className="shrink-0 rounded-full bg-[#8B5CF6]/16 px-3 py-2 text-xs text-[#8B5CF6]" onClick={onAudit}>{busy ? 'Auditing…' : 'Ask real AIs'}</button>
       </div>
       {sprint ? <div className="mt-2 rounded-full bg-[#FFB800]/12 px-3 py-1 text-[11px] text-[#FFB800]">$100 → $10,000 Sprint Mode · equity ${equity.toFixed(0)} · next milestone ${sprintProgress(equity).next}</div> : <div className="mt-2 text-[11px] text-[#8A94A6]">Standard Risk Mode</div>}
       {brains ? (

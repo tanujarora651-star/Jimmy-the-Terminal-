@@ -55,7 +55,7 @@ function parseBinanceKlines(raw: unknown): Candle[] {
   if (!Array.isArray(raw)) return []
   return raw.map((row) => {
     const r = row as (string | number)[]
-    return { time: Number(r[0]), open: Number(r[1]), high: Number(r[2]), low: Number(r[3]), close: Number(r[4]), volume: Number(r[5]) }
+    return { time: Number(r[0]), open: Number(r[1]), high: Number(r[2]), low: Number(r[3]), close: Number(r[4]), volume: Number(r[5]), buyVolume: Number(r[9]) || 0 }
   })
 }
 

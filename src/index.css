@@ -89,3 +89,7 @@ body {
 @media (display-mode: standalone) {
   html, body { overscroll-behavior-y: none; }
 }
+
+/* The candles let a vertical swipe scroll the page. The price and time scales always belong to the chart, so they can be stretched. */
+[data-chart-pane] td { touch-action: none; }
+[data-chart-pane][data-page-pan="1"] tr:not(:last-child) td:nth-child(2) { touch-action: pan-y; }
