@@ -50,7 +50,7 @@ export function stepFor(row: CoinCall | undefined, pause: string, mark?: number,
   if (call.state === 'WAITING') {
     const last = log?.[0]
     if (last && last.close === call.decidedAt) return { step: 'EXIT', why: `The ${sideWord(last.side)} from ${when(last.open)} just ended. ${REASON[last.reason]}` }
-    return { step: 'NOTHING', why: `No trade is open. ${call.waitingFor}.` }
+    return { step: 'NOTHING', why: `No trade on this coin yet. ${call.waitingFor}.` }
   }
   const dir = call.side === 'LONG' ? 1 : -1
   if (mark && (mark - call.stop) * dir <= 0) return { step: 'EXIT', why: REASON.STOP }
@@ -64,7 +64,7 @@ export function stepFor(row: CoinCall | undefined, pause: string, mark?: number,
 export const REASON: Record<PastTrade['reason'], string> = { STOP: 'Price hit the stop.', TARGET: 'Price hit the target.', 'TREND ENDED': 'The trend ended.' }
 
 export function stepText(step: Step, side: Side): string {
-  return step === 'NOTHING' ? 'DO NOTHING' : `${step} ${sideWord(side)}`
+  return step === 'NOTHING' ? 'WAIT' : `${step} ${sideWord(side)}`
 }
 
 export const IDS: RuleId[] = ['fast', 'slow']
@@ -99,4 +99,29 @@ export function closedTrades(syms: Sym[], calls: Calls): (PastTrade & { sym: Sym
   return syms
     .flatMap((sym) => IDS.flatMap((rule) => (calls[`${sym}:${rule}`]?.test?.verdict === 'PROVEN' ? calls[`${sym}:${rule}`]!.log.map((t) => ({ ...t, sym, rule })) : [])))
     .sort((a, b) => b.close - a.close)
+}
+
+export interface NextSetup {
+  sym: Sym
+  rule: RuleId
+  call: Call
+  /** Both trends already point the same way, so only the price is missing. */
+  ready: boolean
+  /** Distance from price now to the trend line, in percent. */
+  away: number
+}
+
+/** Setups that are not trades yet on coins that passed the test, the closest first. */
+export function nextSetups(syms: Sym[], calls: Calls, marks: Partial<Record<Sym, number>>, now = Date.now()): NextSetup[] {
+  return syms
+    .flatMap((sym) =>
+      IDS.flatMap((rule) => {
+        const row = calls[`${sym}:${rule}`]
+        const call = row?.call
+        const mark = marks[sym]
+        if (!call || !mark || call.state !== 'WAITING' || !isFresh(call, now) || row.test?.verdict !== 'PROVEN') return []
+        return [{ sym, rule, call, ready: call.checks[0]!.ok, away: (Math.abs(mark - call.entry) / mark) * 100 }]
+      }),
+    )
+    .sort((a, b) => Number(b.ready) - Number(a.ready) || a.away - b.away)
 }

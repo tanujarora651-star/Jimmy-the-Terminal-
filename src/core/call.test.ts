@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { LIVE_FROM, REPLAY_FROM, RULES, callRecord, makeCall as makeRuleCall, openResult, pastTrades, portfolio, testRecord } from './call.ts'
 import { FAST_TESTED_UNTIL, fastRecord, fastTest } from './fastRecord.ts'
-import { activeTrades, closedTrades, stepFor, type CoinCall } from './steps.ts'
+import { activeTrades, closedTrades, nextSetups, stepFor, type CoinCall } from './steps.ts'
 import type { Candle } from './events.ts'
 import { closePaper, emptyBook, markBook, openPaper } from './paper.ts'
 
@@ -182,4 +182,22 @@ test('the running result is minus one plus fees at the stop, and never worse on 
     assert.ok(openResult(call, call.entry, call.since! + 10 * DAY) < openResult(call, call.entry, call.since!))
   }
   assert.ok(checked > 10 && LIVE_FROM > FAST_TESTED_UNTIL)
+})
+
+test('the waiting list holds only setups that are not trades, on coins that passed', () => {
+  const rows = market(4000, 21, 0.0005)
+  const test = { ...testCall(rows), verdict: 'PROVEN' as const }
+  let listed = 0
+  for (let n = 400; n < 4000; n += 7) {
+    const call = makeCall(rows.slice(0, n))!
+    const good: CoinCall = { call, test, fills: [], log: [] }
+    const calls = { 'BTC:slow': good, 'XRP:slow': { ...good, test: { ...test, verdict: 'LOSING' as const } } }
+    const marks = { BTC: call.close, XRP: call.close }
+    const next = nextSetups(['BTC', 'XRP'], calls, marks, call.decidedAt)
+    const open = activeTrades(['BTC', 'XRP'], calls, marks, '', call.decidedAt)
+    assert.equal(next.length + open.length, 1)
+    assert.equal(next.length, call.state === 'WAITING' ? 1 : 0)
+    listed += next.length
+  }
+  assert.ok(listed > 5)
 })
