@@ -26,6 +26,7 @@ import { readCache, writeCache } from '../venues/cache'
 import { applyCandle, applyTrade, mergeCandles, startStreams } from '../venues/stream'
 import { ChartPane, type OverlayFlags } from './ChartPane'
 import { CallCard } from './CallCard'
+import { BrainCard } from './BrainCard'
 import { TradesCard } from './TradesCard'
 import { activeTrades, isFresh, sideWord, stepFor, stepText, type CallKey, type Calls, type CoinCall } from '../core/steps'
 import { RULES, type RuleId } from '../core/call'
@@ -932,6 +933,11 @@ export default function TerminalApp() {
     ? { side: freshCall.side, zone: freshCall.zone, entry: freshCall.entry, stop: freshCall.stop, target: freshCall.target, price: callLive, entering: step === 'ENTER' }
     : null
 
+  const openTrade = (id: Sym, rule: RuleId) => {
+    switchMarket(id, rule === 'slow' ? '1d' : '1h')
+    goTo('Chart')
+  }
+  const brainCard = <BrainCard syms={SYMS} calls={calls} marks={marks} pause={pause} onOpen={openTrade} />
   const tradesCard = (
     <TradesCard
       syms={SYMS}
@@ -944,10 +950,7 @@ export default function TerminalApp() {
         setSettings((prev) => ({ ...prev, riskPct, riskChosen: true }))
         setTicketRisk(riskPct)
       }}
-      onOpen={(id, rule) => {
-        switchMarket(id, rule === 'slow' ? '1d' : '1h')
-        goTo('Chart')
-      }}
+      onOpen={openTrade}
     />
   )
 
@@ -995,7 +998,7 @@ export default function TerminalApp() {
           funding={snap.fundingHist.length ? snap.fundingHist : [{ time: snap.candles.at(-1)!.time, value: snap.funding }]}
           overlays={overlays}
           plan={planSpec}
-          planStatus={freshCall ? (step === 'NOTHING' || step === 'EXIT' ? (step === 'EXIT' ? 'EXIT' : 'DO NOTHING') : stepText(step, freshCall.side)) : ''}
+          planStatus={freshCall ? (step === 'NOTHING' || step === 'EXIT' ? (step === 'EXIT' ? 'EXIT' : 'WAIT') : stepText(step, freshCall.side)) : ''}
           boxStatus=""
         />
         </ErrorBoundary>
@@ -1079,6 +1082,7 @@ export default function TerminalApp() {
             {indicatorsOpen ? <IndicatorSheet overlays={overlays} setOverlays={setOverlays} showSub={showSub} setShowSub={setShowSub} /> : null}
             {chartBlock}
             {callCard}
+            {brainCard}
             {tradesCard}
             <PulseHud pulse={pulse} last={snap?.last} />
             <LiqHeatmap last={snap?.last} ladder={ladder} />
@@ -1145,6 +1149,7 @@ export default function TerminalApp() {
         </div>
         <div className="space-y-3">
           {callCard}
+          {brainCard}
           {tradesCard}
           <BookPanel snap={snap} ladder={ladder} />
         </div>
