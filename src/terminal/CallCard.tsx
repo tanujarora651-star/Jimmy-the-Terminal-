@@ -140,12 +140,19 @@ function Plan({ sym, call, status, locked, mark, riskPct, leverage, onLeverage, 
         <span className={`ml-auto text-xs font-semibold ${status === 'NOW' ? tone(call.side) : 'text-[#FFB800]'}`}>{statusText(call, status)}</span>
       </div>
       <p className="mt-1 text-xs text-[#C5CCD8]">{advice[status]}</p>
-      <dl className="mt-2 space-y-1 text-xs">
+      <dl className="mt-2 space-y-2 text-xs">
         {rows.map(([name, value]) => (
-          <div key={name} className="flex justify-between gap-3">
-            <dt className="shrink-0 text-[#8A94A6]">{name}</dt>
-            <dd className="num text-right">{value}</dd>
-          </div>
+          waiting ? (
+            <div key={name}>
+              <dt className="text-[#8A94A6]">{name}</dt>
+              <dd className="num mt-0.5 text-[#F3F6FA]">{value}</dd>
+            </div>
+          ) : (
+            <div key={name} className="flex justify-between gap-3">
+              <dt className="text-[#8A94A6]">{name}</dt>
+              <dd className="num shrink-0">{value}</dd>
+            </div>
+          )
         ))}
       </dl>
       {waiting ? (

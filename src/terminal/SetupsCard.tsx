@@ -124,17 +124,17 @@ function SetupRow({ row, active, onOpen, practice }: { row: RankedSetup; active:
         <span className="text-[11px] text-[#8A94A6]">{practice ? 'practice' : NAME[row.call.rule]} · {CHART[row.call.rule]}</span>
         <span className={`ml-auto font-semibold ${row.status === 'NOW' && !practice ? 'text-[#00F5A0]' : row.status === 'NOW' || row.status === 'COME BACK' || row.status === 'WAITING' ? 'text-[#FFB800]' : 'text-[#8A94A6]'}`}>{statusText(row.call, row.status)}</span>
       </span>
-      <span className="num mt-0.5 flex justify-between gap-2 text-[11px] text-[#8A94A6]">
+      <span className="num mt-0.5 block text-[11px] text-[#8A94A6]">
         {waiting ? (
           <>
-            <span className="truncate">{row.call.waitingFor}</span>
-            <span>tap for {CHART[row.call.rule]}</span>
+            <span className="block">{row.call.waitingFor}</span>
+            <span className="mt-0.5 block">Tap to open the {CHART[row.call.rule]} chart</span>
           </>
         ) : (
-          <>
+          <span className="flex justify-between gap-2">
             <span>Zone {formatPrice(row.sym, row.call.zone[0])}–{formatPrice(row.sym, row.call.zone[1])}</span>
             <span>{row.away === 0 ? 'in zone' : Number.isFinite(row.away) ? `${row.away.toFixed(1)}% ${row.up ? 'above' : 'below'} price` : ''}</span>
-          </>
+          </span>
         )}
       </span>
     </button>
