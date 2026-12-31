@@ -1,13 +1,13 @@
 import { px } from '../core/math'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { BrainCircuit, CandlestickChart, Radar, Settings as SettingsIcon, SlidersHorizontal, Wallet, ArrowLeftRight } from 'lucide-react'
-import type { Candle, Sym } from '../core/events'
+import type { Sym } from '../core/events'
 import { classifyRegime } from '../core/regime'
 import { buildLevels, estimatedLiquidationLadder } from '../core/levels'
 import { evaluateGates, type GateResult } from '../core/gates'
 import { runCouncil, type AgentVerdict } from '../core/council'
 import { govern, liquidationPrice } from '../core/governor'
-import { buildSetup, classifyEntry, entryBlock, refreshLockedSetup, type LiveEntryStatus, type SetupRecord } from '../core/setup'
+import { buildSetup, classifyEntry, refreshLockedSetup, type SetupRecord } from '../core/setup'
 import {
   closePaper,
   loadBook,
@@ -25,17 +25,15 @@ import { TIMEFRAME_MS, candlesAreStale, formatPrice } from '../venues/tfguard'
 import { readCache, writeCache } from '../venues/cache'
 import { applyCandle, applyTrade, mergeCandles, startStreams } from '../venues/stream'
 import { ChartPane, type OverlayFlags } from './ChartPane'
-import { BlackBoxCard, headline, isTouching } from './BlackBoxCard'
-import { CallCard, callStatus, sideWord, statusText } from './CallCard'
-import { SetupsCard, isFresh, rankSetups, type CallKey, type Calls, type CoinCall } from './SetupsCard'
-import { RULES, leverageCheck, type RuleId } from '../core/call'
-import { guardMessage, MoneyGuardCard } from './MoneyGuardCard'
-import { currentBox, type BlackBox, type BoxOutcome } from '../core/blackbox'
+import { CallCard } from './CallCard'
+import { TradesCard } from './TradesCard'
+import { activeTrades, isFresh, sideWord, stepFor, stepText, type CallKey, type Calls, type CoinCall } from '../core/steps'
+import { RULES, type RuleId } from '../core/call'
 import { ErrorBoundary } from '../components/ErrorBoundary'
-import { compoundPlan, loadHeadlines, macroRadar, runBots, type BotReport, type NewsHeadline } from '../core/intel'
+import { loadHeadlines, macroRadar, type NewsHeadline } from '../core/intel'
 import { biasGauge, buildOverlayModel, nearest, timeframeBias } from '../core/overlays'
-import { newsBias, runDualBrain, type DualBrainResult } from '../core/brains'
-import { compoundingImpact, SCALE_RULE, sprintProgress, winStreak } from '../core/sprint'
+import { newsBias, runDualBrain } from '../core/brains'
+import { sprintProgress } from '../core/sprint'
 import { loadLlmKeys, runLiveAudit, saveLlmKeys, type LlmAudit } from '../core/llmAudit'
 
 const SYMS: Sym[] = ['BTC', 'ETH', 'SOL', 'XAU', 'BNB', 'XRP', 'ADA', 'DOGE', 'AVAX', 'LINK', 'DOT']
@@ -43,15 +41,15 @@ const SYMS: Sym[] = ['BTC', 'ETH', 'SOL', 'XAU', 'BNB', 'XRP', 'ADA', 'DOGE', 'A
 const SCANNED: Sym[] = ['BTC', 'ETH', 'SOL', 'XAU']
 /** Coins the Final answer rule was tested on. Gold has too little history. */
 const COINS: Sym[] = SYMS.filter((id) => id !== 'XAU')
-const CALLS_KEY = 'jimmy.calls.v4'
+const CALLS_KEY = 'jimmy.calls.v5'
 /** Every coin with every rule. */
-const JOBS: { sym: Sym; rule: RuleId }[] = (['scalp', 'fast', 'slow'] as const).flatMap((rule) => SYMS.map((id) => ({ sym: id, rule })))
+const JOBS: { sym: Sym; rule: RuleId }[] = (['fast', 'slow'] as const).flatMap((rule) => SYMS.map((id) => ({ sym: id, rule })))
 
 /** Answers are kept until the next candle, so opening the app again does not load years of prices again. */
 function loadCalls(): Calls {
   try {
     const saved = JSON.parse(localStorage.getItem(CALLS_KEY) || '{}') as Calls
-    return Object.fromEntries(Object.entries(saved).filter(([, row]) => row?.call && row.test && Array.isArray(row.fills) && Date.now() < row.call.decidedAt + RULES[row.call.rule].step))
+    return Object.fromEntries(Object.entries(saved).filter(([, row]) => row?.call && row.test && Array.isArray(row.fills) && Array.isArray(row.log) && Date.now() < row.call.decidedAt + RULES[row.call.rule].step))
   } catch {
     return {}
   }
@@ -65,14 +63,13 @@ const TFS: { id: Timeframe; label: string }[] = [
   { id: '1d', label: '1D' },
 ]
 const MOBILE_TABS = ['Chart', 'Signals', 'Trade', 'Positions', 'AI Brain'] as const
-const DESK_TABS = ['Positions', 'Signals Scanner', 'Backtest Lab', 'History', 'AI Council'] as const
+const TAB_NAMES: Partial<Record<(typeof MOBILE_TABS)[number], string>> = { Signals: 'All trades', Trade: 'Paper ticket' }
+const DESK_TABS = ['Positions', 'Backtest Lab', 'History', 'AI Council'] as const
 
 interface Settings {
   riskPct: number
   /** The person set the risk. Without this the current default is used, not an older, higher one. */
   riskChosen?: boolean
-  /** Leverage the plans are checked against. */
-  leverage: number
   maxLev: number
   dailyLock: number
   alerts: boolean
@@ -84,12 +81,16 @@ interface Settings {
   sprint: boolean
 }
 
-const DEFAULT_SETTINGS: Settings = { riskPct: 0.1, leverage: 60, maxLev: 50, dailyLock: -2, alerts: true, chime: true, gateway: '', riskGuard: true, guard: true, challenge: false, sprint: false }
+/** The app does not go higher. At high leverage the exchange closes a trade before its stop can. */
+const MAX_LEVERAGE = 5
+const DEFAULT_SETTINGS: Settings = { riskPct: 0.1, maxLev: MAX_LEVERAGE, dailyLock: -2, alerts: true, chime: true, gateway: '', riskGuard: true, guard: true, challenge: false, sprint: false }
 
 function loadSettings(): Settings {
   try {
     const saved = { ...DEFAULT_SETTINGS, ...(JSON.parse(localStorage.getItem('jimmy.settings') || '{}') as Partial<Settings>) }
-    return !saved.riskChosen ? { ...saved, riskPct: DEFAULT_SETTINGS.riskPct } : saved
+    // The guard, the leverage cap and the end of Sprint mode hold for settings saved by older versions too.
+    const safe = { ...saved, guard: true, riskGuard: true, sprint: false, challenge: false, maxLev: Math.max(1, Math.min(MAX_LEVERAGE, saved.maxLev)) }
+    return !saved.riskChosen ? { ...safe, riskPct: DEFAULT_SETTINGS.riskPct } : safe
   } catch {
     return DEFAULT_SETTINGS
   }
@@ -118,14 +119,12 @@ export default function TerminalApp() {
   const [error, setError] = useState('')
   const [setup, setSetup] = useState<SetupRecord | null>(null)
   const [selectedSetupId, setSelectedSetupId] = useState('')
-  const [showAllSetups, setShowAllSetups] = useState(false)
-  const [setupHistory, setSetupHistory] = useState<SetupRecord[]>([])
-  const entryStatusRef = useRef<Record<string, LiveEntryStatus>>({})
+  const [showAllSetups] = useState(false)
   const [mobileTab, setMobileTab] = useState<(typeof MOBILE_TABS)[number]>('Chart')
-  const [deskTab, setDeskTab] = useState<(typeof DESK_TABS)[number]>('Signals Scanner')
+  const [deskTab, setDeskTab] = useState<(typeof DESK_TABS)[number]>('Positions')
   const [posView, setPosView] = useState<'Open' | 'History' | 'Performance'>('Open')
   const [tests, setTests] = useState<Record<string, { setups: RuleTest; box: RuleTest }>>({})
-  const [testFailed, setTestFailed] = useState('')
+  const [, setTestFailed] = useState('')
   const [testRun, setTestRun] = useState(0)
   const wf = tests[`${sym}:${tf}`]?.setups ?? null
   const [book, setBook] = useState<PaperBook>(() => loadBook())
@@ -143,13 +142,13 @@ export default function TerminalApp() {
   const [indicatorsOpen, setIndicatorsOpen] = useState(false)
   const [marketOpen, setMarketOpen] = useState(false)
   const [chartExpanded, setChartExpanded] = useState(false)
-  const [setupEpoch, setSetupEpoch] = useState(0)
+  const [setupEpoch] = useState(0)
   const [toast, setToast] = useState('')
   const [llmKeys, setLlmKeys] = useState(() => loadLlmKeys())
   const [audit, setAudit] = useState<LlmAudit | null>(null)
   const [auditBusy, setAuditBusy] = useState(false)
   const [ticketSide, setTicketSide] = useState<'LONG' | 'SHORT'>('LONG')
-  const [ticketLev, setTicketLev] = useState(12)
+  const [ticketLev, setTicketLev] = useState(2)
   const [ticketRisk, setTicketRisk] = useState(0.1)
   const [ticketEntry, setTicketEntry] = useState('')
   const [ticketSl, setTicketSl] = useState('')
@@ -164,18 +163,8 @@ export default function TerminalApp() {
   const lockRef = useRef<{ key: string; setup: SetupRecord; endedBar?: number } | null>(null)
   const alertedRef = useRef<Record<string, number>>({})
   const toastTimer = useRef(0)
-  const guardRef = useRef<(rule: 'setups' | 'box', forSym: Sym, forTf: Timeframe) => string>(() => 'Not tested yet')
   const timingRef = useRef<SetupRecord['timing'] | ''>('')
   const [news, setNews] = useState<NewsHeadline[]>([])
-  const [bots, setBots] = useState<BotReport[]>([])
-  const [botAuto, setBotAuto] = useState<Record<string, boolean>>(() => {
-    try {
-      return JSON.parse(localStorage.getItem('jimmy.bots') || '{}') as Record<string, boolean>
-    } catch {
-      return {}
-    }
-  })
-  const botFired = useRef<Record<string, number>>({})
   const [wide, setWide] = useState(() => window.innerWidth >= 1024)
   const snapRef = useRef<VenueSnapshot | null>(snap)
   snapRef.current = snap
@@ -505,7 +494,6 @@ export default function TerminalApp() {
   }, [sym, tf, book.equity, book.locked, settings, wf, news])
 
   // Changes when a candle closes, not on every trade.
-  const barKey = snap?.candles.length ? `${snap.sym}:${snap.tf}:${snap.candles[0]!.time}:${snap.candles.length}:${snap.candles.at(-1)!.time}` : ''
 
   // Every rule is tested on past candles of this exact market and timeframe before it may be used.
   useEffect(() => {
@@ -675,43 +663,12 @@ export default function TerminalApp() {
   }, [sym, tf, setupEpoch])
 
   useEffect(() => {
-    if (!setup) return
-    const previous = timingRef.current
-    timingRef.current = setup.timing
-    if (previous === 'WAIT' && setup.timing === 'ACTIVE') {
-      alertOnce(`${setup.id}:open`, `Entry open: ${setup.sym} ${setup.side} at ${px(setup.entry, 2)}`, settings.chime, guardRef.current('setups', setup.sym, setup.tf))
-    }
-    if (setup.timing === 'INVALIDATED' && previous && previous !== 'INVALIDATED') {
-      alertOnce(`${setup.id}:invalid`, `Setup ended: ${setup.sym} broke ${px(setup.sl, 2)} before entry`, false)
-    }
-  }, [setup, settings.chime])
-
-  useEffect(() => {
     setScanner((rows) => rows.map((row) => {
       const mark = row.sym === sym && snap?.last ? snap.last : quotes.find((q) => q.sym === row.sym)?.last
       if (!mark) return row
       return refreshLockedSetup(row, mark, Math.abs(row.entry - row.sl), row.governor, Date.now(), TIMEFRAME_MS[row.tf] ?? 900_000)
     }))
   }, [snap?.last, quotes, sym])
-
-  useEffect(() => {
-    const finished: SetupRecord[] = []
-    for (const row of scanner) {
-      const mark = row.sym === sym && snap?.last ? snap.last : quotes.find((q) => q.sym === row.sym)?.last
-      if (!mark) continue
-      const pos = book.positions.find((p) => p.sym === row.sym) ?? null
-      const view = classifyEntry(row, mark, pos)
-      const previous = entryStatusRef.current[row.id]
-      if (previous && previous !== 'ENTRY OPEN' && view.status === 'ENTRY OPEN') {
-        alertOnce(`${row.id}:open`, `Entry open: ${row.sym} ${row.side} at ${px(row.entryZone[0], 2)}–${px(row.entryZone[1], 2)}`, settings.chime, guardRef.current('setups', row.sym, row.tf))
-      }
-      entryStatusRef.current[row.id] = view.status
-      if (view.finished) finished.push(row)
-    }
-    if (finished.length) {
-      setSetupHistory((rows) => [...finished, ...rows.filter((row) => !finished.some((item) => item.id === row.id))].slice(0, 6))
-    }
-  }, [scanner, snap?.last, quotes, sym, book.positions, settings.chime])
 
   useEffect(() => {
     const onResize = () => setWide(window.innerWidth >= 1024)
@@ -761,24 +718,6 @@ export default function TerminalApp() {
   }, [])
 
   useEffect(() => {
-    if (!snap?.candles.length) return
-    setBots(runBots(snap.candles, snap.funding))
-  }, [barKey, snap?.funding])
-
-  useEffect(() => {
-    if (!snap || book.locked) return
-    for (const bot of bots) {
-      if (guardBlock('setups', sym, tf)) continue
-      if (!botAuto[bot.id] || bot.stage === 'Quarantined' || bot.signal === 'FLAT' || !setup) continue
-      if (bot.signal !== setup.side || setup.status !== 'ARMED') continue
-      const last = botFired.current[bot.id] ?? 0
-      if (Date.now() - last < 15 * 60_000) continue
-      botFired.current[bot.id] = Date.now()
-      openFromSetup(setup, snap.last)
-    }
-  }, [bots, botAuto, setup, snap, book.locked])
-
-  useEffect(() => {
     if (!snap) return
     setBook((prev) => {
       const next = markBook(prev, { [snap.sym]: snap.last }, setup?.regime ?? '')
@@ -821,35 +760,6 @@ export default function TerminalApp() {
   const quote = (id: Sym) => {
     const q = quotes.find((row) => row.sym === id)
     return { last: id === sym && snap ? snap.last : q?.last, change: id === sym && snap ? snap.changePct : q?.changePct }
-  }
-
-  const openFromSetup = (row: SetupRecord, mark: number) => {
-    const blocked = guardBlock('setups', row.sym, row.tf ?? tf)
-    if (blocked) {
-      flash(blocked)
-      return
-    }
-    if (book.locked || !row.governor || row.governor.action === 'VETO' || row.status === 'VETO' || row.timing !== 'ACTIVE') {
-      flash(book.locked ? 'Trading is locked' : row.timing === 'INVALIDATED' ? 'INVALIDATED — stop broke before entry' : row.timing === 'WAIT' ? entryBlock(row) || `WAIT FOR ENTRY — trigger ${px(row.entryZone[0], 2)}–${px(row.entryZone[1], 2)}` : 'Setup is not executable')
-      return
-    }
-    persist(
-      openPaper(book, {
-        id: `${row.id}_${Date.now()}`,
-        sym: row.sym,
-        side: row.side,
-        entry: mark,
-        qty: row.governor.qty,
-        leverage: row.governor.leverage,
-        sl: row.sl,
-        tps: row.tps,
-        openedAt: Date.now(),
-        riskUsd: row.governor.maxLossUsd,
-      }),
-    )
-    flash(`Paper ${row.side} opened`)
-    setMobileTab('Positions')
-    setDeskTab('Positions')
   }
 
   const openTicket = () => {
@@ -901,54 +811,12 @@ export default function TerminalApp() {
 
   const runBacktest = () => setTestRun((n) => n + 1)
 
-  const latestBox = useMemo(() => {
-    if (!snap || snap.sym !== sym || snap.tf !== tf || candlesAreStale(snap.candles, tf)) return null
-    return currentBox(snap.candles.slice(0, -1))
-  }, [barKey, sym, tf])
-
   const pause = settings.guard ? pauseReason(book.history, book.startEquity) : ''
-  /** Why Money Guard will not open a trade from this rule. Empty when it may. */
-  const guardBlock = (rule: 'setups' | 'box', forSym: Sym, forTf: Timeframe): string => {
-    if (!settings.guard) return ''
-    if (pause) return pause
-    const test = tests[`${forSym}:${forTf}`]?.[rule] ?? null
-    if (test?.verdict === 'PROVEN') return ''
-    return `Money Guard: ${guardMessage(rule === 'box' ? 'Black Box taps' : 'Setups', test)}`
-  }
-  guardRef.current = guardBlock
-
-  // Alert on the live touch, not when the candle closes later.
-  useEffect(() => {
-    const box = latestBox?.box
-    if (!box || latestBox?.outcome !== 'WAITING' || !snap?.live || snap.sym !== sym) return
-    const tapped = box.state === 'BUY' ? snap.last <= box.entry && snap.last > box.stop : snap.last >= box.entry && snap.last < box.stop
-    if (tapped) alertOnce(`box:${sym}:${tf}:${box.id}`, `Black Box ${box.state} tap (now active): ${sym} ${tf} at ${formatPrice(sym, box.entry)}`, settings.chime, guardRef.current('box', sym, tf))
-  }, [latestBox, snap?.last, snap?.live])
 
   const goTo = (tab: (typeof MOBILE_TABS)[number]) => {
     setMobileTab(tab)
     window.scrollTo({ top: 0 })
   }
-  const boxCard = (
-    <BlackBoxCard
-      sym={sym}
-      tf={tf}
-      box={latestBox?.box ?? null}
-      outcome={latestBox?.outcome ?? 'WAITING'}
-      mark={snap?.sym === sym ? snap.last : undefined}
-      test={tests[`${sym}:${tf}`]?.box ?? null}
-      failed={testFailed === `${sym}:${tf}`}
-      blocked={guardBlock('box', sym, tf)}
-      onUse={(box) => {
-        setTicketSide(box.state === 'BUY' ? 'LONG' : 'SHORT')
-        setTicketEntry(formatPrice(sym, snap?.last ?? box.entry))
-        setTicketSl(formatPrice(sym, box.stop))
-        setTicketTp(formatPrice(sym, box.target))
-        goTo('Trade')
-      }}
-    />
-  )
-
   const [calls, setCalls] = useState<Calls>(loadCalls)
   const [callFailed, setCallFailed] = useState<Partial<Record<CallKey, boolean>>>({})
   const callsRef = useRef(calls)
@@ -968,15 +836,6 @@ export default function TerminalApp() {
       retryAt[key] = Date.now() + 60_000
       if (!dead) setCallFailed((prev) => ({ ...prev, [key]: true }))
     }
-    const trends: Partial<Record<Sym, { until: number; rows: Promise<Candle[]> }>> = {}
-    const trendOf = (id: Sym) => {
-      const kept = trends[id]
-      if (kept && Date.now() < kept.until) return kept.rows
-      const rows = loadHistory(id, '4h', 1)
-      trends[id] = { until: Date.now() - (Date.now() % RULES.slow.step) + RULES.slow.step, rows }
-      rows.catch(() => delete trends[id])
-      return rows
-    }
     // The coin on screen goes first, and two load at a time.
     const next = () => {
       if (dead) return
@@ -989,16 +848,13 @@ export default function TerminalApp() {
         missing = true
         if (busy.size >= 2 || busy.has(key) || Date.now() < (retryAt[key] ?? 0)) continue
         busy.add(key)
-        const candles = loadHistory(job.sym, rule.id === 'scalp' ? '15m' : rule.id === 'fast' ? '1h' : '4h', rule.pages)
-        // Scalps need the 4-hour trend, which 15-minute candles do not reach back far enough to show.
-        const trend = rule.id === 'scalp' ? trendOf(job.sym) : undefined
-        Promise.all([candles, trend]).then(([rows, big]) => !dead && worker.postMessage({ ...job, candles: rows, trend: big })).catch(() => {
+        loadHistory(job.sym, rule.id === 'fast' ? '1h' : '4h', rule.pages).then((candles) => !dead && worker.postMessage({ ...job, candles })).catch(() => {
           fail(key)
           next()
         })
       }
-      // Look again just after the next 15-minute candle closes, or sooner if something is still missing.
-      timer = window.setTimeout(next, missing ? 15_000 : RULES.scalp.step - (Date.now() % RULES.scalp.step) + 4000)
+      // Look again just after the next 1-hour candle closes, or sooner if something is still missing.
+      timer = window.setTimeout(next, missing ? 15_000 : RULES.fast.step - (Date.now() % RULES.fast.step) + 4000)
     }
     worker.onmessage = (ev: MessageEvent<{ sym: Sym; rule: RuleId } & CoinCall>) => {
       if (dead) return
@@ -1030,28 +886,24 @@ export default function TerminalApp() {
     }
   }, [])
 
-  const allSetups = rankSetups(SYMS, calls, marks, pause, settings.guard)
-  // Each kind of trade has its own charts: scalps up to 15m, fast trades on 1H and 4H, big trades on 1D.
-  const ruleId: RuleId = tf === '1d' ? 'slow' : tf === '1h' || tf === '4h' ? 'fast' : 'scalp'
-  const setups = allSetups.filter((row) => row.call.rule === ruleId)
-  const rawCall = calls[`${sym}:${ruleId}`]?.call ?? null
+  // Big trades belong to the 1D chart, fast trades to every smaller one.
+  const ruleId: RuleId = tf === '1d' ? 'slow' : 'fast'
+  const callRow = calls[`${sym}:${ruleId}`]
   // An answer more than one candle old is not an answer.
-  const freshCall = rawCall && isFresh(rawCall) ? rawCall : null
-  const callTest = calls[`${sym}:${ruleId}`]?.test ?? null
+  const freshCall = callRow?.call && isFresh(callRow.call) ? callRow.call : null
   const callLive = snap?.sym === sym ? snap.last : undefined
-  const callNow = freshCall ? callStatus(freshCall, callTest, pause, settings.guard, callLive) : null
-  const openSetups = allSetups.filter((row) => row.status === 'NOW' && row.call.rule !== 'scalp')
-  const openKey = openSetups.map((row) => `${row.sym}:${row.call.rule}:${row.call.since}`).join()
+  const { step } = stepFor(callRow, pause, callLive)
+  const entries = activeTrades(SYMS, calls, marks, pause).filter((row) => row.step === 'ENTER')
+  const entryKey = entries.map((row) => `${row.sym}:${row.rule}:${row.call.since}`).join()
   const announced = useRef(new Set<string>())
   useEffect(() => {
-    if (!settings.guard) return
-    for (const row of openSetups) {
-      const key = `${row.sym}:${row.call.rule}:${row.call.since}`
+    for (const row of entries) {
+      const key = `${row.sym}:${row.rule}:${row.call.since}`
       if (announced.current.has(key)) continue
       announced.current.add(key)
-      alertOnce(`call:${key}`, `Setup open: ${row.sym} ${sideWord(row.call.side)}, ${row.call.rule === 'slow' ? 'big trade on 1D' : 'fast trade'}`, settings.chime)
+      alertOnce(`call:${key}`, `Paper entry: ${row.sym} ${sideWord(row.call.side)}, ${row.rule === 'slow' ? 'big trade on 1D' : 'fast trade'}`, settings.chime)
     }
-  }, [openKey, settings.guard])
+  }, [entryKey])
 
   // Stops and targets are watched on every coin with a paper trade, not only the one on screen.
   useEffect(() => {
@@ -1066,34 +918,34 @@ export default function TerminalApp() {
   useEffect(() => {
     let next = book
     for (const pos of book.positions) {
-      const call = pos.trail ? calls[`${pos.sym}:${pos.trail === true ? 'slow' : pos.trail}`]?.call : null
+      const call = pos.trail ? calls[`${pos.sym}:${pos.trail === 'fast' ? 'fast' : 'slow'}`]?.call : null
       const mark = marks[pos.sym]
       if (!call || !mark || call.decidedAt <= pos.openedAt) continue
-      const over = call.rule === 'scalp' ? call.decidedAt - pos.openedAt >= RULES.scalp.maxHold! * RULES.scalp.step : pos.side === 'LONG' ? call.close < call.channel[0] : call.close > call.channel[1]
+      const over = pos.side === 'LONG' ? call.close < call.channel[0] : call.close > call.channel[1]
       if (over) next = closePaper(next, pos.id, mark, 'TREND EXIT', '')
     }
     if (next !== book) persist(next)
   }, [calls, book, quotes])
 
-  const planSpec = freshCall && callLive && callNow !== 'STOPPED OUT' && callNow !== 'TOO LATE'
-    ? { side: freshCall.side, zone: freshCall.zone, stop: freshCall.stop, target: freshCall.target, price: callLive, active: callNow === 'NOW' && ruleId !== 'scalp', targetName: ruleId === 'scalp' ? 'TARGET' : 'BIG TARGET', first: freshCall.first }
+  // Nothing is drawn while there is nothing to do.
+  const planSpec = freshCall && callLive && (step === 'ENTER' || step === 'HOLD')
+    ? { side: freshCall.side, zone: freshCall.zone, entry: freshCall.entry, stop: freshCall.stop, target: freshCall.target, price: callLive, entering: step === 'ENTER' }
     : null
 
-  const setupsCard = (
-    <SetupsCard
-      rows={setups}
-      loading={JOBS.filter((job) => job.rule === ruleId && !calls[`${job.sym}:${job.rule}`]).length}
+  const tradesCard = (
+    <TradesCard
+      syms={SYMS}
       coins={COINS}
       calls={calls}
-      sym={sym}
-      rule={ruleId}
+      marks={marks}
+      pause={pause}
       riskPct={settings.riskPct}
       onRisk={(riskPct) => {
         setSettings((prev) => ({ ...prev, riskPct, riskChosen: true }))
         setTicketRisk(riskPct)
       }}
-      onOpen={(id) => {
-        switchMarket(id)
+      onOpen={(id, rule) => {
+        switchMarket(id, rule === 'slow' ? '1d' : '1h')
         goTo('Chart')
       }}
     />
@@ -1102,18 +954,13 @@ export default function TerminalApp() {
   const callCard = (
     <CallCard
       sym={sym}
-      call={freshCall}
-      test={callTest}
+      row={callRow}
       failed={Boolean(callFailed[`${sym}:${ruleId}`])}
       rule={ruleId}
       pause={pause}
-      guardOn={settings.guard}
       mark={callLive}
-      riskPct={settings.riskPct}
-      leverage={settings.leverage}
-      onLeverage={(leverage) => setSettings((prev) => ({ ...prev, leverage }))}
       onUse={(call) => {
-        setTicketLev(Math.min(settings.leverage, settings.maxLev, leverageCheck(sym, settings.leverage, call.side, call.entry, call.stop).safe))
+        setTicketLev(Math.min(2, settings.maxLev))
         setTicketRisk(settings.riskPct)
         setTicketSide(call.side)
         setTicketEntry(formatPrice(sym, snap?.last ?? call.entry))
@@ -1124,52 +971,11 @@ export default function TerminalApp() {
     />
   )
 
-  const guardCard = (
-    <MoneyGuardCard
-      sym={sym}
-      tf={tf}
-      setups={tests[`${sym}:${tf}`]?.setups ?? null}
-      box={tests[`${sym}:${tf}`]?.box ?? null}
-      failed={testFailed === `${sym}:${tf}`}
-      pause={pause}
-      on={settings.guard}
-      onToggle={() => setSettings((prev) => ({ ...prev, guard: !prev.guard }))}
-    />
-  )
-
-  const signals = SCANNED.map((id) => scanner.find((row) => row.sym === id)).filter((row): row is SetupRecord => Boolean(row))
   const chartSetup = (() => {
     const selected = selectedSetupId ? scanner.find((row) => row.id === selectedSetupId && row.sym === sym && row.tf === tf) : null
     const candidate = selected || setup
     return candidate && candidate.sym === sym && candidate.tf === tf && !['INVALIDATED', 'CLOSED', 'EXPIRED'].includes(candidate.state) ? candidate : null
   })()
-  const markFor = (id: Sym) => (id === sym && snap ? snap.last : quotes.find((row) => row.sym === id)?.last)
-  const activeRows = signals.filter((row) => {
-    const mark = markFor(row.sym)
-    if (!mark) return true
-    return !classifyEntry(row, mark, book.positions.find((p) => p.sym === row.sym) ?? null).finished
-  })
-  const openActivePanel = (row: SetupRecord) => {
-    switchMarket(row.sym, row.tf)
-    // Lock the tapped setup in, so the chart shows these levels and not a freshly built one.
-    lockRef.current = { key: `${row.sym}:${row.tf}:${setupEpoch}`, setup: row }
-    setSelectedSetupId(row.id)
-    setSetup(row)
-    goTo('Chart')
-  }
-  const activePanel = (
-    <ActiveSetupsPanel
-      rows={activeRows}
-      history={setupHistory}
-      selectedId={selectedSetupId || chartSetup?.id || ''}
-      showAll={showAllSetups}
-      onShowAll={setShowAllSetups}
-      markFor={markFor}
-      lockFor={(row) => guardBlock('setups', row.sym, row.tf ?? tf)}
-      positions={book.positions}
-      onPick={openActivePanel}
-    />
-  )
   const chartBlock = (
     <div className={`glass min-w-0 overflow-hidden ${chartExpanded ? 'fixed inset-x-0 top-0 z-50 h-dvh pb-[env(safe-area-inset-bottom)] lg:relative lg:z-auto' : 'relative h-[50dvh] min-h-[340px] rounded-2xl'} lg:h-[calc(100dvh-280px)] lg:min-h-[420px]`}>
       {snap?.sym === sym && snap.candles.length && snap.tf === tf && candlesMatchTimeframe(snap.candles, tf) ? (
@@ -1189,9 +995,8 @@ export default function TerminalApp() {
           funding={snap.fundingHist.length ? snap.fundingHist : [{ time: snap.candles.at(-1)!.time, value: snap.funding }]}
           overlays={overlays}
           plan={planSpec}
-          planStatus={freshCall && callNow ? (callNow === 'NOW' ? `${statusText(freshCall, callNow)} · in zone` : `${sideWord(freshCall.side)} · ${statusText(freshCall, callNow)}`) : ''}
-          // A box for the other side would argue with the plan, so its text is left out.
-          boxStatus={latestBox && (!freshCall || (latestBox.box.state === 'BUY') === (freshCall.side === 'LONG')) ? boxStatusText(latestBox, snap.last, Boolean(guardBlock('box', sym, tf))) : ''}
+          planStatus={freshCall ? (step === 'NOTHING' || step === 'EXIT' ? (step === 'EXIT' ? 'EXIT' : 'DO NOTHING') : stepText(step, freshCall.side)) : ''}
+          boxStatus=""
         />
         </ErrorBoundary>
       ) : (
@@ -1274,50 +1079,33 @@ export default function TerminalApp() {
             {indicatorsOpen ? <IndicatorSheet overlays={overlays} setOverlays={setOverlays} showSub={showSub} setShowSub={setShowSub} /> : null}
             {chartBlock}
             {callCard}
-            {setupsCard}
-            {guardCard}
-            {boxCard}
-            {activePanel}
+            {tradesCard}
             <PulseHud pulse={pulse} last={snap?.last} />
             <LiqHeatmap last={snap?.last} ladder={ladder} />
-            <ModeToggle sprint={settings.sprint} onChange={(sprint) => { setSettings((prev) => ({ ...prev, sprint })); setSetupEpoch((n) => n + 1) }} />
-            <SignalSummary locked={setup ? guardBlock('setups', setup.sym, setup.tf ?? tf) : ''} setup={setup} snap={snap} equity={equity} sprint={settings.sprint} onRefresh={() => setSetupEpoch((n) => n + 1)} onTrade={() => setup && snap && openFromSetup(setup, snap.last)} />
           </div>
         )}
         {mobileTab === 'Signals' && (
           <div className="space-y-3">
-            {setupsCard}
-            <h2 className="pt-1 text-sm font-semibold">Ideas from single charts</h2>
-            {signals.map((row) => (
-              <SignalCard key={row.id} locked={guardBlock('setups', row.sym, row.tf ?? tf)} row={row} quote={quote(row.sym)} wf={tests[`${row.sym}:${row.tf}`]?.setups ?? null} equity={equity} sprint={settings.sprint} onChart={() => openActivePanel(row)} onTrade={() => openFromSetup(row, quote(row.sym).last ?? row.entry)} />
-            ))}
-            {!signals.length ? <p className="text-sm text-[#8A94A6]">Scanning markets…</p> : null}
+            {tradesCard}
           </div>
         )}
         {mobileTab === 'Trade' && (
           <div className="space-y-3">
-            <ModeToggle sprint={settings.sprint} onChange={(sprint) => { setSettings((prev) => ({ ...prev, sprint })); setSetupEpoch((n) => n + 1) }} />
             <TradeTicket side={ticketSide} setSide={setTicketSide} lev={ticketLev} setLev={setTicketLev} risk={ticketRisk} setRisk={setTicketRisk} entry={ticketEntry} setEntry={setTicketEntry} sl={ticketSl} setSl={setTicketSl} tp={ticketTp} setTp={setTicketTp} setup={setup} equity={book.equity} maxLev={settings.maxLev} riskGuard={settings.riskGuard} liveMark={snap ? formatPrice(sym, snap.last) : '—'} onOpen={openTicket} />
-            {setup ? <SprintImpact setup={setup} equity={equity} /> : null}
             <BookPanel snap={snap} ladder={ladder} />
           </div>
         )}
         {mobileTab === 'Positions' && (
           <div className="space-y-3">
-            <ModeToggle sprint={settings.sprint} onChange={(sprint) => { setSettings((prev) => ({ ...prev, sprint })); setSetupEpoch((n) => n + 1) }} />
-            <SprintTracker equity={equity} history={book.history} winRate={wf?.winRate ?? 0} payoff={wf?.payoff ?? 0} riskPct={settings.riskPct} leverage={setup?.governor?.leverage ?? 5} />
             <PositionsPanel book={book} equity={equity} openPnl={openPnl} winRate={winRate} marks={marks} view={posView} setView={setPosView} onKill={killAll} onUnlock={() => persist({ ...book, locked: false })} onClose={(id) => persist(closePaper(book, id, marks[book.positions.find((p) => p.id === id)?.sym ?? sym] ?? 0, 'MANUAL', setup?.regime ?? ''))} onBe={(id) => persist(moveStopToBe(book, id))} />
-            <CompoundCard start={100} winRate={wf?.winRate ?? 0} payoff={wf?.payoff ?? 0} riskPct={settings.riskPct} leverage={setup?.governor?.leverage ?? 5} equity={equity} />
           </div>
         )}
         {mobileTab === 'AI Brain' && (
           <div className="space-y-3">
-            <ModeToggle sprint={settings.sprint} onChange={(sprint) => { setSettings((prev) => ({ ...prev, sprint })); setSetupEpoch((n) => n + 1) }} />
+            <p className="text-xs text-[#8A94A6]">Background reading only. The instruction on the Chart tab is the one that counts.</p>
             <DualBrainCenter setup={setup} council={derived?.council ?? []} audit={audit} busy={auditBusy} equity={equity} sprint={settings.sprint} onAudit={() => void runAudit()} />
             <BrainPanel council={derived?.council ?? []} gates={derived?.gates ?? []} setup={setup} wf={wf} onRun={runBacktest} />
             <NewsPanel news={news} />
-            <BotPanel bots={bots} auto={botAuto} onToggle={(id) => setBotAuto((prev) => { const next = { ...prev, [id]: !prev[id] }; localStorage.setItem('jimmy.bots', JSON.stringify(next)); return next })} />
-            <CompoundCard start={100} winRate={wf?.winRate ?? 0} payoff={wf?.payoff ?? 0} riskPct={settings.riskPct} leverage={setup?.governor?.leverage ?? 5} equity={equity} />
           </div>
         )}
       </div> : null}
@@ -1343,8 +1131,7 @@ export default function TerminalApp() {
                 <button key={tab} onClick={() => setDeskTab(tab)} className={`rounded-full px-3 py-1 text-xs ${deskTab === tab ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'text-[#8A94A6]'}`}>{tab}</button>
               ))}
             </div>
-            {deskTab === 'Positions' && <div className="space-y-3"><SprintTracker equity={equity} history={book.history} winRate={wf?.winRate ?? 0} payoff={wf?.payoff ?? 0} riskPct={settings.riskPct} leverage={setup?.governor?.leverage ?? 5} /><PositionsPanel book={book} equity={equity} openPnl={openPnl} winRate={winRate} marks={marks} view={posView} setView={setPosView} onKill={killAll} onUnlock={() => persist({ ...book, locked: false })} onClose={(id) => persist(closePaper(book, id, marks[book.positions.find((p) => p.id === id)?.sym ?? sym] ?? 0, 'MANUAL', setup?.regime ?? ''))} onBe={(id) => persist(moveStopToBe(book, id))} /></div>}
-            {deskTab === 'Signals Scanner' && <div className="grid gap-2">{signals.map((row) => <SignalCard key={row.id} locked={guardBlock('setups', row.sym, row.tf ?? tf)} row={row} quote={quote(row.sym)} wf={tests[`${row.sym}:${row.tf}`]?.setups ?? null} equity={equity} sprint={settings.sprint} onChart={() => switchMarket(row.sym, row.tf)} onTrade={() => openFromSetup(row, quote(row.sym).last ?? row.entry)} />)}</div>}
+            {deskTab === 'Positions' && <div className="space-y-3"><PositionsPanel book={book} equity={equity} openPnl={openPnl} winRate={winRate} marks={marks} view={posView} setView={setPosView} onKill={killAll} onUnlock={() => persist({ ...book, locked: false })} onClose={(id) => persist(closePaper(book, id, marks[book.positions.find((p) => p.id === id)?.sym ?? sym] ?? 0, 'MANUAL', setup?.regime ?? ''))} onBe={(id) => persist(moveStopToBe(book, id))} /></div>}
             {deskTab === 'Backtest Lab' && <BacktestCard wf={wf} onRun={runBacktest} />}
             {deskTab === 'History' && <HistoryList book={book} />}
             {deskTab === 'AI Council' && (
@@ -1352,22 +1139,16 @@ export default function TerminalApp() {
                 <DualBrainCenter setup={setup} council={derived?.council ?? []} audit={audit} busy={auditBusy} equity={equity} sprint={settings.sprint} onAudit={() => void runAudit()} />
                 <BrainPanel council={derived?.council ?? []} gates={derived?.gates ?? []} setup={setup} wf={wf} onRun={runBacktest} />
                 <NewsPanel news={news} />
-                <BotPanel bots={bots} auto={botAuto} onToggle={(id) => setBotAuto((prev) => { const next = { ...prev, [id]: !prev[id] }; localStorage.setItem('jimmy.bots', JSON.stringify(next)); return next })} />
               </div>
             )}
           </div>
         </div>
         <div className="space-y-3">
           {callCard}
-          {setupsCard}
-          {guardCard}
-          {boxCard}
-          {activePanel}
+          {tradesCard}
           <BookPanel snap={snap} ladder={ladder} />
         </div>
         <div className="space-y-3">
-          <ModeToggle sprint={settings.sprint} onChange={(sprint) => { setSettings((prev) => ({ ...prev, sprint })); setSetupEpoch((n) => n + 1) }} />
-          <SignalSummary locked={setup ? guardBlock('setups', setup.sym, setup.tf ?? tf) : ''} setup={setup} snap={snap} equity={equity} sprint={settings.sprint} onRefresh={() => setSetupEpoch((n) => n + 1)} onTrade={() => setup && snap && openFromSetup(setup, snap.last)} />
           <TradeTicket side={ticketSide} setSide={setTicketSide} lev={ticketLev} setLev={setTicketLev} risk={ticketRisk} setRisk={setTicketRisk} entry={ticketEntry} setEntry={setTicketEntry} sl={ticketSl} setSl={setTicketSl} tp={ticketTp} setTp={setTicketTp} setup={setup} equity={book.equity} maxLev={settings.maxLev} riskGuard={settings.riskGuard} liveMark={snap ? formatPrice(sym, snap.last) : '—'} onOpen={openTicket} />
         </div>
       </div> : null}
@@ -1378,7 +1159,7 @@ export default function TerminalApp() {
             <button key={tab} onClick={() => goTo(tab)} className={`relative flex flex-col items-center justify-center gap-1 text-[10px] ${mobileTab === tab ? 'text-[#00F5A0]' : 'text-[#8A94A6]'}`}>
               {mobileTab === tab ? <span className="absolute inset-x-5 top-0 h-0.5 rounded-full bg-[#00F5A0]" /> : null}
               <TabIcon tab={tab} />
-              {tab}
+              {TAB_NAMES[tab] ?? tab}
             </button>
           ))}
         </div>
@@ -1408,10 +1189,8 @@ export default function TerminalApp() {
               <input className="num mt-1 h-10 w-full rounded-xl bg-[#171E2B] px-3" type="number" step="0.05" value={settings.riskPct} onChange={(e) => setSettings({ ...settings, riskPct: Number(e.target.value), riskChosen: true })} />
             </label>
             <label className="block text-[#8A94A6]">Max leverage
-              <input className="num mt-1 h-10 w-full rounded-xl bg-[#171E2B] px-3" type="number" value={settings.maxLev} onChange={(e) => setSettings({ ...settings, maxLev: Math.min(50, Number(e.target.value)) })} />
+              <input className="num mt-1 h-10 w-full rounded-xl bg-[#171E2B] px-3" type="number" value={settings.maxLev} onChange={(e) => setSettings({ ...settings, maxLev: Math.max(1, Math.min(MAX_LEVERAGE, Number(e.target.value))) })} />
             </label>
-            <label className="flex items-center gap-2"><input type="checkbox" checked={settings.challenge} onChange={(e) => setSettings({ ...settings, challenge: e.target.checked })} /> $100 challenge preset</label>
-            <label className="flex items-center gap-2"><input type="checkbox" checked={settings.riskGuard} onChange={(e) => setSettings({ ...settings, riskGuard: e.target.checked })} /> Risk Guard caps leverage</label>
             <label className="flex items-center gap-2"><input type="checkbox" checked={settings.chime} onChange={(e) => setSettings({ ...settings, chime: e.target.checked })} /> Chime when the entry zone goes live</label>
             <label className="block text-[#8A94A6]">Binance API gateway URL
               <input className="mt-1 h-10 w-full rounded-xl bg-[#171E2B] px-3" value={settings.gateway} onChange={(e) => setSettings({ ...settings, gateway: e.target.value })} />
@@ -1445,89 +1224,6 @@ export default function TerminalApp() {
   )
 }
 
-function boxStatusText(now: { box: BlackBox; outcome: BoxOutcome }, mark: number, locked: boolean): string {
-  const { text } = headline(now.box, now.outcome, isTouching(now.box, mark), locked)
-  return text === 'NOT ACTIVE' ? `NOT ACTIVE · wait for ${now.box.state} box tap` : text === 'WAIT' ? '' : text
-}
-
-function ActiveSetupsPanel({
-  rows,
-  history,
-  selectedId,
-  showAll,
-  onShowAll,
-  markFor,
-  lockFor,
-  positions,
-  onPick,
-}: {
-  lockFor: (row: SetupRecord) => string
-  rows: SetupRecord[]
-  history: SetupRecord[]
-  selectedId: string
-  showAll: boolean
-  onShowAll: (value: boolean) => void
-  markFor: (id: Sym) => number | undefined
-  positions: PaperBook['positions']
-  onPick: (row: SetupRecord) => void
-}) {
-  return (
-    <section data-active-setups="1" className="glass rounded-2xl p-3">
-      <div className="mb-2 flex items-center gap-2">
-        <h2 className="text-sm font-semibold">Ideas from single charts</h2>
-        <button className={`ml-auto rounded-full px-2 py-1 text-[11px] ${showAll ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#171E2B] text-[#8A94A6]'}`} onClick={() => onShowAll(!showAll)}>
-          Show all on chart
-        </button>
-      </div>
-      <p className="mb-2 text-[11px] text-[#8A94A6]">Each looks at one timeframe only, so they can disagree. The final answer above weighs them together.</p>
-      <div className="space-y-2">
-        {rows.map((row) => {
-          const mark = markFor(row.sym)
-          const pos = positions.find((p) => p.sym === row.sym) ?? null
-          const raw = mark ? classifyEntry(row, mark, pos) : null
-          const lock = raw?.status === 'ENTRY OPEN' ? lockFor(row) : ''
-          const view = raw && lock ? { ...raw, status: 'LOCKED' as const, detail: `In the zone, but do not enter. ${lock}` } : raw
-          const glow = view?.status === 'ENTRY OPEN' ? (row.side === 'LONG' ? 'shadow-[0_0_16px_rgba(0,245,160,0.35)]' : 'shadow-[0_0_16px_rgba(255,59,107,0.35)]') : ''
-          return (
-            <button
-              key={row.id}
-              data-setup-row={row.sym}
-              onClick={() => onPick(row)}
-              className={`w-full rounded-xl bg-[#101826] p-2 text-left ${glow} ${selectedId === row.id ? 'ring-1 ring-[#00D9FF]' : ''}`}
-            >
-              <div className="flex items-center gap-2 text-xs">
-                <span className="font-semibold">{row.sym}</span>
-                <span className={row.side === 'LONG' ? 'text-[#00F5A0]' : 'text-[#FF3B6B]'}>{row.side}</span>
-                <span className="text-[#8A94A6]">{row.tf}</span>
-                <span className={`ml-auto font-semibold ${view?.status === 'ENTRY OPEN' ? 'text-[#00F5A0]' : view?.status === 'IN TRADE' ? 'text-[#00D9FF]' : 'text-[#FFB800]'}`}>{view?.status ?? 'SCANNING'}</span>
-              </div>
-              <div className="num mt-1 grid grid-cols-2 gap-x-2 text-[11px] text-[#8A94A6]">
-                <span>Zone {px(row.entryZone[0], 2)}–{px(row.entryZone[1], 2)}</span>
-                <span>Live {mark ? formatPrice(row.sym, mark) : '—'}</span>
-                <span>SL {px(row.sl, 2)}</span>
-                <span>TP {row.tps.map((tp) => (tp >= 1000 ? px(tp, 0) : px(tp, 2))).join(' / ')}</span>
-                {view?.rMultiple != null && pos ? <span>P&L {view.rMultiple >= 0 ? '+' : ''}{view.rMultiple.toFixed(2)}R</span> : null}
-              </div>
-              <p className="mt-1 text-[11px] text-[#8A94A6]">{view?.detail ?? 'Waiting for a live price'}</p>
-            </button>
-          )
-        })}
-        {!rows.length ? <p className="text-xs text-[#8A94A6]">Scanning BTC, ETH, SOL, and XAU…</p> : null}
-      </div>
-      {history.length ? (
-        <div className="mt-3 border-t border-white/5 pt-2">
-          <div className="text-[11px] text-[#8A94A6]">Finished</div>
-          <div className="mt-1 flex flex-wrap gap-1">
-            {history.map((row) => (
-              <span key={row.id} className="rounded-full bg-[#171E2B] px-2 py-1 text-[10px] text-[#8A94A6]">{row.sym} {row.side} · done</span>
-            ))}
-          </div>
-        </div>
-      ) : null}
-    </section>
-  )
-}
-
 function playEntryChime() {
   try {
     const ctx = new AudioContext()
@@ -1558,121 +1254,6 @@ function bookImbalance(snap: VenueSnapshot): number {
   const bid = snap.bids.reduce((s, l) => s + l.qty, 0)
   const ask = snap.asks.reduce((s, l) => s + l.qty, 0)
   return bid + ask ? (bid - ask) / (bid + ask) : 0
-}
-
-function timingLabel(setup: SetupRecord, locked = ''): string {
-  if (setup.timing === 'INVALIDATED') return 'INVALIDATED'
-  if (locked && setup.timing === 'ACTIVE') return 'LOCKED'
-  if (setup.timing === 'ACTIVE') return 'ENTER NOW · ACTIVE'
-  return 'WAIT FOR ENTRY'
-}
-
-function EntryTiming({ setup, mark, locked }: { setup: SetupRecord; mark?: number; locked: string }) {
-  const zone = setup.entryZone
-  const low = Math.min(zone[0], zone[1])
-  const high = Math.max(zone[0], zone[1])
-  const price = mark ?? setup.entry
-  const outside = price < low ? low - price : price > high ? price - high : 0
-  const risk = Math.max(Math.abs(setup.entry - setup.sl), 1e-9)
-  const fill = setup.timing === 'ACTIVE' ? 100 : setup.timing === 'INVALIDATED' ? 0 : Math.max(6, Math.min(96, 100 - (outside / (risk * 3)) * 100))
-  const go = setup.timing === 'ACTIVE' && !locked
-  const tone = go ? 'bg-[#00F5A0]' : setup.timing === 'INVALIDATED' ? 'bg-[#FF3B6B]' : 'bg-[#FFB800]'
-  return (
-    <div data-entry-timing="1" className="mt-3 rounded-xl bg-[#101826] p-3">
-      <div className="flex items-center justify-between gap-2">
-        <span className={`text-xs font-semibold ${go ? 'text-[#00F5A0]' : setup.timing === 'INVALIDATED' ? 'text-[#FF3B6B]' : 'text-[#FFB800]'}`}>{timingLabel(setup, locked)}</span>
-        <span className="num text-[11px] text-[#8A94A6]">{setup.distancePct.toFixed(2)}% from trigger</span>
-      </div>
-      <div className="mt-2 h-2 overflow-hidden rounded-full bg-[#171E2B]">
-        <div className={`h-2 rounded-full ${tone}`} style={{ width: `${fill}%` }} />
-      </div>
-      <p className="mt-2 text-xs text-[#8A94A6]">
-        {setup.timing === 'ACTIVE' && locked
-          ? `Price is in the zone, but do not enter. ${locked}`
-          : setup.timing === 'ACTIVE'
-          ? `Price is inside ${px(low, 2)}–${px(high, 2)}. Enter now.`
-          : setup.timing === 'INVALIDATED'
-            ? `Stop ${px(setup.sl, 2)} broke before the entry zone.`
-            : outside === 0 && entryBlock(setup)
-              ? entryBlock(setup)
-              : `Trigger zone ${px(low, 2)}–${px(high, 2)}. Wait for price to reach it.`}
-      </p>
-    </div>
-  )
-}
-
-function SignalSummary({ setup, snap, equity, sprint, locked, onRefresh, onTrade }: { locked: string; setup: SetupRecord | null; snap: VenueSnapshot | null; equity: number; sprint: boolean; onRefresh: () => void; onTrade: () => void }) {
-  if (!setup) return <div className="glass rounded-2xl p-4 text-sm text-[#8A94A6]">Building the active signal…</div>
-  const long = setup.side === 'LONG'
-  return (
-    <div className="glass rounded-2xl p-4">
-      <div className="flex items-center gap-2">
-        <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${long ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#FF3B6B]/12 text-[#FF3B6B]'}`}>{setup.side}</span>
-        <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${setup.timing === 'ACTIVE' && !locked ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : setup.timing === 'INVALIDATED' ? 'bg-[#FF3B6B]/12 text-[#FF3B6B]' : 'bg-[#FFB800]/12 text-[#FFB800]'}`}>{timingLabel(setup, locked)}</span>
-        <span className="rounded-full bg-[#171E2B] px-2.5 py-1 text-xs text-[#8A94A6]">{setup.playbook}</span>
-        <button className="ml-auto text-xs text-[#8A94A6]" onClick={onRefresh}>Refresh</button>
-      </div>
-      <EntryTiming setup={setup} mark={snap?.last} locked={locked} />
-      <DualBrainStrip brains={setup.brains} />
-      {sprint ? <SprintImpact setup={setup} equity={equity} /> : null}
-      <ul className="mt-3 space-y-1 text-xs text-[#8A94A6]">
-        {setup.checklist.map((line) => <li key={line}>{line}</li>)}
-      </ul>
-      <div className="mt-3 grid grid-cols-3 gap-2 text-xs">
-        <Metric label="Entry" value={px(setup.entry, 2)} />
-        <Metric label="Stop Loss (-1R)" value={px(setup.sl, 2)} />
-        <Metric label="TP1 / TP2 / TP3" value={setup.tps.map((tp) => (tp >= 1000 ? px(tp, 0) : px(tp, 2))).join(' / ')} />
-      </div>
-      <div className="num mt-3 flex justify-between text-xs text-[#8A94A6]">
-        <span>Net R:R {setup.netRR.toFixed(2)}R</span>
-        <span>Max safe lev {setup.governor?.leverage ?? '—'}x · Liq {px(setup.liq, 0)}</span>
-      </div>
-      <p className="mt-2 text-xs text-[#8A94A6]">{locked || setup.caution}</p>
-      <button onClick={onTrade} className={`mt-3 h-12 w-full rounded-xl text-sm font-semibold ${locked ? 'bg-[#171E2B] text-[#8A94A6]' : `text-[#05070D] ${long ? 'bg-[#00F5A0]' : 'bg-[#FF3B6B]'}`}`}>
-        {locked ? 'Locked by Money Guard' : <>{setup.timing === 'ACTIVE' ? 'Enter Now' : setup.timing === 'INVALIDATED' ? 'Setup Invalidated' : 'Waiting for Entry'} (${setup.governor?.maxLossUsd.toFixed(0) ?? '50'} risk · {setup.governor?.leverage ?? 0}x)</>}
-      </button>
-      {snap ? <p className="mt-2 text-xs text-[#8A94A6]">Mark {px(snap.last, 2)}. Levels stay locked until the setup ends.</p> : null}
-    </div>
-  )
-}
-
-function Metric({ label, value }: { label: string; value: string }) {
-  return <div className="rounded-xl bg-[#101826] p-2"><div className="text-[10px] text-[#8A94A6]">{label}</div><div className="num mt-1 text-xs">{value}</div></div>
-}
-
-function SignalCard({ row, quote, wf, equity, sprint, locked, onChart, onTrade }: { locked: string; row: SetupRecord; quote: { last?: number; change?: number }; wf: RuleTest | null; equity: number; sprint: boolean; onChart: () => void; onTrade: () => void }) {
-  return (
-    <div className="glass rounded-2xl p-4">
-      <div className="flex items-center justify-between">
-        <div>
-          <div className="font-semibold">{row.sym}/USDT</div>
-          <div className="num text-xs text-[#8A94A6]">{quote.last ? px(quote.last, 2) : px(row.entry, 2)}</div>
-        </div>
-        <div className="flex gap-1">
-          <span className={`rounded-full px-2 py-1 text-[11px] ${row.side === 'LONG' ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#FF3B6B]/12 text-[#FF3B6B]'}`}>{row.side}</span>
-          <span className="rounded-full bg-[#171E2B] px-2 py-1 text-[11px]">{timingLabel(row, locked)}</span>
-        </div>
-      </div>
-      <div className="num mt-3 grid grid-cols-2 gap-2 text-xs text-[#8A94A6]">
-        <span>Entry {px(row.entry, 2)}</span><span>SL {px(row.sl, 2)}</span>
-        <span>TP1 {px(row.tps[0], 2)}</span><span>TP2 {px(row.tps[1], 2)}</span>
-        <span>TP3 {px(row.tps[2], 2)}</span><span>Lev {row.governor?.leverage ?? '—'}x</span>
-        <span>Net R:R {row.netRR.toFixed(2)}R</span><span>{wf ? `Tested win ${(wf.winRate * 100).toFixed(0)}% · ${wf.older.netR + wf.newest.netR >= 0 ? '+' : ''}${(wf.older.netR + wf.newest.netR).toFixed(1)}R` : 'Not tested: open its chart'}</span>
-      </div>
-      <div className="mt-3 h-2 overflow-hidden rounded-full bg-[#101826]">
-        <div className={`h-2 rounded-full ${row.side === 'LONG' ? 'bg-[#00F5A0]' : 'bg-[#FF3B6B]'}`} style={{ width: `${Math.min(100, Math.max(8, row.netRR * 28))}%` }} />
-      </div>
-      <DualBrainStrip brains={row.brains} />
-      {sprint ? <SprintImpact setup={row} equity={equity} /> : null}
-      <EntryTiming setup={row} mark={quote.last} locked={locked} />
-      <p className="mt-2 text-xs">{row.playbook}. {row.checklist[0] ?? row.regime}</p>
-      <p className="mt-1 text-xs text-[#8A94A6]">Invalidation: price trades through {px(row.sl, 2)}.</p>
-      <div className="mt-3 grid grid-cols-2 gap-2">
-        <button className="h-10 rounded-xl bg-[#171E2B] text-sm" onClick={onChart}>View Chart</button>
-        <button className={`h-10 rounded-xl text-sm font-semibold ${row.timing === 'ACTIVE' && !locked ? 'bg-[#00F5A0] text-[#05070D]' : 'bg-[#171E2B] text-[#8A94A6]'}`} onClick={onTrade}>{locked && row.timing !== 'INVALIDATED' ? 'Locked' : row.timing === 'ACTIVE' ? 'Paper Trade' : row.timing === 'INVALIDATED' ? 'Setup ended' : 'Not ready yet'}</button>
-      </div>
-    </div>
-  )
 }
 
 function TradeTicket(props: { side: 'LONG' | 'SHORT'; setSide: (s: 'LONG' | 'SHORT') => void; lev: number; setLev: (n: number) => void; risk: number; setRisk: (n: number) => void; entry: string; setEntry: (s: string) => void; sl: string; setSl: (s: string) => void; tp: string; setTp: (s: string) => void; setup: SetupRecord | null; equity: number; maxLev: number; riskGuard: boolean; liveMark: string; onOpen: () => void }) {
@@ -1840,34 +1421,6 @@ function NewsPanel({ news }: { news: NewsHeadline[] }) {
   )
 }
 
-function BotPanel({ bots, auto, onToggle }: { bots: BotReport[]; auto: Record<string, boolean>; onToggle: (id: string) => void }) {
-  return (
-    <div className="space-y-2">
-      {bots.map((bot) => (
-        <div key={bot.id} className="glass rounded-2xl p-4">
-          <div className="flex items-center justify-between"><span className="font-semibold">{bot.id}</span><button className={`rounded-full px-2 py-1 text-[11px] ${auto[bot.id] ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#171E2B]'}`} onClick={() => onToggle(bot.id)}>Paper Auto {auto[bot.id] ? 'ON' : 'OFF'}</button></div>
-          <p className="mt-1 text-xs text-[#8A94A6]">{bot.horizon} · {bot.thesis}</p>
-          <div className="num mt-2 grid grid-cols-4 gap-2 text-[11px] text-[#8A94A6]"><span>{bot.stage}</span><span>Win {(bot.winRate * 100).toFixed(0)}%</span><span>PF {bot.profitFactor.toFixed(2)}</span><span>{bot.expectancy.toFixed(2)}R</span></div>
-          <p className="mt-1 text-[11px] text-[#8A94A6]">Quarantine if expectancy drops below zero. Signal {bot.signal}.</p>
-        </div>
-      ))}
-    </div>
-  )
-}
-
-function CompoundCard({ start, winRate, payoff, riskPct, leverage, equity }: { start: number; winRate: number; payoff: number; riskPct: number; leverage: number; equity: number }) {
-  const plan = compoundPlan({ start, target: 10000, days: 30, riskPct, leverage, winRate, payoff })
-  return (
-    <div className="glass rounded-2xl p-4">
-      <div className="font-semibold">Compounding path</div>
-      <p className="mt-1 text-xs text-[#8A94A6]">Start ${start.toFixed(0)} · target $10,000 · 30 days. Live equity ${equity.toFixed(0)}.</p>
-      <p className="num mt-2 text-sm">Required daily rate {plan.required.toFixed(1)}%</p>
-      <p className="num text-sm">Simulated months that reach $10,000: {(plan.reached * 100).toFixed(0)}%</p>
-      {plan.warnings.map((w) => <p key={w} className="mt-1 text-xs text-[#FFB800]">{w}</p>)}
-    </div>
-  )
-}
-
 const CLEAN_OVERLAYS: OverlayFlags = { blackbox: false, zones: false, fvg: false, levels: false, trendlines: false, patterns: false, liquidity: false, volProfile: false, ema: false, setup: false, plan: false }
 const PRO_OVERLAYS: OverlayFlags = { blackbox: true, zones: true, fvg: true, levels: true, trendlines: true, patterns: true, liquidity: true, volProfile: true, ema: true, setup: true, plan: true }
 const CHIP_KEYS: { key: keyof OverlayFlags; label: string }[] = [
@@ -1983,27 +1536,6 @@ function ConsensusRing({ value }: { value: number }) {
   )
 }
 
-function DualBrainStrip({ brains }: { brains: DualBrainResult | null }) {
-  const [open, setOpen] = useState(false)
-  if (!brains) return null
-  return (
-    <div className="mt-3" data-dual-brain="1">
-      <div className="flex flex-wrap items-center gap-1">
-        <span className={`rounded-full px-2 py-1 text-[11px] ${brains.claude.verdict === 'LONG' ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : brains.claude.verdict === 'SHORT' ? 'bg-[#FF3B6B]/12 text-[#FF3B6B]' : 'bg-[#101826] text-[#8A94A6]'}`}>Claude {brains.claude.verdict} {brains.claude.score}</span>
-        <span className={`rounded-full px-2 py-1 text-[11px] ${brains.grok.verdict === 'LONG' ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : brains.grok.verdict === 'SHORT' ? 'bg-[#FF3B6B]/12 text-[#FF3B6B]' : 'bg-[#101826] text-[#8A94A6]'}`}>Grok {brains.grok.verdict} {brains.grok.score}</span>
-        <span className={`rounded-full px-2 py-1 text-[11px] ${brains.aligned ? 'bg-[#00D9FF]/12 text-[#00D9FF]' : 'bg-[#FFB800]/12 text-[#FFB800]'}`}>{brains.label} {brains.consensus}%</span>
-        <button className="ml-auto text-[11px] text-[#8A94A6]" onClick={() => setOpen((v) => !v)}>{open ? 'Hide debate' : 'Debate'}</button>
-      </div>
-      {open ? (
-        <div className="mt-2 space-y-1 text-xs">
-          <p><span className="text-[#00F5A0]">Why take it:</span> {brains.debate.take}</p>
-          <p><span className="text-[#FF3B6B]">What kills it:</span> {brains.debate.kill}</p>
-        </div>
-      ) : null}
-    </div>
-  )
-}
-
 function DualBrainCenter({ setup, council, audit, busy, equity, sprint, onAudit }: { setup: SetupRecord | null; council: AgentVerdict[]; audit: LlmAudit | null; busy: boolean; equity: number; sprint: boolean; onAudit: () => void }) {
   const brains = setup?.brains
   return (
@@ -2037,66 +1569,6 @@ function DualBrainCenter({ setup, council, audit, busy, equity, sprint, onAudit 
       ) : null}
       <div className="mt-3 flex flex-wrap gap-1">{council.map((agent) => <span key={agent.agent} className="rounded-full bg-[#101826] px-2 py-1 text-[11px]">{agent.agent}: {agent.abstain ? 'abstain' : agent.stance.toFixed(2)}</span>)}</div>
       {audit ? <div className="mt-3 space-y-1 text-xs"><p>Claude audit: {audit.claude || '—'}</p><p>Grok audit: {audit.grok || '—'}</p>{audit.error ? <p className="text-[#FFB800]">{audit.error}</p> : null}</div> : null}
-    </div>
-  )
-}
-
-function ModeToggle({ sprint, onChange }: { sprint: boolean; onChange: (sprint: boolean) => void }) {
-  return (
-    <div className="glass flex gap-1 rounded-2xl p-1" data-mode-toggle="1">
-      <button className={`flex-1 rounded-xl px-3 py-2 text-xs ${!sprint ? 'bg-[#00D9FF]/12 text-[#00D9FF]' : 'text-[#8A94A6]'}`} onClick={() => onChange(false)}>Standard Risk</button>
-      <button className={`flex-1 rounded-xl px-3 py-2 text-xs ${sprint ? 'bg-[#FFB800]/16 text-[#FFB800] shadow-[0_0_16px_rgba(255,184,0,0.25)]' : 'text-[#8A94A6]'}`} onClick={() => onChange(true)}>$100 → $10,000 Sprint</button>
-    </div>
-  )
-}
-
-function SprintImpact({ setup, equity }: { setup: SetupRecord; equity: number }) {
-  const riskPct = setup.governor?.riskPct ?? 0.5
-  const live = compoundingImpact({
-    equity,
-    riskUsd: setup.governor?.maxLossUsd ?? equity * (riskPct / 100),
-    entry: setup.entry,
-    sl: setup.sl,
-    tps: setup.tps,
-    split: setup.split,
-  })
-  const seed = compoundingImpact({
-    equity: 100,
-    riskUsd: 100 * (riskPct / 100),
-    entry: setup.entry,
-    sl: setup.sl,
-    tps: setup.tps,
-    split: setup.split,
-  })
-  return (
-    <div className="mt-2 rounded-xl bg-[#101826] p-2 text-[11px]" data-sprint-impact="1">
-      <div className="num text-[#FFB800]">{seed.label}</div>
-      <div className="num mt-1 text-[#8A94A6]">Live book {live.label}</div>
-      <div className="mt-1 text-[#8A94A6]">Scaled path ${seed.blended.toFixed(0)} from $100 · {seed.winsToTarget} winning R-multiples remain to $10,000 at this risk. {SCALE_RULE}.</div>
-      <div className="mt-1 text-[#8A94A6]">This is arithmetic from the stop and targets, not a forecast. Liquidation stays beyond the stop only while the governor cap holds.</div>
-    </div>
-  )
-}
-
-function SprintTracker({ equity, history, winRate, payoff, riskPct, leverage }: { equity: number; history: PaperBook['history']; winRate: number; payoff: number; riskPct: number; leverage: number }) {
-  const progress = sprintProgress(equity)
-  const plan = compoundPlan({ start: 100, target: 10000, days: 30, riskPct, leverage, winRate, payoff })
-  const streak = winStreak(history.map((t) => t.pnl))
-  return (
-    <div className="glass rounded-2xl p-4" data-sprint-tracker="1">
-      <div className="flex items-center justify-between">
-        <div className="font-semibold">$100 → $10,000 milestone</div>
-        <div className="num text-xs text-[#FFB800]">{progress.pct.toFixed(1)}%</div>
-      </div>
-      <div className="mt-3 h-2 overflow-hidden rounded-full bg-[#101826]"><div className="h-2 rounded-full bg-[#FFB800]" style={{ width: `${progress.pct}%` }} /></div>
-      <div className="mt-2 flex flex-wrap gap-1">{[100, 250, 500, 1000, 2500, 5000, 10000].map((m) => <span key={m} className={`rounded-full px-2 py-0.5 text-[10px] ${equity >= m ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#101826] text-[#8A94A6]'}`}>${m >= 1000 ? `${m / 1000}K` : m}</span>)}</div>
-      <div className="num mt-3 grid grid-cols-2 gap-2 text-xs text-[#8A94A6]">
-        <span>Equity ${equity.toFixed(0)}</span><span>Streak {streak}</span>
-        <span>{equity >= 10000 ? 'Target reached' : `Need ${progress.requiredDaily.toFixed(1)}%/day`}</span><span>Next ${progress.next}</span>
-      </div>
-      {equity >= 10000 ? <p className="mt-2 text-xs text-[#8A94A6]">This paper book is already at $10,000. Reset equity to $100 in Settings to run the sprint from the seed.</p> : null}
-      <p className="mt-2 text-xs text-[#FFB800]">$100 to $10,000 in 30 days needs about {plan.required.toFixed(1)}% compounded per day. That is a required rate, not a forecast.</p>
-      <p className="mt-1 text-xs text-[#8A94A6]">Simulated months that reach $10,000 at this risk: {(plan.reached * 100).toFixed(0)}%. One oversized loss can end the sprint. The governor, daily brake, and kill switch stay on.</p>
     </div>
   )
 }

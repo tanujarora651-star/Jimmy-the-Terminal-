@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { REPLAY_FROM, RULES, callRecord, makeCall as makeRuleCall, leverageCheck, portfolio, sizeFor, testRecord } from './call.ts'
-import { FAST_TESTED_UNTIL, savedRecord, savedTest } from './fastRecord.ts'
+import { LIVE_FROM, REPLAY_FROM, RULES, callRecord, makeCall as makeRuleCall, openResult, pastTrades, portfolio, testRecord } from './call.ts'
+import { FAST_TESTED_UNTIL, fastRecord, fastTest } from './fastRecord.ts'
+import { activeTrades, closedTrades, stepFor, type CoinCall } from './steps.ts'
 import type { Candle } from './events.ts'
 import { closePaper, emptyBook, markBook, openPaper } from './paper.ts'
 
@@ -62,12 +63,6 @@ test('a market with no trend does not pass as proven', () => {
   assert.ok(proven <= 6, `${proven} of 30 random markets passed`)
 })
 
-test('the size risks 1% at the stop, fees included', () => {
-  const size = sizeFor(100, 0.01, 48000, 46500, 60000)
-  assert.ok(Math.abs(size.position * (1500 / 48000 + 0.0012) - 1) < 1e-9)
-  assert.ok(size.gain > 7 && size.gain < 8)
-})
-
 test('a paper trade from the Final answer closes whole at its one target', () => {
   const book = openPaper(emptyBook(), { id: 'a', sym: 'BTC', side: 'LONG', entry: 100, qty: 1, leverage: 1, sl: 90, tps: [180, 180, 180], openedAt: 0, riskUsd: 10, trail: true })
   const done = markBook(book, { BTC: 181 }, '')
@@ -106,55 +101,85 @@ test('the fast rule trades only with the 4-hour trend, and a short window gives 
 test('the saved record of the fast rule is complete and in order', () => {
   assert.equal(new Date(FAST_TESTED_UNTIL).getUTCFullYear(), 2026)
   for (const sym of ['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'ADA', 'DOGE', 'AVAX', 'LINK', 'DOT'] as const) {
-    const { fills } = savedRecord(sym, 'fast')
+    const { fills } = fastRecord(sym)
     assert.ok(fills.length > 100)
     assert.ok(fills.every((f, i) => f.close > f.open && (i === 0 || f.open >= fills[i - 1]!.close)))
   }
-  assert.equal(savedTest('BTC', 'fast').verdict, 'PROVEN')
-  assert.equal(savedTest('XRP', 'fast').verdict, 'LOSING')
-  assert.notEqual(savedTest('XAU', 'fast').verdict, 'PROVEN')
+  assert.equal(fastTest('BTC').verdict, 'PROVEN')
+  assert.equal(fastTest('XRP').verdict, 'LOSING')
+  assert.notEqual(fastTest('XAU').verdict, 'PROVEN')
 })
 
-test('a scalp waits at the trend line, is filled only when price trades through it, and ends within a day', () => {
-  const rows = market(16000, 5, 0.00005).map((c, i) => ({ ...c, time: REPLAY_FROM + i * RULES.scalp.step }))
-  const big: Candle[] = []
-  for (let i = 0; i + 16 <= rows.length; i += 16) {
-    const part = rows.slice(i, i + 16)
-    big.push({ time: part[0]!.time, open: part[0]!.open, high: Math.max(...part.map((c) => c.high)), low: Math.min(...part.map((c) => c.low)), close: part[15]!.close, volume: 1 })
+const DAY = 86_400_000
+function row(rows: Candle[], over: Partial<CoinCall> = {}): CoinCall {
+  const record = callRecord(rows, RULES.slow)
+  return { call: makeRuleCall(rows, RULES.slow), test: { ...testRecord(record, RULES.slow), verdict: 'PROVEN' }, fills: record.fills, log: pastTrades(rows, RULES.slow, 0), ...over }
+}
+
+test('the instruction is ENTER only for a passed test, a valid entry and a price inside the zone', () => {
+  const rows = market(4000, 21, 0.0005)
+  const seen: Record<string, number> = {}
+  for (let n = 400; n < 4000; n += 1) {
+    const now = rows[n - 1]!.time + CALL_STEP
+    const call = makeCall(rows.slice(0, n))!
+    const test = { ...testCall(rows), verdict: 'PROVEN' as const }
+    const base: CoinCall = { call, test, fills: [], log: [] }
+    const { step } = stepFor(base, '', call.close, now + 1000)
+    seen[step] = (seen[step] ?? 0) + 1
+    const inside = call.close >= call.zone[0] && call.close <= call.zone[1]
+    assert.equal(step === 'ENTER', call.state !== 'WAITING' && inside && now + 1000 < call.joinUntil!)
+    // A failed test, old data or a pause never says ENTER.
+    assert.equal(stepFor({ ...base, test: { ...test, verdict: 'LOSING' } }, '', call.close, now).step, 'NOTHING')
+    assert.equal(stepFor(base, '', call.close, now + CALL_STEP * 2).step, 'NOTHING')
+    assert.notEqual(stepFor(base, 'paused', call.close, now).step, 'ENTER')
+    if (call.state !== 'WAITING') assert.equal(stepFor(base, '', call.stop, now).step, 'EXIT')
   }
-  const { fills } = callRecord(rows, RULES.scalp)
-  assert.ok(fills.length > 30)
-  assert.ok(fills.every((f) => f.close - f.open <= RULES.scalp.maxHold! * RULES.scalp.step && f.r < 2))
-  // Separate 4-hour candles and a short window must give the same answer as the full history.
-  const seen = { SIGNAL: 0, READY: 0, RUNNING: 0, WAITING: 0 }
-  for (let n = 14000; n < 16000; n += 13) {
-    const full = makeRuleCall(rows.slice(0, n), RULES.scalp)!
-    const now = rows[n - 1]!.time + RULES.scalp.step
-    const part = makeRuleCall(rows.slice(n - 2000, n), RULES.scalp, big.filter((c) => c.time + RULES.slow.step <= now).slice(-1000))!
-    assert.deepEqual([part.state, part.since, part.side], [full.state, full.since, full.side])
-    assert.ok(Math.abs(part.entry / full.entry - 1) < 1e-9)
-    seen[full.state] += 1
-    const dir = full.side === 'LONG' ? 1 : -1
-    assert.ok((full.target - full.entry) * dir > 0 && (full.entry - full.stop) * dir > 0)
-    // A waiting order sits on the far side of price, never at market.
-    if (full.state === 'READY' && full.since === full.decidedAt) assert.ok((full.close - full.entry) * dir > 0 && full.checks.every((c) => c.ok))
-  }
-  assert.ok(seen.READY > 5 && seen.RUNNING > 5 && seen.WAITING > 5, JSON.stringify(seen))
+  assert.ok(seen.ENTER! > 20 && seen.HOLD! > 100 && seen.NOTHING! > 20, JSON.stringify(seen))
 })
 
-test('leverage that would be liquidated before the stop is refused', () => {
-  const wide = leverageCheck('BTC', 60, 'SHORT', 48000, 48720)
-  assert.ok(wide.beforeStop && wide.liquidation < 48720 && wide.stopLoss === 1)
-  assert.equal(leverageCheck('BTC', wide.safe, 'SHORT', 48000, 48720).beforeStop, false)
-  const near = leverageCheck('BTC', 60, 'LONG', 48000, 47616)
-  assert.equal(near.beforeStop, false)
-  assert.ok(near.liquidation < 47616 && Math.abs(near.stopLoss - 60 * 0.0092) < 1e-9)
+test('a trade that ended on the last candle says EXIT', () => {
+  const rows = market(4000, 21, 0.0005)
+  let exits = 0
+  for (const past of pastTrades(rows, RULES.slow, 0)) {
+    const seen = rows.filter((c) => c.time + CALL_STEP <= past.close)
+    const now = row(seen)
+    assert.deepEqual([now.log[0]!.entry, now.log[0]!.close], [past.entry, past.close])
+    if (now.call!.state !== 'WAITING') continue
+    assert.equal(stepFor(now, '', now.call!.close, past.close).step, 'EXIT')
+    exits += 1
+  }
+  assert.ok(exits > 5)
 })
 
-test('no scalp counts as proven, even on a coin where it happened to win', () => {
-  for (const sym of ['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'ADA', 'DOGE', 'AVAX', 'LINK', 'DOT'] as const) {
-    assert.ok(savedRecord(sym, 'scalp').fills.length > 300)
-    assert.notEqual(savedTest(sym, 'scalp').verdict, 'PROVEN')
+test('the list shows every open and closed trade, with losses, and matches the test result', () => {
+  const rows = market(4000, 21, 0.0005)
+  const log = pastTrades(rows, RULES.slow, 0)
+  const { fills } = callRecord(rows, RULES.slow)
+  assert.equal(log.length, fills.length)
+  assert.ok(Math.abs(log.reduce((s, t) => s + t.r, 0) - fills.reduce((s, f) => s + f.r, 0)) < 1e-9)
+  assert.ok(log.some((t) => t.r < 0))
+  for (const t of log) if (t.reason === 'STOP') assert.ok(t.r < -1)
+  const good = row(rows)
+  const bad = row(rows, { test: { ...good.test!, verdict: 'LOSING' } })
+  const now = good.call!.decidedAt
+  const calls = { 'BTC:slow': good, 'XRP:slow': bad }
+  assert.equal(closedTrades(['BTC', 'XRP'], calls).length, log.length)
+  const open = activeTrades(['BTC', 'XRP'], calls, { BTC: good.call!.close, XRP: good.call!.close }, '', now)
+  assert.equal(open.length, good.call!.state === 'WAITING' ? 0 : 1)
+})
+
+test('the running result is minus one plus fees at the stop, and never worse on paper', () => {
+  const rows = market(4000, 21, 0.0005)
+  let checked = 0
+  for (let n = 400; n < 4000 && checked < 40; n += 31) {
+    const call = makeCall(rows.slice(0, n))!
+    if (call.state === 'WAITING') continue
+    checked += 1
+    const dir = call.side === 'LONG' ? 1 : -1
+    const atStop = openResult(call, call.stop, call.since!)
+    assert.ok(atStop < -1 && atStop > -1.1)
+    assert.equal(openResult(call, call.stop * (1 - dir * 0.05), call.since!), atStop)
+    assert.ok(openResult(call, call.entry, call.since! + 10 * DAY) < openResult(call, call.entry, call.since!))
   }
-  assert.equal(savedTest('ETH', 'fast').verdict, 'PROVEN')
+  assert.ok(checked > 10 && LIVE_FROM > FAST_TESTED_UNTIL)
 })

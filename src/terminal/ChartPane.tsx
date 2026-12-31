@@ -143,7 +143,7 @@ export function ChartPane({
           const { minValue, maxValue } = res.priceRange
           const room = (maxValue - minValue) * 1.7
           let [low, high] = [minValue, maxValue]
-          for (const price of [...next.zone, next.stop, next.first ?? next.target]) {
+          for (const price of [next.entry, ...(next.entering ? next.zone : []), next.stop]) {
             const [l, h] = [Math.min(low, price), Math.max(high, price)]
             if (h - l > room) continue
             ;[low, high] = [l, h]
@@ -352,7 +352,7 @@ export function ChartPane({
   }, [chartSym, showSubPanes])
 
   // The plan sits to the right of the last candle and moves only when the plan or the last candle does.
-  const planKey = planShown ? [planShown.side, ...planShown.zone, planShown.stop, planShown.target, planShown.targetName, planShown.first, planShown.active].join('|') : ''
+  const planKey = planShown ? [planShown.side, ...planShown.zone, planShown.stop, planShown.target, planShown.entering].join('|') : ''
   useEffect(() => {
     planRef.current?.setPlan(planShown, sanitizeCandles(candles).length - 1)
   }, [planKey, planShown?.price, candles.length, candles.at(-1)?.time, chartKey, showSubPanes])
@@ -360,7 +360,7 @@ export function ChartPane({
     const series = candleRef.current
     const spec = planSpecRef.current
     if (!series || !spec) return
-    const lines = ([[spec.stop, '#FF3B6B'], [(spec.zone[0] + spec.zone[1]) / 2, '#F3F6FA'], [spec.target, '#00F5A0']] as const).map(([price, color]) =>
+    const lines = ([[spec.stop, '#FF3B6B'], [spec.entry, '#F3F6FA'], [spec.target, '#00F5A0']] as const).map(([price, color]) =>
       series.createPriceLine({ price, color, lineVisible: false, lineWidth: 1, axisLabelVisible: true, title: '', id: PLAN_LINE }),
     )
     return () => {
