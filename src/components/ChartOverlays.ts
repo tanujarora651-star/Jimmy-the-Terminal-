@@ -235,7 +235,7 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
             ctx.fill()
             ctx.stroke()
           }
-          pill(tapX != null ? `${box.state} TAP` : 'BOX', left + 4 * hpr, y1 + h / 2, tapX != null ? color : '#FFFFFF')
+          pill('BOX', left + 4 * hpr, y1 + h / 2, tapX != null ? color : '#FFFFFF')
         }
       }
       if (flags.zones) {

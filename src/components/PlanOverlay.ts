@@ -11,14 +11,12 @@ import type {
 export interface PlanSpec {
   side: 'LONG' | 'SHORT'
   zone: [number, number]
+  entry: number
   stop: number
   target: number
-  targetName: string
-  /** A nearer mark on the way. */
-  first: number | null
   price: number
-  /** Solid when the trade is open for use, dashed while it is only a plan. */
-  active: boolean
+  /** True while the entry is open. A trade that is already running shows its entry as a line. */
+  entering: boolean
 }
 
 class PlanRenderer implements IPrimitivePaneRenderer {
@@ -60,15 +58,17 @@ class PlanRenderer implements IPrimitivePaneRenderer {
       ctx.save()
       band(long ? bottom : top, stop, 'rgba(255,59,107,0.20)')
       band(y(near), goal, 'rgba(0,245,160,0.10)')
-      const dash = spec.active ? [] : [5 * hpr, 4 * hpr]
+      const dash = spec.entering ? [] : [5 * hpr, 4 * hpr]
       ctx.setLineDash(dash)
       ctx.lineWidth = 1.5 * hpr
       ctx.fillStyle = 'rgba(243,246,250,0.16)'
       ctx.strokeStyle = '#F3F6FA'
       const h = Math.max(10 * vpr, bottom - top)
       const zoneTop = (top + bottom) / 2 - h / 2
-      ctx.fillRect(left, zoneTop, room, h)
-      ctx.strokeRect(left, zoneTop, room - hpr, h)
+      if (spec.entering) {
+        ctx.fillRect(left, zoneTop, room, h)
+        ctx.strokeRect(left, zoneTop, room - hpr, h)
+      }
       const line = (at: number, color: string) => {
         ctx.strokeStyle = color
         ctx.beginPath()
@@ -78,33 +78,9 @@ class PlanRenderer implements IPrimitivePaneRenderer {
       }
       line(stop, '#FF3B6B')
       line(goal, '#00F5A0')
-      const part = spec.first == null ? null : y(spec.first)
-      if (part != null) line(part, '#00F5A0')
+      if (!spec.entering) line(y(spec.entry), '#F3F6FA')
 
-      // The path: from price now, into the entry area, then to the target.
-      const mid = zoneTop + h / 2
-      const points: [number, number][] = [
-        [left, y(spec.price)],
-        [left + room * 0.35, edge(mid)],
-        [left + room * 0.9, edge(part ?? goal)],
-      ]
-      ctx.strokeStyle = '#00D9FF'
-      ctx.lineWidth = 2 * hpr
-      ctx.beginPath()
-      points.forEach(([px, py], i) => (i ? ctx.lineTo(px, py) : ctx.moveTo(px, py)))
-      ctx.stroke()
       ctx.setLineDash([])
-      const [ax, ay] = points.at(-1)!
-      const [bx, by] = points.at(-2)!
-      const angle = Math.atan2(ay - by, ax - bx)
-      ctx.fillStyle = '#00D9FF'
-      ctx.beginPath()
-      ctx.moveTo(ax, ay)
-      ctx.lineTo(ax - 9 * hpr * Math.cos(angle - 0.45), ay - 9 * hpr * Math.sin(angle - 0.45))
-      ctx.lineTo(ax - 9 * hpr * Math.cos(angle + 0.45), ay - 9 * hpr * Math.sin(angle + 0.45))
-      ctx.closePath()
-      ctx.fill()
-
       ctx.font = `600 ${Math.round(10 * vpr)}px Inter, sans-serif`
       ctx.textBaseline = 'middle'
       const used: number[] = []
@@ -125,10 +101,10 @@ class PlanRenderer implements IPrimitivePaneRenderer {
         ctx.fillText(text, x + 4 * hpr, spot)
       }
       const word = long ? 'BUY' : 'SELL'
-      label(`${word} ZONE ${shown((spec.zone[0] + spec.zone[1]) / 2)}${far(mid)}`, edge(mid), '#F3F6FA')
+      const at = spec.entering ? zoneTop + h / 2 : y(spec.entry)
+      label(spec.entering ? `${word} ZONE ${shown(spec.zone[0])}–${shown(spec.zone[1])}${far(at)}` : `${word} FROM ${shown(spec.entry)}${far(at)}`, edge(at), '#F3F6FA')
       label(`STOP ${shown(spec.stop)}${far(stop)}`, edge(stop), '#FF3B6B')
-      if (part != null) label(`TARGET 1 ${shown(spec.first!)}${far(part)}`, edge(part), '#00F5A0')
-      label(`${spec.targetName} ${shown(spec.target)}${far(goal)}`, edge(goal), '#00F5A0')
+      label(`TARGET ${shown(spec.target)}${far(goal)}`, edge(goal), '#00F5A0')
       ctx.restore()
     })
   }
