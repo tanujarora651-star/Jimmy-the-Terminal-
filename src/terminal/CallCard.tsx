@@ -1,5 +1,6 @@
 import { RULES, leverageCheck, sizeFor, type Call, type RuleId, type Side } from '../core/call'
 import { MIN_NEWEST, MIN_OLDER, type RuleTest } from '../core/guard'
+import { planConfirmed } from '../core/plan'
 import { formatPrice } from '../venues/tfguard'
 
 export const sideWord = (side: Side) => (side === 'LONG' ? 'BUY' : 'SELL')
@@ -68,7 +69,7 @@ export function CallCard({ sym, call, test, failed, pause, guardOn, mark, riskPc
     detail: pause || (test ? proofText(test) : failed ? 'Could not load' : 'Testing…'),
   }
   const price = (n: number) => formatPrice(sym, n)
-  const started = call && call.state !== 'WAITING'
+  const started = call && planConfirmed(call)
   const checks = !call ? [] : started
     ? [
         call.checks[0]!,
@@ -107,7 +108,6 @@ function Plan({ sym, call, status, locked, mark, riskPct, leverage, onLeverage, 
   const scalp = call.rule === 'scalp'
   const lev = leverageCheck(sym, leverage, call.side, call.entry, call.stop)
   const lost = Math.round((1 - (test?.winRate ?? 0)) * 10)
-  const about = waiting ? 'about ' : ''
   const zone = `${price(call.zone[0])}–${price(call.zone[1])}`
   const size = sizeFor(ACCOUNT, riskPct / 100, call.entry, call.stop, call.target)
   const advice: Record<CallStatus, string> = {
@@ -115,20 +115,26 @@ function Plan({ sym, call, status, locked, mark, riskPct, leverage, onLeverage, 
       ? `Price is in the ${word.toLowerCase()} zone. Paper money only: on this coin the scalp made ${signed(test?.expectancy ?? 0, 2)} a trade after fees.`
       : `Price is in the ${word.toLowerCase()} zone. It can still lose: about ${lost} in 10 trades like this do.`,
     'COME BACK': `Do not enter yet. Price must ${mark && mark > call.zone[1] ? 'drop' : 'rise'} into ${zone}.`,
-    WAITING: `Do not enter yet. ${call.waitingFor}.`,
+    WAITING: `Do not enter yet. ${call.waitingFor}. Stop and target are set only after that close confirms the entry.`,
     LOCKED: `Do not enter. This coin is locked: ${locked}.`,
     'TOO LATE': `This entry is more than ${scalp ? 'an hour' : call.rule === 'fast' ? '2 days' : '3 days'} old. Wait for the next one.`,
     'STOPPED OUT': `Price passed the stop. The next plan comes after this ${candle} candle closes.`,
   }
-  const rows = [
-    [`${word} zone`, about + zone],
-    ['Stop (get out, small loss)', about + price(call.stop)],
-    ...(call.first == null ? [] : [['Target 1 (optional)', about + price(call.first)]]),
-    [scalp ? 'Target' : 'Big target', about + price(call.target)],
-    ...(waiting || call.state === 'READY' ? (scalp ? [['Close it within', '24 hours']] : []) : scalp ? [['Close it by', when(call.closeBy!)]] : [[`Get out if a ${candle} candle closes ${long ? 'below' : 'above'}`, price(call.exitLine)]]),
-  ]
+  const rows = waiting
+    ? [
+        ['When to enter', call.waitingFor],
+        ...(mark ? [['Live price', price(mark)]] : []),
+        ['Stop and target', 'After the entry confirms'],
+      ]
+    : [
+        [`${word} zone`, zone],
+        ['Stop (get out, small loss)', price(call.stop)],
+        ...(call.first == null ? [] : [['Target 1 (optional)', price(call.first)]]),
+        [scalp ? 'Target' : 'Big target', price(call.target)],
+        ...(call.state === 'READY' ? (scalp ? [['Close it within', '24 hours']] : []) : scalp ? [['Close it by', when(call.closeBy!)]] : [[`Get out if a ${candle} candle closes ${long ? 'below' : 'above'}`, price(call.exitLine)]]),
+      ]
   return (
-    <div data-plan="1" className="mt-3 border-t border-white/10 pt-3">
+    <div data-plan="1" data-plan-waiting={waiting ? '1' : '0'} className="mt-3 border-t border-white/10 pt-3">
       <div className="flex items-center gap-2">
         <h3 className="text-sm font-semibold">{waiting ? 'Next plan' : 'This plan'}: <span className={tone(call.side)}>{word}</span></h3>
         <span className={`ml-auto text-xs font-semibold ${status === 'NOW' ? tone(call.side) : 'text-[#FFB800]'}`}>{statusText(call, status)}</span>
@@ -137,27 +143,33 @@ function Plan({ sym, call, status, locked, mark, riskPct, leverage, onLeverage, 
       <dl className="mt-2 space-y-1 text-xs">
         {rows.map(([name, value]) => (
           <div key={name} className="flex justify-between gap-3">
-            <dt className="text-[#8A94A6]">{name}</dt>
-            <dd className="num shrink-0">{value}</dd>
+            <dt className="shrink-0 text-[#8A94A6]">{name}</dt>
+            <dd className="num text-right">{value}</dd>
           </div>
         ))}
       </dl>
-      <p className="mt-2 text-xs text-[#C5CCD8]">
-        With a ${ACCOUNT} account at {riskPct}% risk: position {usd(size.position)}. Stop loses about {usd(size.loss)}, {call.first == null ? 'the target' : 'the big target'} makes about {usd(size.gain)}.
-      </p>
-      {call.first != null ? <p className="mt-1 text-xs text-[#8A94A6]">Target 1 is where you could close a third to feel safer. In tests that earned about 40% less, so the rule holds everything.</p> : null}
-      <div data-leverage="1" className={`mt-2 rounded-xl p-2 text-xs ${lev.beforeStop ? 'bg-[#FF3B6B]/12' : 'bg-[#101826]'}`}>
-        <div className="flex items-center gap-1">
-          <span className="mr-auto font-semibold">Leverage</span>
-          {LEVERAGES.map((n) => (
-            <button key={n} aria-pressed={leverage === n} onClick={() => onLeverage(n)} className={`h-8 rounded-lg px-3 text-xs font-semibold ${leverage === n ? 'bg-[#F3F6FA] text-[#05070D]' : 'bg-[#171E2B] text-[#8A94A6]'}`}>{n}x</button>
-          ))}
-        </div>
-        <p className={`mt-2 ${lev.beforeStop ? 'text-[#FF3B6B]' : 'text-[#C5CCD8]'}`}>
-          At {leverage}x the exchange closes you at about {price(lev.liquidation)}. {lev.beforeStop ? `That is too close: your stop cannot protect you. ${lev.safe}x is the most this stop allows, and lower is safer.` : 'Your stop comes first.'}
-        </p>
-        <p className="mt-1 text-[#8A94A6]">Putting all ${ACCOUNT} in at {leverage}x: {lev.stopLoss >= 0.995 ? 'one losing trade takes all of it.' : `one stop loses about ${usd(ACCOUNT * lev.stopLoss)}.`}</p>
-      </div>
+      {waiting ? (
+        <p className="mt-2 text-xs text-[#8A94A6]">Stop and target appear after the entry confirms. Until then, follow the wait condition and the live price.</p>
+      ) : (
+        <>
+          <p className="mt-2 text-xs text-[#C5CCD8]">
+            With a ${ACCOUNT} account at {riskPct}% risk: position {usd(size.position)}. Stop loses about {usd(size.loss)}, {call.first == null ? 'the target' : 'the big target'} makes about {usd(size.gain)}.
+          </p>
+          {call.first != null ? <p className="mt-1 text-xs text-[#8A94A6]">Target 1 is where you could close a third to feel safer. In tests that earned about 40% less, so the rule holds everything.</p> : null}
+          <div data-leverage="1" className={`mt-2 rounded-xl p-2 text-xs ${lev.beforeStop ? 'bg-[#FF3B6B]/12' : 'bg-[#101826]'}`}>
+            <div className="flex items-center gap-1">
+              <span className="mr-auto font-semibold">Leverage</span>
+              {LEVERAGES.map((n) => (
+                <button key={n} aria-pressed={leverage === n} onClick={() => onLeverage(n)} className={`h-8 rounded-lg px-3 text-xs font-semibold ${leverage === n ? 'bg-[#F3F6FA] text-[#05070D]' : 'bg-[#171E2B] text-[#8A94A6]'}`}>{n}x</button>
+              ))}
+            </div>
+            <p className={`mt-2 ${lev.beforeStop ? 'text-[#FF3B6B]' : 'text-[#C5CCD8]'}`}>
+              At {leverage}x the exchange closes you at about {price(lev.liquidation)}. {lev.beforeStop ? `That is too close: your stop cannot protect you. ${lev.safe}x is the most this stop allows, and lower is safer.` : 'Your stop comes first.'}
+            </p>
+            <p className="mt-1 text-[#8A94A6]">Putting all ${ACCOUNT} in at {leverage}x: {lev.stopLoss >= 0.995 ? 'one losing trade takes all of it.' : `one stop loses about ${usd(ACCOUNT * lev.stopLoss)}.`}</p>
+          </div>
+        </>
+      )}
       {status === 'NOW' ? <button className="mt-2 h-10 w-full rounded-xl bg-[#F3F6FA] text-sm font-semibold text-[#05070D]" onClick={onUse}>Fill paper ticket</button> : null}
     </div>
   )

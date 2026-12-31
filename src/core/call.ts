@@ -3,7 +3,7 @@ import { summarize, type RuleTest, type Tally } from './guard.ts'
 import { ema } from './math.ts'
 
 /**
- * Join the 4-hour trend after a pullback. The answer is the same on every chart.
+ * Join the 4-hour trend after a pullback. Big trades use 4-hour candles; fast trades use 1-hour candles.
  * Up trend: the 50 average is above the 200. Entry: a candle dips to the 50 average and closes back above it.
  * The stop is a few average candles away. Tighter ones lost money: noise and fees took them out. Winners run until
  * price closes beyond the channel extreme or reaches the target. Down trends are the mirror image.

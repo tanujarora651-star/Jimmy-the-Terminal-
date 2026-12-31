@@ -27,8 +27,9 @@ import { applyCandle, applyTrade, mergeCandles, startStreams } from '../venues/s
 import { ChartPane, type OverlayFlags } from './ChartPane'
 import { BlackBoxCard, headline, isTouching } from './BlackBoxCard'
 import { CallCard, callStatus, sideWord, statusText } from './CallCard'
-import { SetupsCard, isFresh, rankSetups, type CallKey, type Calls, type CoinCall } from './SetupsCard'
+import { SetupsCard, isFresh, rankScalps, rankSetups, type CallKey, type Calls, type CoinCall } from './SetupsCard'
 import { RULES, leverageCheck, type RuleId } from '../core/call'
+import { chartForRule, planConfirmed, ruleForChart } from '../core/plan'
 import { guardMessage, MoneyGuardCard } from './MoneyGuardCard'
 import { currentBox, type BlackBox, type BoxOutcome } from '../core/blackbox'
 import { ErrorBoundary } from '../components/ErrorBoundary'
@@ -45,7 +46,7 @@ const SCANNED: Sym[] = ['BTC', 'ETH', 'SOL', 'XAU']
 const COINS: Sym[] = SYMS.filter((id) => id !== 'XAU')
 const CALLS_KEY = 'jimmy.calls.v4'
 /** Every coin with every rule. */
-const JOBS: { sym: Sym; rule: RuleId }[] = (['scalp', 'fast', 'slow'] as const).flatMap((rule) => SYMS.map((id) => ({ sym: id, rule })))
+const JOBS: { sym: Sym; rule: RuleId }[] = (['slow', 'fast', 'scalp'] as const).flatMap((rule) => SYMS.map((id) => ({ sym: id, rule })))
 
 /** Answers are kept until the next candle, so opening the app again does not load years of prices again. */
 function loadCalls(): Calls {
@@ -111,8 +112,8 @@ function loadOverlays(): OverlayFlags {
 
 export default function TerminalApp() {
   const [sym, setSym] = useState<Sym>('BTC')
-  const [tf, setTf] = useState<Timeframe>('15m')
-  const [snap, setSnap] = useState<VenueSnapshot | null>(() => readCache('BTC', '15m'))
+  const [tf, setTf] = useState<Timeframe>('4h')
+  const [snap, setSnap] = useState<VenueSnapshot | null>(() => readCache('BTC', '4h'))
   const [quotes, setQuotes] = useState<TickerQuote[]>([])
   const [scanner, setScanner] = useState<SetupRecord[]>([])
   const [error, setError] = useState('')
@@ -1031,9 +1032,10 @@ export default function TerminalApp() {
   }, [])
 
   const allSetups = rankSetups(SYMS, calls, marks, pause, settings.guard)
-  // Each kind of trade has its own charts: scalps up to 15m, fast trades on 1H and 4H, big trades on 1D.
-  const ruleId: RuleId = tf === '1d' ? 'slow' : tf === '1h' || tf === '4h' ? 'fast' : 'scalp'
-  const setups = allSetups.filter((row) => row.call.rule === ruleId)
+  const practiceScalps = rankScalps(SYMS, calls, marks, pause, settings.guard)
+  // Big trades on 4H and 1D, fast trades on 1H, practice scalps on the smaller charts.
+  const ruleId: RuleId = ruleForChart(tf)
+  const setups = allSetups
   const rawCall = calls[`${sym}:${ruleId}`]?.call ?? null
   // An answer more than one candle old is not an answer.
   const freshCall = rawCall && isFresh(rawCall) ? rawCall : null
@@ -1049,7 +1051,7 @@ export default function TerminalApp() {
       const key = `${row.sym}:${row.call.rule}:${row.call.since}`
       if (announced.current.has(key)) continue
       announced.current.add(key)
-      alertOnce(`call:${key}`, `Setup open: ${row.sym} ${sideWord(row.call.side)}, ${row.call.rule === 'slow' ? 'big trade on 1D' : 'fast trade'}`, settings.chime)
+      alertOnce(`call:${key}`, `Setup open: ${row.sym} ${sideWord(row.call.side)}, ${row.call.rule === 'slow' ? 'big trade on 4H' : 'fast trade on 1H'}`, settings.chime)
     }
   }, [openKey, settings.guard])
 
@@ -1075,14 +1077,15 @@ export default function TerminalApp() {
     if (next !== book) persist(next)
   }, [calls, book, quotes])
 
-  const planSpec = freshCall && callLive && callNow !== 'STOPPED OUT' && callNow !== 'TOO LATE'
+  const planSpec = freshCall && callLive && planConfirmed(freshCall) && callNow !== 'STOPPED OUT' && callNow !== 'TOO LATE'
     ? { side: freshCall.side, zone: freshCall.zone, stop: freshCall.stop, target: freshCall.target, price: callLive, active: callNow === 'NOW' && ruleId !== 'scalp', targetName: ruleId === 'scalp' ? 'TARGET' : 'BIG TARGET', first: freshCall.first }
     : null
 
   const setupsCard = (
     <SetupsCard
       rows={setups}
-      loading={JOBS.filter((job) => job.rule === ruleId && !calls[`${job.sym}:${job.rule}`]).length}
+      scalps={practiceScalps}
+      loading={JOBS.filter((job) => job.rule !== 'scalp' && !calls[`${job.sym}:${job.rule}`]).length}
       coins={COINS}
       calls={calls}
       sym={sym}
@@ -1092,8 +1095,8 @@ export default function TerminalApp() {
         setSettings((prev) => ({ ...prev, riskPct, riskChosen: true }))
         setTicketRisk(riskPct)
       }}
-      onOpen={(id) => {
-        switchMarket(id)
+      onOpen={(id, nextRule) => {
+        switchMarket(id, chartForRule(nextRule))
         goTo('Chart')
       }}
     />
@@ -1189,7 +1192,7 @@ export default function TerminalApp() {
           funding={snap.fundingHist.length ? snap.fundingHist : [{ time: snap.candles.at(-1)!.time, value: snap.funding }]}
           overlays={overlays}
           plan={planSpec}
-          planStatus={freshCall && callNow ? (callNow === 'NOW' ? `${statusText(freshCall, callNow)} · in zone` : `${sideWord(freshCall.side)} · ${statusText(freshCall, callNow)}`) : ''}
+          planStatus={freshCall && callNow ? (callNow === 'NOW' ? `${statusText(freshCall, callNow)} · in zone` : planConfirmed(freshCall) ? `${sideWord(freshCall.side)} · ${statusText(freshCall, callNow)}` : `${sideWord(freshCall.side)} · WAITING · ${freshCall.waitingFor}`) : ''}
           // A box for the other side would argue with the plan, so its text is left out.
           boxStatus={latestBox && (!freshCall || (latestBox.box.state === 'BUY') === (freshCall.side === 'LONG')) ? boxStatusText(latestBox, snap.last, Boolean(guardBlock('box', sym, tf))) : ''}
         />

@@ -116,7 +116,7 @@ These are Jimmy's own rules, inferred from how such boxes are commonly drawn, an
 
 ## Final answer
 
-One answer per market, identical on every chart. The 4H and 1H trends must agree, the brains must lean that way, a clean 15m entry must exist, and the whole rule must have been profitable on past prices. If any check fails the answer is NO TRADE. It is decided on closed 15m candles. No trade is certain.
+The terminal opens on the 4H chart and lists the best setups from rules that made money after costs in both test periods: big trades on 4H candles, fast trades on 1H candles. Tap a setup to open that coin on the matching chart. Practice scalps stay on the 15m chart and in a separate list. A waiting plan shows when to enter. Stop and target appear only after the entry confirms. If any check fails the answer is NO TRADE. No trade is certain.
 
 ## Money Guard
 
