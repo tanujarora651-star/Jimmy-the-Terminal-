@@ -6,7 +6,35 @@ import { bucketOf } from './bars.ts'
 import { tfName } from './market.ts'
 import { isOn, type PlanView, type PrimeView } from './live.ts'
 import { profileFromCandles } from './profile.ts'
-import { FAMILY, type Trigger } from './rules.ts'
+import { FAMILY, type Stage, type Trigger } from './rules.ts'
+
+const STEP: Partial<Record<Stage, [number, string]>> = { CREATED: [0, 'wait for tap'], WATCHING: [0, 'wait for tap'], TAPPED: [1, 'tapped, wait for 15m close'], CONFIRMED: [2, 'confirmed'], ACTIVE: [3, 'trade open'], TP1: [3, 'target 1 reached'] }
+
+/**
+ * The nearest black box above and below the price, with the step its plan has reached: tap, reaction, confirmed.
+ * A box whose trade is open comes first and stays until the trade ends. Jimmy's own construction: the overlap of two zones of one side.
+ */
+export function blackBoxes(v: PrimeView, trigger: Trigger | 'both'): BlackBox[] {
+  const found = new Map<string, { box: BlackBox; rank: number }>()
+  for (const p of [...v.plans, ...v.ended.filter((x) => isOn(x, v.asOf))]) {
+    const { idea } = p
+    const level = p.signal ? { entry: p.trade?.entry ?? p.signal.ref, stop: p.trade?.stop ?? p.signal.stop, tp1: p.signal.tp1 } : p.draft
+    const step = STEP[p.stage]
+    if (idea.family !== 'D' || idea.parts.length !== 2 || !level || !step || (trigger !== 'both' && p.trigger !== trigger)) continue
+    const zone = (x: (typeof idea.parts)[number]) => ({ side: idea.side, top: x.top, bottom: x.bottom, from: x.from, known: 0, kind: x.kind, scale: 'chart' as const })
+    const tap = p.log.find((l) => l.stage === 'TAPPED')
+    // Both triggers wait at the same box. It shows the one that is further on.
+    const key = [idea.side, idea.top, idea.bottom].join()
+    if ((found.get(key)?.rank ?? -1) >= step[0]) continue
+    found.set(key, { rank: step[0], box: {
+      id: idea.id, state: idea.side > 0 ? 'BUY' : 'SELL', top: idea.top, bottom: idea.bottom, from: idea.from, zones: [zone(idea.parts[0]!), zone(idea.parts[1]!)],
+      signalTime: idea.created, signalIndex: 0, tapIndex: null, tapTime: tap ? tap.time - 1 : null, entry: level.entry, stop: level.stop, target: level.tp1, status: step[1],
+    } })
+  }
+  const away = (b: BlackBox) => Math.max(0, b.bottom - v.price, v.price - b.top)
+  const nearest = (state: BlackBox['state']) => [...found.values()].filter((x) => x.box.state === state).sort((a, b) => Number(b.rank > 2) - Number(a.rank > 2) || away(a.box) - away(b.box)).slice(0, 1).map((x) => x.box)
+  return [...nearest('BUY'), ...nearest('SELL')]
+}
 
 /** PRIME's own levels in the shape the shared chart already draws. `candles` are the closed ones on the chart. */
 export function primeOverlay(v: PrimeView, candles: Candle[], tf: number, trigger: Trigger, vwap: number[] = [], main: PlanView | null = null): OverlayModel {
@@ -15,16 +43,7 @@ export function primeOverlay(v: PrimeView, candles: Candle[], tf: number, trigge
   const last = candles.at(-1)?.time ?? 0
   // Zones start on other timeframes, so they are moved to the chart candle that contains that moment.
   const at = (time: number) => Math.min(last, Math.max(first, bucketOf(time, tf)))
-  const boxes = v.plans.filter((p) => p.trigger === trigger && p.idea.family === 'D' && p.idea.parts.length === 2).map((p): BlackBox => {
-    const { idea } = p
-    const zone = (x: (typeof idea.parts)[number]) => ({ side: idea.side, top: x.top, bottom: x.bottom, from: at(x.from), known: 0, kind: x.kind, scale: 'chart' as const })
-    return {
-      id: idea.id, state: idea.side > 0 ? 'BUY' : 'SELL', top: idea.top, bottom: idea.bottom, from: at(idea.from), zones: [zone(idea.parts[0]!), zone(idea.parts[1]!)],
-      signalTime: idea.created, signalIndex: 0, tapIndex: null, tapTime: p.log.find((l) => l.stage === 'TAPPED') ? at(p.log.find((l) => l.stage === 'TAPPED')!.time - 1) : null,
-      entry: p.draft!.entry, stop: p.draft!.stop, target: p.draft!.tp1,
-    }
-  })
-  const near = (side: 1 | -1) => boxes.filter((b) => (b.state === 'BUY') === side > 0).sort((a, b) => Math.abs(a.entry - v.price) - Math.abs(b.entry - v.price)).slice(0, 1)
+  const boxes = blackBoxes(v, main ? 'both' : trigger).map((b) => ({ ...b, from: at(b.from), tapTime: b.tapTime == null ? null : at(b.tapTime), zones: b.zones.map((z) => ({ ...z, from: at(z.from) })) as BlackBox['zones'] }))
   const fresh = (touches: number) => (touches ? 'tested' : 'fresh')
   const line = (kind: 'high' | 'low') => {
     const [a, b] = v.pivots.filter((p) => p.kind === kind).slice(-2)
@@ -65,7 +84,7 @@ export function primeOverlay(v: PrimeView, candles: Candle[], tf: number, trigge
   const profile = profileFromCandles(candles)
   return {
     ...shared,
-    boxes: [...near(1), ...near(-1)],
+    boxes,
     zones: v.zones.filter((z) => z.kind === 'OB').map((z) => ({ kind: z.side > 0 ? 'buy' : 'sell', top: z.top, bottom: z.bottom, time: at(z.from), label: `${tfName(z.tf)} ${z.side > 0 ? 'demand' : 'supply'} · ${fresh(z.touches)}` })),
     gaps: v.zones.filter((z) => z.kind === 'FVG').map((z) => ({ side: z.side > 0 ? 'bull' : 'bear', top: z.top, bottom: z.bottom, time: at(z.from), fill: z.fill > 0 ? 'partial' : 'fresh' })),
     levels: [

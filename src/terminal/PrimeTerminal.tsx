@@ -10,7 +10,7 @@ import { ABOUT, PANES, onCandles, rsi, sessionVwap, whyNot, type Available, type
 import { riskState, type Alert } from '../core/prime/journal'
 import { decide, focusPlan, inShow, isOpen, mainPlan, methodOf, only, solo, type PlanView, type PrimeView } from '../core/prime/live'
 import { liquidityMap } from '../core/prime/liquidity'
-import { primeOverlay } from '../core/prime/overlay'
+import { blackBoxes, primeOverlay } from '../core/prime/overlay'
 import type { Trigger } from '../core/prime/rules'
 import { resultR } from '../core/prime/trade'
 import { when } from '../core/steps'
@@ -253,6 +253,16 @@ export default function PrimeTerminal() {
       {until == null && candles.length && candlesAreStale(candles, tf) ? <div className="pointer-events-none absolute inset-x-0 bottom-10 z-10 text-center text-xs text-[#FFB800]">Updating candles…</div> : null}
     </div>
   )
+  const boxes = view?.feed.ok && on.blackbox ? blackBoxes(view, both) : []
+  const boxLine = view?.feed.ok && on.blackbox ? (
+    <section data-black-boxes={boxes.length} className="rounded-2xl border border-white/10 bg-black px-3 py-2 text-xs">
+      <div className="flex items-center justify-between gap-2"><h3 className="font-semibold">Black box</h3><span className="text-[10px] text-[#8A94A6]">Jimmy’s own, failed its test · paper</span></div>
+      {boxes.length ? boxes.map((b) => {
+        const away = last ? Math.max(0, b.bottom - last, last - b.top) / last * 100 : null
+        return <div key={b.id} data-black-box={b.state} className="num mt-1 flex flex-wrap justify-between gap-x-3"><span><span className={b.state === 'BUY' ? 'text-[#00F5A0]' : 'text-[#FF3B6B]'}>{b.state}</span> {formatPrice(sym, b.bottom)} to {formatPrice(sym, b.top)}</span><span className="text-[#C5CCD8]">{b.status}{away == null ? '' : away === 0 ? ' · price is inside' : ` · ${away.toFixed(1)}% away`}</span></div>
+      }) : <p className="mt-1 text-[#8A94A6]">No black box near the price now.</p>}
+    </section>
+  ) : null
   const source_line = (
     <p data-source="1" className="text-[11px] text-[#8A94A6]">
       {source ? source.label : market.name}. {market.note}.{source?.kind === 'SPOT' && market.perp ? <span className="text-[#FFB800]"> The perpetual could not be reached, so everything here is spot.</span> : null}{source?.kind === 'SPOT' ? ' Spot plans are buys only.' : null}
@@ -290,7 +300,7 @@ export default function PrimeTerminal() {
   const live = until == null && snap?.live
   const move24 = snap && Number.isFinite(snap.changePct) ? `${snap.changePct.toFixed(2)}%` : '—'
   const words: [IndicatorId, ReactNode][] = [
-    ['ema9', <span className="text-[#00D9FF]">EMA 9</span>], ['ema20', <span className="text-[#00F5A0]">EMA 20</span>], ['vwap', 'dashed: VWAP since 00:00 UTC'], ['fib', 'green and red bands: 0.5–0.618 of the 1H and 4H swing'], ['blackbox', 'black: two zones overlap'], ['channel', 'white: 1H channel'], ['fvg', 'cyan and violet: gaps'],
+    ['ema9', <span className="text-[#00D9FF]">EMA 9</span>], ['ema20', <span className="text-[#00F5A0]">EMA 20</span>], ['vwap', 'dashed: VWAP since 00:00 UTC'], ['fib', 'green and red bands: 0.5–0.618 of the 1H and 4H swing'], ['blackbox', 'black box: two zones overlap, wait for a tap and a 15m close'], ['channel', 'white: 1H channel'], ['fvg', 'cyan and violet: gaps'],
     ['levels', <span className="text-[#FFB800]">amber: day, week and session levels</span>], ['dayprofile', <span className="text-[#FFB800]">amber “est.”: volume levels estimated from candles</span>], ['profile', 'bars on the right: estimated volume by price'], ['liquidity', 'dotted: where stops may rest, a guess'],
   ]
   const key = words.filter(([id]) => shown(id))
@@ -334,7 +344,7 @@ export default function PrimeTerminal() {
           </div>
         </div>
       </header>
-      <div className="border-b border-[rgba(148,163,184,0.14)] bg-[#05070D]/80 px-3 pb-2 backdrop-blur-xl lg:px-4">
+      <div className="border-b border-[rgba(148,163,184,0.14)] bg-[#05070D] px-3 py-2 lg:px-4">
         <SetupBar state={legend.states?.find((s) => s.id === 'steady')} price={btcPrice} problem={legend.error || (legend.few ? 'Too few daily candles from this price source.' : '')} now={now} onOpen={() => {
           if (sym !== 'BTC') pickMarket('BTC')
           setUntil(null)
@@ -356,6 +366,7 @@ export default function PrimeTerminal() {
             {sheet === 'indicators' ? null : <PrimeChips on={on} setOn={setOn} have={have} />}
             {sheets}
             <MtfStrip rows={trends} active={tf} onPick={(next) => { if (!blocked(next)) pickTf(next) }} />
+            {boxLine}
             {chart}
             {legendLine}
             {source_line}
@@ -397,6 +408,7 @@ export default function PrimeTerminal() {
                 {([['indicators', 'Indicators', SlidersHorizontal], ['layout', 'Chart layout', LayoutTemplate]] as const).map(([id, label, Icon]) => <button key={id} data-sheet={id} aria-label={label} aria-expanded={sheet === id} className={`flex h-11 w-10 shrink-0 items-center justify-center rounded-xl ${sheet === id ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#101826] text-[#8A94A6]'}`} onClick={() => toggle(id)}><Icon size={18} /></button>)}
               </div>
               {sheets}
+              {boxLine}
               {chart}
               {legendLine}
               {source_line}

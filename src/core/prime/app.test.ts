@@ -6,7 +6,7 @@ import { M15, MINUTE } from './bars.ts'
 import { MAX_RISK, closedTrades, emptyBook, record, riskState, type Book } from './journal.ts'
 import { liquidityMap } from './liquidity.ts'
 import { LIVE_RULES, decide, focusPlan, isOn, isOpen, mainPlan, methodOf, only, runPrime, solo, type PrimeView } from './live.ts'
-import { primeOverlay } from './overlay.ts'
+import { blackBoxes, primeOverlay } from './overlay.ts'
 import { PERP_COSTS } from './rules.ts'
 import { resultR } from './trade.ts'
 
@@ -277,4 +277,22 @@ test('lines keep their slope and old marks keep their time when they begin befor
     for (const b of v.breaks.filter((x) => x.known <= from)) assert.ok(short.structure.some((s) => s.price === b.price && s.time < from))
   }
   assert.ok(cut > 0)
+})
+
+test('a black box is a real Black Box plan, shown once, with the step its plan has reached', () => {
+  const steps = new Set<string>()
+  for (const v of passes) {
+    const boxes = blackBoxes(v, 'both')
+    assert.ok(boxes.filter((b) => b.state === 'BUY').length <= 1 && boxes.filter((b) => b.state === 'SELL').length <= 1)
+    for (const b of boxes) {
+      const own = [...v.plans, ...v.ended].filter((p) => p.idea.family === 'D' && p.idea.top === b.top && p.idea.bottom === b.bottom && (p.idea.side > 0) === (b.state === 'BUY'))
+      assert.ok(own.length > 0 && b.top > b.bottom)
+      assert.ok(b.from <= v.asOf && (b.tapTime ?? 0) <= v.asOf)
+      assert.equal(b.status !== 'wait for tap', own.some((p) => p.log.some((l) => l.stage === 'TAPPED')))
+      steps.add(b.status!)
+    }
+    // A waiting box that is left out is further away than the one shown.
+    for (const p of v.plans.filter((x) => x.idea.family === 'D' && x.idea.parts.length === 2 && x.draft)) assert.ok(boxes.some((b) => (b.state === 'BUY') === (p.idea.side > 0)))
+  }
+  assert.ok(steps.has('wait for tap') && steps.has('tapped, wait for 15m close'), [...steps].join())
 })

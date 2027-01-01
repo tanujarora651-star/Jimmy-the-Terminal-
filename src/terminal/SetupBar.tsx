@@ -40,7 +40,7 @@ export function SetupBar({ state, price, problem, now, onOpen }: { state: Legend
   const color = live ? (s.side > 0 ? '#00F5A0' : '#FF3B6B') : s.state === 'close' ? '#FFB800' : '#8A94A6'
   const since = state?.open[0]?.opened
   return (
-    <div data-setup-bar={s.state} data-side={s.side} className="mt-2 flex w-full items-center gap-3 rounded-xl border bg-[#0B1220] px-3 py-1.5 text-left" style={{ borderColor: live || s.state === 'close' ? color : 'rgba(255,255,255,0.1)', background: live ? `${color}1F` : undefined }}>
+    <div data-setup-bar={s.state} data-side={s.side} className="flex w-full items-center gap-3 rounded-xl border bg-[#0B1220] px-3 py-1.5 text-left" style={{ borderColor: live || s.state === 'close' ? color : 'rgba(255,255,255,0.1)', background: live ? `${color}1F` : undefined }}>
       <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${live || s.state === 'close' ? 'pulse-dot' : ''}`} style={{ background: color }} />
       <span className="min-w-0 flex-1" role="status">
         <span className="block text-[13px] font-semibold" style={{ color: s.state === 'loading' || s.state === 'waiting' || s.state === 'ended' ? '#F3F6FA' : color }}>{s.title}{since && s.state === 'active' ? <span className="text-[11px] font-normal text-[#8A94A6]"> since {when(since).split(',')[0]}</span> : null}</span>

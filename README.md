@@ -80,7 +80,7 @@ The full back-test, including what failed, is in [research/one-percent/REPORT.md
 
 The `PRIME` tab at the top is a second workspace beside the 1% strategy. Switching tabs keeps the chart, the chosen timeframe and the scroll position of both.
 
-It waits for price to reach a zone, react, and close a 15m candle that confirms the move. Four setups are followed: trend retest, breakout retest, sweep and reclaim, and the Black Box. Each has an early and a safer trigger, a stop, two targets, an expiry and a list of reasons for and against. It also has a replay, a risk calculator, a checklist, a liquidity map and a paper journal.
+It waits for price to reach a zone, react, and close a 15m candle that confirms the move. Four setups are followed: trend retest, breakout retest, sweep and reclaim, and the Black Box. Each has an early and a safer trigger, a stop, two targets, an expiry and a list of reasons for and against. The nearest black box above and below the price is drawn in black with its step (wait for tap, tapped, confirmed, trade open). It is Jimmy's own construction and did not pass its test. It also has a replay, a risk calculator, a checklist, a liquidity map and a paper journal.
 
 None of its 29 tested rules passed, so its answer is always **NO TRADE** and its plans are paper only. There is no way to send an order. Gold is the Binance `XAUUSDT` perpetual. It is not spot XAUUSD, and PAXG is listed separately.
 

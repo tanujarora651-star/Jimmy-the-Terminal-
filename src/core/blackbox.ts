@@ -33,6 +33,8 @@ export interface BlackBox {
   entry: number
   stop: number
   target: number
+  /** Where its plan stands, in words. Only PRIME fills this, and then the box is drawn on its own, without its two zones. */
+  status?: string
 }
 
 export type BoxOutcome = 'WAITING' | 'MISSED' | 'OPEN' | 'WIN' | 'LOSS' | 'TIMEOUT'
