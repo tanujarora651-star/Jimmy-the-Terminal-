@@ -1,9 +1,10 @@
 import { useState, type ReactNode } from 'react'
 import { govern, liquidationPrice } from '../core/governor'
 import { closedTrades, dollars as cash, riskState, type Book, type Entry } from '../core/prime/journal'
-import { decide, isOpen, mainPlan, type Evidence, type PlanView, type PrimeView } from '../core/prime/live'
+import { decide, isOpen, mainPlan, methodOf, type Evidence, type Method, type PlanView, type PrimeView } from '../core/prime/live'
 import type { LiquidityRow } from '../core/prime/liquidity'
 import RESULTS from '../core/prime/results.json'
+import V4 from '../core/prime/results-v4.json'
 import { FAMILY, FIXED, REASONS, netReward, type Costs, type Stage, type Trigger } from '../core/prime/rules'
 import { openR, resultR } from '../core/prime/trade'
 import { when } from '../core/steps'
@@ -15,7 +16,9 @@ const card = 'rounded-2xl border border-white/10 bg-[#0B1220] p-3 text-xs'
 const sideOf = (side: number) => (side > 0 ? 'LONG' as const : 'SHORT' as const)
 const buySell = (side: number) => (side > 0 ? 'BUY' : 'SELL')
 const signedR = (r: number) => `${r >= 0 ? '+' : '−'}${Math.abs(r).toFixed(2)}R`
-export const PASSED: string[] = RESULTS.passed
+export const PASSED: string[] = [...RESULTS.passed, ...V4.passed]
+/** v4 was tested after the others, so its count includes them. */
+const TRIES = V4.hypotheses
 
 export const STAGE: Record<Stage, string> = {
   CREATED: 'New', WATCHING: 'Waiting for the zone', TAPPED: 'In the zone, not confirmed', CONFIRMED: 'Confirmed', ACTIVE: 'Paper trade open', TP1: 'Target 1 reached', TP2: 'Target 2 reached',
@@ -34,6 +37,22 @@ export function TriggerPick({ trigger, onPick }: { trigger: Trigger; onPick: (t:
         <button key={id} data-trigger={id} aria-pressed={trigger === id} onClick={() => onPick(id)} className={`h-10 rounded-xl text-xs font-semibold ${trigger === id ? 'bg-[#F3F6FA] text-[#05070D]' : 'bg-[#101826] text-[#8A94A6]'}`}>{name}</button>
       ))}
     </div>
+  )
+}
+
+/** Which set of rules to look at. Both keep running on paper whichever is shown. */
+export function MethodPick({ method, onPick }: { method: Method; onPick: (m: Method) => void }) {
+  return (
+    <section data-method={method} className={card}>
+      <div className="grid grid-cols-2 gap-2">
+        {([['fib', 'Fib retest'], ['first', 'First rules']] as const).map(([id, name]) => (
+          <button key={id} data-method-pick={id} aria-pressed={method === id} onClick={() => onPick(id)} className={`h-10 rounded-xl text-xs font-semibold ${method === id ? 'bg-[#F3F6FA] text-[#05070D]' : 'bg-[#101826] text-[#8A94A6]'}`}>{name}</button>
+        ))}
+      </div>
+      <p className={`mt-2 text-[11px] ${MUTED}`}>{method === 'fib'
+        ? 'Side from the last 4H break, then the 0.5–0.618 zone of the 1H or 4H swing, then a closed 15m candle. Our own reading of a public Trading Junction live stream. Not its terminal, whose logic is private.'
+        : 'Trend, breakout, sweep and Black Box rules. Jimmy’s own.'}</p>
+    </section>
   )
 }
 
@@ -74,7 +93,7 @@ export function PrimeCard({ sym, view, trigger, paused, now, replay, mark }: { s
     <section data-prime-call="1" data-word={d.word} data-paper={d.paper} className="rounded-2xl border border-white/20 bg-[#0B1220] p-3">
       <p className={`text-[11px] ${MUTED}`}>{sym}{p ? ` · ${FAMILY[p.idea.family]}` : ''} · {trigger === 'safe' ? 'safer' : 'early'} · paper only</p>
       <h2 className={`mt-1 text-2xl font-bold ${color}`}>{view ? d.word : 'LOADING…'}</h2>
-      <p className="mt-1 text-xs text-[#C5CCD8]">{!view ? 'Reading about 60 days of candles.' : !PASSED.length ? `None of the ${RESULTS.hypotheses} PRIME rules passed its tests, so this tab never says to trade.` : d.reasons[0]?.text}</p>
+      <p className="mt-1 text-xs text-[#C5CCD8]">{!view ? 'Reading about 60 days of candles.' : !PASSED.length ? `None of the ${TRIES} PRIME rules passed its tests, so this tab never says to trade.` : d.reasons[0]?.text}</p>
       {p && view ? (
         <>
           <div data-paper-plan="1" className="mt-3 flex items-center gap-2 rounded-xl bg-[#101826] px-3 py-2 text-xs">
@@ -321,10 +340,10 @@ function EntryRow({ e }: { e: Entry }) {
   )
 }
 
-export function PrimeJournal({ book, trigger, now }: { book: Book; trigger: Trigger; now: number }) {
+export function PrimeJournal({ book, trigger, method, now }: { book: Book; trigger: Trigger; method: Method; now: number }) {
   const [all, setAll] = useState(false)
-  const mine = book.entries.filter((e) => e.trigger === trigger)
-  const closed = closedTrades(book, trigger)
+  const mine = book.entries.filter((e) => e.trigger === trigger && methodOf(e.rule) === method)
+  const closed = closedTrades(book, trigger).filter((e) => methodOf(e.rule) === method)
   const running = mine.filter((e) => e.trade && e.trade.closed == null && !e.lost)
   const state = riskState(book, trigger, now)
   const total = closed.reduce((n, e) => n + resultR(e.trade!), 0)
@@ -345,7 +364,7 @@ export function PrimeJournal({ book, trigger, now }: { book: Book; trigger: Trig
           </div>
         ))}
       </div>
-      <p className={`mt-2 text-[11px] ${MUTED}`}>{closed.length ? `${won} won, ${closed.length - won} lost, after fees and slippage. ` : ''}Only plans seen before they were confirmed count. Plans are added while this tab has the market open. This is an experiment with rules that failed their tests.</p>
+      <p className={`mt-2 text-[11px] ${MUTED}`}>{closed.length ? `${won} won, ${closed.length - won} lost, after fees and slippage. ` : ''}Only plans seen before they were confirmed count. The paper account is shared by both sets of rules, and so are its loss limits. Plans are added while this tab has the market open. This is an experiment with rules that failed their tests.</p>
       <div className="mt-2 grid grid-cols-2 gap-2">
         {([[false, 'Trades'], [true, 'Every plan']] as const).map(([id, name]) => <button key={name} data-journal={id ? 'all' : 'trades'} aria-pressed={all === id} onClick={() => setAll(id)} className={`h-10 rounded-xl text-xs font-semibold ${all === id ? 'bg-[#171E2B] ring-1 ring-white/20' : 'bg-[#101826] text-[#8A94A6]'}`}>{name}</button>)}
       </div>
@@ -358,23 +377,24 @@ export function PrimeJournal({ book, trigger, now }: { book: Book; trigger: Trig
 }
 
 const MARKET_NAME: Record<string, string> = { BTC_PERP: 'BTC perpetual', BTC_SPOT: 'BTC spot, buys only', ETH_PERP: 'ETH perpetual', XAUUSDT_PERP: 'XAUUSDT perpetual (not XAUUSD)' }
-const VERSIONS: [string, string][] = [['v1', 'v1'], ['v2', 'v2 levels'], ['v3', 'v3 filters'], ['v1-5m', '5m']]
+const VERSIONS: [string, string][] = [['v1', 'v1'], ['v2', 'v2 levels'], ['v3', 'v3 filters'], ['v1-5m', '5m'], ['v4', 'v4 fib']]
 
 export function PrimeResults({ children }: { children?: ReactNode }) {
-  const [version, setVersion] = useState('v1')
-  const [picked, setPicked] = useState('v1-D-safe')
-  const list = RESULTS.rules.filter((r) => (version === 'v1-5m' ? r.id.startsWith('v1-5m') : r.id.startsWith(`${version}-`) && !r.id.startsWith('v1-5m')))
+  const [version, setVersion] = useState('v4')
+  const [picked, setPicked] = useState('v4-E-safe-swing')
+  const from = version === 'v4' ? V4 : RESULTS
+  const list = from.rules.filter((r) => (version === 'v1-5m' ? r.id.startsWith('v1-5m') : r.id.startsWith(`${version}-`) && !r.id.startsWith('v1-5m')))
   const r = list.find((x) => x.id === picked) ?? list[0]!
-  const name = (id: string) => { const part = id.replace('v1-5m', 'v1').split('-'); return `${FAMILY[part[1] as keyof typeof FAMILY]}, ${part[2] === 'safe' ? 'safer' : 'early'}${part[3] ? ` + ${{ ema: '9/20 average', rsi: 'RSI guess', flow: 'volume' }[part[3]]}` : ''}` }
-  const passed = RESULTS.passed.includes(r.id as never)
+  const name = (id: string) => { const part = id.replace('v1-5m', 'v1').split('-'); return `${FAMILY[part[1] as keyof typeof FAMILY]}, ${part[2] === 'safe' ? 'safer' : 'early'}${part[3] ? ` + ${{ ema: '9/20 average', rsi: 'RSI guess', flow: 'volume', swing: 'swing target' }[part[3]]}` : ''}` }
+  const passed = PASSED.includes(r.id)
   return (
     <section data-prime-results="1" className={card}>
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-sm font-semibold">Back-test results</h3>
         <span className={`rounded-md px-2 py-1 text-[10px] font-semibold ${passed ? 'bg-[#00F5A0]/15 text-[#00F5A0]' : 'bg-[#FF3B6B]/15 text-[#FF3B6B]'}`}>{passed ? 'PASSED' : 'NOT VALIDATED'}</span>
       </div>
-      <p className="mt-2 text-[#C5CCD8]">{RESULTS.passed.length ? `${RESULTS.passed.length} of` : 'None of'} {RESULTS.hypotheses} rules passed on 2023 to 2026. Before fees they made about nothing. After fees they lost.</p>
-      <div className="mt-2 grid grid-cols-4 gap-1">
+      <p className="mt-2 text-[#C5CCD8]">{PASSED.length ? `${PASSED.length} of` : 'None of'} {TRIES} rules passed on 2023 to 2026. Before fees they made about nothing. After fees most lost. A rule with fewer than 100 trades shows nothing either way.</p>
+      <div className="mt-2 grid grid-cols-5 gap-1">
         {VERSIONS.map(([id, label]) => <button key={id} aria-pressed={version === id} onClick={() => setVersion(id)} className={`h-10 rounded-xl text-[11px] font-semibold ${version === id ? 'bg-[#F3F6FA] text-[#05070D]' : 'bg-[#101826] text-[#8A94A6]'}`}>{label}</button>)}
       </div>
       <div className="mt-2 space-y-1">
@@ -396,7 +416,7 @@ export function PrimeResults({ children }: { children?: ReactNode }) {
         ))}
       </div>
       <div className="mt-3 space-y-1">
-        {RESULTS.checks.map((c, i) => <div key={c} className="flex gap-2 text-[#C5CCD8]"><span className={`w-8 shrink-0 font-semibold ${r.checks[i] ? 'text-[#00F5A0]' : 'text-[#FF3B6B]'}`}>{r.checks[i] ? 'Pass' : 'Fail'}</span><span>{c}</span></div>)}
+        {from.checks.map((c, i) => <div key={c} className="flex gap-2 text-[#C5CCD8]"><span className={`w-8 shrink-0 font-semibold ${r.checks[i] ? 'text-[#00F5A0]' : 'text-[#FF3B6B]'}`}>{r.checks[i] ? 'Pass' : 'Fail'}</span><span>{c}</span></div>)}
       </div>
       <p className={`mt-3 text-[11px] ${MUTED}`}>The rules are Jimmy’s own, written down before testing. They are not anyone else’s indicator. Past results, not a promise.</p>
       {children}

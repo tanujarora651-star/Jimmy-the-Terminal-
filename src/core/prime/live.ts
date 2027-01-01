@@ -1,15 +1,20 @@
 import type { Candle } from '../events'
 import { DAY, H4, HOUR, M15, MINUTE, checkFeed, type FeedCheck } from './bars.ts'
-import { Market, tfName, type Pool } from './market.ts'
+import { Market, tfName, type Leg, type Pool } from './market.ts'
 import { Planner, type Plan } from './plans.ts'
 import { profileFromCandles, type VolumeProfile } from './profile.ts'
-import { DEFAULT, FAMILY, FIXED, REASONS, RULES_15, netReward, type Costs, type Idea, type Reason, type Signal, type Stage, type Trigger } from './rules.ts'
+import { DEFAULT, FAMILY, FIXED, REASONS, RULES_15, RULES_V4, netReward, targets, type Costs, type Idea, type Reason, type Signal, type Stage, type Trigger } from './rules.ts'
 import { sessionAt, type SessionId, type SessionRange } from './sessions.ts'
 import type { Break, Pivot, Side, Trend, Zone } from './structure.ts'
 import { openTrade, stepTrade, type Trade } from './trade.ts'
 
-/** The rules the app follows on paper: every family, without filters. Nothing was picked for looking best. */
-export const LIVE_RULES = RULES_15.filter((r) => r.version === 'v1')
+/** Two sets of rules run side by side on paper, each with its own plans and trades. `fib` is v4, `first` is v1. */
+export type Method = 'fib' | 'first'
+export const methodOf = (rule: string): Method => (rule.startsWith('v4-') ? 'fib' : 'first')
+/** Every family of v1 without filters, and v4 with the target that was shown in public. Nothing was picked for looking best. */
+export const LIVE_RULES = [...RULES_15.filter((r) => r.version === 'v1'), ...RULES_V4.filter((r) => r.swing)]
+/** The same market, with the plans of one set of rules only. */
+export const only = (v: PrimeView, method: Method): PrimeView => ({ ...v, plans: v.plans.filter((p) => methodOf(p.rule) === method), ended: v.ended.filter((p) => methodOf(p.rule) === method) })
 
 export interface Evidence { code: string; text: string }
 
@@ -51,6 +56,10 @@ export interface PrimeView {
   sessions: SessionRange[]
   pivots: Pivot[]
   breaks: Break[]
+  /** Newest 1H and 4H swings with their 0.5 to 0.618 part. */
+  swings: Leg[]
+  /** Side of the last 4H close through a 4H swing. */
+  lean: Side | 0
   /** Yesterday in UTC. */
   profile: VolumeProfile | null
   plans: PlanView[]
@@ -130,7 +139,7 @@ export function runPrime(rows: Candle[], o: RunOptions): PrimeView | null {
     const far = tapped ? (side > 0 ? Math.min(plan.extreme, idea.bottom) : Math.max(plan.extreme, idea.top)) : side > 0 ? idea.bottom : idea.top
     const stop = far - side * DEFAULT.buffer * m.atr
     const risk = Math.abs(entry - stop)
-    const tp1 = entry + side * FIXED.tp1 * risk
+    const { tp1, tp2 } = targets(p.rule, idea, entry, risk)
     const facts = evidence(m, idea, profile)
     const net = netReward(entry, stop, tp1, o.costs)
     if (net < FIXED.minNet) facts.against.push(ev('COSTS', REASONS.COSTS_EAT_REWARD))
@@ -138,14 +147,14 @@ export function runPrime(rows: Candle[], o: RunOptions): PrimeView | null {
     return {
       ...base(plan, p.rule), stage, needs,
       expires: m.now + (tapped ? FIXED.react - plan.since : DEFAULT.wait - plan.waited) * M15,
-      draft: { entry, stop, tp1, tp2: entry + side * FIXED.tp2 * risk, net }, ...facts,
+      draft: { entry, stop, tp1, tp2, net }, ...facts,
     }
   }))
 
   const ended: PlanView[] = done.map(({ plan, rule, facts }) => ({ ...base(plan, rule), stage: plan.stage, expires: null, needs: null, draft: null, signal: plan.signal, ...facts }))
-  for (const trigger of ['early', 'safe'] as const) {
+  for (const method of ['first', 'fib'] as const) for (const trigger of ['early', 'safe'] as const) {
     let free = 0
-    for (const p of ended.filter((x) => x.signal && x.trigger === trigger).sort((a, b) => a.signal!.decided - b.signal!.decided)) {
+    for (const p of ended.filter((x) => x.signal && x.trigger === trigger && methodOf(x.rule) === method).sort((a, b) => a.signal!.decided - b.signal!.decided)) {
       const s = p.signal!
       if (s.decided + MINUTE < free) {
         p.reason = undefined
@@ -172,7 +181,7 @@ export function runPrime(rows: Candle[], o: RunOptions): PrimeView | null {
     trends: [DAY, H4, HOUR, 30 * MINUTE, M15].map((tf) => ({ tf, label: tfName(tf), trend: m.tf.get(tf)!.trend })),
     bias: m.tf.get(H4)!.trend === hour.trend ? ({ up: 1, down: -1, range: 0 } as const)[hour.trend] : 0, ema9: m.ema9, ema20: m.ema20, rsi: m.rsi, session: sessionAt(m.now),
     zones: m.zones.live, pools: m.pools, sessions: m.sessions,
-    pivots: [...hour.highs.slice(-3), ...hour.lows.slice(-3)], breaks: hour.breaks.slice(-3), profile,
+    pivots: [...hour.highs.slice(-3), ...hour.lows.slice(-3)], breaks: hour.breaks.slice(-3), swings: [...m.swings.values()], lean: m.lean(), profile,
     plans, ended,
   }
 }

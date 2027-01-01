@@ -4,7 +4,7 @@ import { DAY, MINUTE } from './bars.ts'
 /** Everything that can be switched on the PRIME chart. Each one is drawn on its own. None of them reaches the engine. */
 export const PANES = ['volume', 'rsi', 'cvd', 'oi', 'funding'] as const
 export type PaneId = (typeof PANES)[number]
-export const ON_PRICE = ['plan', 'trades', 'ema9', 'ema20', 'vwap', 'blackbox', 'zones', 'fvg', 'structure', 'trendlines', 'levels', 'dayprofile', 'profile', 'liquidity'] as const
+export const ON_PRICE = ['plan', 'trades', 'ema9', 'ema20', 'vwap', 'fib', 'blackbox', 'zones', 'fvg', 'structure', 'trendlines', 'channel', 'levels', 'dayprofile', 'profile', 'liquidity'] as const
 export type IndicatorId = (typeof ON_PRICE)[number] | PaneId
 export const INDICATORS: readonly IndicatorId[] = [...ON_PRICE, ...PANES]
 export type IndicatorSet = Record<IndicatorId, boolean>
@@ -16,11 +16,13 @@ export const ABOUT: Record<IndicatorId, { label: string; about: string }> = {
   ema9: { label: 'EMA 9', about: '9-candle average, cyan' },
   ema20: { label: 'EMA 20', about: '20-candle average, green' },
   vwap: { label: 'VWAP', about: 'Average price by volume since 00:00 UTC, dashed' },
+  fib: { label: 'Fib 0.5–0.618', about: 'Where price may come back to in the last 1H and 4H swing' },
   blackbox: { label: 'Black Box', about: 'Two zones that overlap. Jimmy’s own rule' },
   zones: { label: 'Order blocks', about: 'Supply and demand zones' },
   fvg: { label: 'FVG', about: 'Price gaps, cyan and violet' },
   structure: { label: 'Structure', about: 'Breaks of a swing: BOS and CHoCH' },
   trendlines: { label: 'Trendlines', about: 'Through the last two 1H swings' },
+  channel: { label: 'Channel', about: 'Two parallel lines along the last 1H swings. Jimmy’s own way of drawing it' },
   levels: { label: 'Day & session levels', about: 'Highs and lows of the previous day, week and sessions, amber' },
   dayprofile: { label: 'POC / VAH / VAL est.', about: 'Yesterday’s volume levels, estimated from candles' },
   profile: { label: 'Volume profile est.', about: 'Volume by price on this chart, estimated from candles' },
@@ -35,7 +37,7 @@ export const ABOUT: Record<IndicatorId, { label: string; about: string }> = {
 export const GROUPS: { name: string; ids: IndicatorId[] }[] = [
   { name: 'Trade', ids: ['plan', 'trades'] },
   { name: 'Averages', ids: ['ema9', 'ema20', 'vwap'] },
-  { name: 'Zones and structure', ids: ['blackbox', 'zones', 'fvg', 'structure', 'trendlines'] },
+  { name: 'Zones and structure', ids: ['fib', 'blackbox', 'zones', 'fvg', 'structure', 'trendlines', 'channel'] },
   { name: 'Levels', ids: ['levels', 'dayprofile', 'profile', 'liquidity'] },
   { name: 'Panels below the price', ids: [...PANES] },
 ]
@@ -44,7 +46,7 @@ const setOf = (on: readonly IndicatorId[]) => Object.fromEntries(INDICATORS.map(
 export const NOTHING = setOf([])
 /** Switches on all that is drawn on the price. Panels keep their own state, because they take height from it. */
 export const allOnPrice = (now: IndicatorSet): IndicatorSet => ({ ...now, ...Object.fromEntries(ON_PRICE.map((id) => [id, true])) })
-export const defaultsFor = (phone: boolean) => setOf(['plan', 'trades', 'ema9', 'ema20', 'vwap', 'blackbox', ...(phone ? [] : ['zones', 'levels', 'dayprofile'] as const)])
+export const defaultsFor = (phone: boolean) => setOf(['plan', 'trades', 'ema9', 'ema20', 'vwap', 'fib', 'blackbox', ...(phone ? [] : ['zones', 'levels', 'dayprofile'] as const)])
 
 export type HistoryState = 'loading' | 'ok' | 'none'
 export interface Available {

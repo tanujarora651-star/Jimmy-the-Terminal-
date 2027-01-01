@@ -66,6 +66,10 @@ export interface OverlayModel {
   gaps: GapBand[]
   levels: KeyLevel[]
   trends: TrendSeg[]
+  /** The part of a swing that price may come back to. Only PRIME fills these two. */
+  fibs?: { side: 'bull' | 'bear'; top: number; bottom: number; time: number; label: string }[]
+  /** One line, and how far above or below it the parallel one runs. */
+  channel?: { t1: number; p1: number; t2: number; p2: number; offset: number } | null
   pattern: PatternHit | null
   structure: StructureMark[]
   liquidity: LiquidityMark[]

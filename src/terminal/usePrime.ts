@@ -3,7 +3,7 @@ import type { Candle } from '../core/events'
 import { M15, MINUTE } from '../core/prime/bars'
 import { readBook, record, writeBook, type Alert, type Book } from '../core/prime/journal'
 import type { Liquidation } from '../core/prime/liquidity'
-import type { PrimeView, RunOptions } from '../core/prime/live'
+import { methodOf, type Method, type PrimeView, type RunOptions } from '../core/prime/live'
 import type { Timeframe, VenueSnapshot } from '../venues/fetch'
 import { candlesFrom, costsOf, findSource, historyStart, loadPrimeChart, loadPrimeHistory, loadPrimeQuotes, primeStream, type PrimeMarket, type PrimeQuote, type Source } from '../venues/prime'
 import { applyCandle, applyTrade, mergeCandles } from '../venues/stream'
@@ -18,7 +18,7 @@ function join(old: Candle[], next: Candle[]): Candle[] {
 }
 
 /** Loads one market from one source and keeps its chart, plans and paper journal up to date. */
-export function usePrime(market: PrimeMarket, tf: Timeframe, until: number | null, onAlert: (a: Alert) => void) {
+export function usePrime(market: PrimeMarket, tf: Timeframe, until: number | null, method: Method, onAlert: (a: Alert) => void) {
   const [source, setSource] = useState<Source | null>(null)
   const [history, setHistory] = useState<History | null>(null)
   const [snap, setSnap] = useState<VenueSnapshot | null>(null)
@@ -30,6 +30,8 @@ export function usePrime(market: PrimeMarket, tf: Timeframe, until: number | nul
   const [now, setNow] = useState(() => Date.now())
   const alertRef = useRef(onAlert)
   alertRef.current = onAlert
+  const methodRef = useRef(method)
+  methodRef.current = method
 
   useEffect(() => {
     let dead = false
@@ -174,7 +176,7 @@ export function usePrime(market: PrimeMarket, tf: Timeframe, until: number | nul
       const got = record(readBook(), market.id, source.label, next, history.rows, Date.now())
       writeBook(got.book)
       setBook(got.book)
-      for (const a of got.alerts.filter((x) => x.id.includes(':safe:')).slice(-1)) alertRef.current(a)
+      for (const a of got.alerts.filter((x) => x.id.includes(':safe:') && methodOf(got.book.entries.find((e) => x.id.startsWith(`${e.id}:`))?.rule ?? '') === methodRef.current).slice(-1)) alertRef.current(a)
     }
     w.postMessage({ id, rows: history.rows, options })
   }, [history === null, minute, source, until])

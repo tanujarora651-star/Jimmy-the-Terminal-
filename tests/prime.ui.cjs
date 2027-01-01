@@ -182,6 +182,22 @@ async function run(browser, device) {
     await prime.locator('[data-trigger="safe"]').click()
   })
 
+  await check(t('the fib rules and the first rules each show their own plans, and the choice is kept'), async () => {
+    const pick = (id) => prime.locator(`[data-method-pick="${id}"]`)
+    assert.equal(await pick('fib').getAttribute('aria-pressed'), 'true')
+    assert.match(await prime.locator('[data-method]').innerText(), /Not its terminal, whose logic is private/)
+    const kinds = async () => (await prime.locator('[data-prime-call] > p').first().innerText())
+    assert.doesNotMatch(await kinds(), /Trend retest|Breakout retest|Sweep|Black Box/)
+    await pick('first').click()
+    assert.doesNotMatch(await kinds(), /[Ff]ib retest/)
+    assert.equal(await prime.locator('[data-prime-call]').getAttribute('data-word'), 'NO TRADE')
+    await top.locator('[data-place="one"]').click()
+    await top.locator('[data-place="prime"]').click()
+    assert.equal(await pick('first').getAttribute('aria-pressed'), 'true')
+    await pick('fib').click()
+    assert.equal(await prime.locator('[data-prime-call]').getAttribute('data-word'), 'NO TRADE')
+  })
+
   await check(t('a replay stops the clock, is labelled, and writes nothing'), async () => {
     const saved = () => page.evaluate(() => localStorage.getItem('jimmy.prime.v1'))
     const before = await saved()
@@ -302,11 +318,11 @@ async function runLayout(browser, device) {
     await prime.locator('[data-trigger="safe"]').click()
   })
 
-  await check(t('each of the 19 indicators switches alone, and the decision never changes'), async () => {
+  await check(t('each of the 21 indicators switches alone, and the decision never changes'), async () => {
     const before = await decision()
     await sheet().locator('[data-clean]').click()
     const ids = Object.keys(await states())
-    assert.equal(ids.length, 19)
+    assert.equal(ids.length, 21)
     const expected = Object.fromEntries(ids.map((id) => [id, false]))
     assert.deepEqual(await states(), expected)
     for (const id of ids) {
@@ -336,6 +352,11 @@ async function runLayout(browser, device) {
     const look = () => pane().evaluate((e) => [...e.querySelectorAll('canvas')].map((c) => c.toDataURL()).join())
     // The price label follows the market, so a picture is given a moment to become the expected one.
     const until = async (what, good) => { for (let i = 0; i < 12; i++) { await page.waitForTimeout(150); if (good(await look())) return } assert.fail(what) }
+    // These candles end with a plan of the first rules, and without one of the fib rules.
+    await prime.locator('[data-method-pick="first"]').click()
+    assert.notEqual(await prime.locator('[data-prime-call]').getAttribute('data-paper'), 'NO TRADE')
+    // A phone makes room on the right once, when a plan first appears.
+    for (let i = 0; i < 2; i++) { await button('plan').click(); await page.waitForTimeout(300) }
     await page.mouse.move(2, 400)
     await page.waitForTimeout(400)
     for (const id of ['plan', 'trades', 'ema9', 'ema20', 'vwap']) {
@@ -345,6 +366,7 @@ async function runLayout(browser, device) {
       await button(id).click()
       await until(`${id} leaves something behind`, (x) => x === clean)
     }
+    await prime.locator('[data-method-pick="fib"]').click()
   })
 
   await check(t('an indicator that has no data says why and keeps the choice'), async () => {

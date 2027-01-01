@@ -216,7 +216,7 @@ writeFileSync(`${out}/results.json`, JSON.stringify(results, short))
 writeFileSync(`${out}/data_manifest.json`, JSON.stringify(manifest, null, 0).replace(/\},\{"file"/g, '},\n{"file"'))
 const iso = (t: number) => new Date(t).toISOString().slice(0, 16)
 for (const m of MARKETS) {
-  const rows = [...R[m]!.rules.map((r) => [r.id, r.trades] as const), ...Object.entries(R[m]!.baselines)].flatMap(([id, list]) => list.map((t) => [id, iso(t.decided), iso(t.opened), iso(t.closed), t.side > 0 ? 'LONG' : 'SHORT', ...[t.entry, t.stop, t.tp1, t.tp2, t.exit].map((x) => Number(x.toPrecision(8))), t.stage, ...[t.r, t.cost, t.funding].map((x) => x.toFixed(4)), t.session, t.unclear ? 1 : 0].join(',')))
+  const rows = [...R[m]!.rules.map((r) => [r.id, r.trades] as const), ...(earlier ? [] : Object.entries(R[m]!.baselines))].flatMap(([id, list]) => list.map((t) => [id, iso(t.decided), iso(t.opened), iso(t.closed), t.side > 0 ? 'LONG' : 'SHORT', ...[t.entry, t.stop, t.tp1, t.tp2, t.exit].map((x) => Number(x.toPrecision(8))), t.stage, ...[t.r, t.cost, t.funding].map((x) => x.toFixed(4)), t.session, t.unclear ? 1 : 0].join(',')))
   writeFileSync(`${out}/trades_${m}.csv.gz`, gzipSync(['rule,decided_utc,filled_utc,closed_utc,side,entry,first_stop,tp1,tp2,last_exit,end,net_r,cost_r,funding_r,session,stop_and_target_in_one_minute', ...rows].join('\n'), { level: 9 }))
 }
 writeFileSync(`${out}/lines.json`, JSON.stringify(Object.fromEntries([...ids.map((id) => [id, of('BTC_PERP', id).trades] as const), ...Object.entries(R.BTC_PERP!.baselines)].map(([id, t]) => [id, t.reduce<[number, number][]>((a, x) => [...a, [x.closed, (a.at(-1)?.[1] ?? 0) + x.r]], []).filter((_, i, a) => i % Math.ceil(a.length / 400) === 0 || i === a.length - 1)])), short))

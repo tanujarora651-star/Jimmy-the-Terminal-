@@ -5,7 +5,7 @@ import { PRIME_MARKETS, findSource, historyStart } from '../../venues/prime.ts'
 import { M15, MINUTE } from './bars.ts'
 import { MAX_RISK, closedTrades, emptyBook, record, riskState, type Book } from './journal.ts'
 import { liquidityMap } from './liquidity.ts'
-import { LIVE_RULES, decide, isOpen, mainPlan, runPrime, type PrimeView } from './live.ts'
+import { LIVE_RULES, decide, isOpen, mainPlan, methodOf, only, runPrime, type PrimeView } from './live.ts'
 import { primeOverlay } from './overlay.ts'
 import { PERP_COSTS } from './rules.ts'
 import { resultR } from './trade.ts'
@@ -78,7 +78,8 @@ test('old prices stop everything', () => {
 })
 
 test('each market has one plan at a time and an open trade comes first', () => {
-  for (const v of passes) for (const trigger of ['early', 'safe'] as const) {
+  for (const all of passes) for (const method of ['fib', 'first'] as const) for (const trigger of ['early', 'safe'] as const) {
+    const v = only(all, method)
     const open = v.ended.filter((p) => p.trigger === trigger && isOpen(p))
     assert.ok(open.length <= 1)
     if (open.length) assert.equal(mainPlan(v, trigger), open[0])
@@ -198,4 +199,40 @@ test('a coin may use its own spot market, as a whole and with a label', async ()
 test('the engine starts from the same candle all month', () => {
   assert.equal(historyStart(Date.UTC(2026, 5, 2)), historyStart(Date.UTC(2026, 5, 3)))
   assert.equal(new Date(historyStart(Date.UTC(2026, 5, 20))).getUTCDate(), 1)
+})
+
+test('the fib rules run beside the first ones and change nothing about them', () => {
+  const keys = (v: PrimeView) => [...v.plans, ...v.ended].map((p) => p.key)
+  let fibs = 0
+  for (const v of passes) {
+    const [fib, first] = [only(v, 'fib'), only(v, 'first')]
+    assert.equal(keys(fib).length + keys(first).length, keys(v).length)
+    assert.equal(new Set(keys(v)).size, keys(v).length)
+    for (const p of [...first.plans, ...first.ended]) assert.ok(p.rule.startsWith('v1-') && !p.idea.leg)
+    for (const p of [...fib.plans, ...fib.ended]) {
+      fibs++
+      assert.ok(methodOf(p.rule) === 'fib' && p.rule.endsWith('-swing'))
+      // The first target is the end of the swing.
+      if (p.signal) assert.equal(p.signal.tp1, p.idea.leg!.end)
+      if (p.draft) assert.equal(p.draft.tp1, p.idea.leg!.end)
+    }
+    assert.equal(decide(fib, 'safe', []).word, 'NO TRADE')
+  }
+  assert.ok(fibs > 0)
+})
+
+test('the chart shows the fib zones of both swings and a channel that holds its candles', () => {
+  let channels = 0
+  for (const [i, v] of passes.entries()) {
+    const chart = rows.slice(2000 + i - 179, 2001 + i)
+    const model = primeOverlay(v, chart, M15, 'safe')
+    assert.equal(model.fibs!.length, v.swings.length)
+    for (const f of model.fibs!) assert.ok(f.top > f.bottom && f.time >= chart[0]!.time && f.time <= chart.at(-1)!.time)
+    const c = model.channel
+    if (!c) continue
+    channels++
+    const on = (t: number) => c.p1 + ((c.p2 - c.p1) * (t - c.t1)) / (c.t2 - c.t1)
+    for (const x of chart.filter((k) => k.time >= c.t1)) assert.ok(c.offset < 0 ? x.low >= on(x.time) + c.offset - 1e-6 : x.high <= on(x.time) + c.offset + 1e-6)
+  }
+  assert.ok(channels > 0)
 })

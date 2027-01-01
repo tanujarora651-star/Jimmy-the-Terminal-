@@ -30,6 +30,19 @@ export function primeOverlay(v: PrimeView, candles: Candle[], tf: number, trigge
     const [a, b] = v.pivots.filter((p) => p.kind === kind).slice(-2)
     return a && b && at(a.time) < at(b.time) ? [{ t1: at(a.time), p1: a.price, t2: at(b.time), p2: b.price, kind: kind === 'high' ? 'resistance' as const : 'support' as const }] : []
   }
+  // The line follows falling highs, or else rising lows. The other one is moved to the furthest wick since it began.
+  const channel = () => {
+    const pair = (kind: 'high' | 'low') => v.pivots.filter((p) => p.kind === kind).slice(-2)
+    const [highs, lows] = [pair('high'), pair('low')]
+    const down = highs.length === 2 && highs[1]!.price < highs[0]!.price
+    if (!down && !(lows.length === 2 && lows[1]!.price > lows[0]!.price)) return null
+    const [a, b] = down ? highs : lows
+    const [t1, t2] = [at(a!.time), at(b!.time)]
+    if (t1 >= t2 || a!.time < first) return null
+    const on = (time: number) => a!.price + ((b!.price - a!.price) * (time - t1)) / (t2 - t1)
+    const away = candles.filter((c) => c.time >= t1).map((c) => (down ? c.low : c.high) - on(c.time))
+    return { t1, p1: a!.price, t2, p2: b!.price, offset: down ? Math.min(...away) : Math.max(...away) }
+  }
   const pools = v.pools.filter((p) => p.used == null)
   const closes = candles.map((c) => c.close)
   const profile = profileFromCandles(candles)
@@ -43,6 +56,8 @@ export function primeOverlay(v: PrimeView, candles: Candle[], tf: number, trigge
       ...(v.profile ? [{ price: v.profile.poc, label: 'Prev day POC est.', strength: 1, volume: true }, { price: v.profile.vah, label: 'Prev day VAH est.', strength: 1, volume: true }, { price: v.profile.val, label: 'Prev day VAL est.', strength: 1, volume: true }] : []),
     ],
     trends: [...line('high'), ...line('low')],
+    fibs: v.swings.map((s) => ({ side: s.side > 0 ? 'bull' as const : 'bear' as const, top: s.top, bottom: s.bottom, time: at(s.to), label: `${tfName(s.tf)} fib 0.5–0.618 ${s.side > 0 ? 'buy' : 'sell'}${s.side === v.lean ? '' : ', against 4H'}` })),
+    channel: channel(),
     pattern: null,
     structure: v.breaks.map((b) => ({ kind: b.kind, time: at(b.known - 1), price: b.price, side: b.side > 0 ? 'bull' : 'bear' })),
     liquidity: [
