@@ -38,6 +38,8 @@ export interface Store {
   market: string
   tab: PrimeTab
   trigger: 'early' | 'safe'
+  /** Which set of rules is shown. */
+  method: 'fib' | 'first'
   charts: Record<string, ChartLayout>
   presets: Preset[]
 }
@@ -99,7 +101,7 @@ function newId(list: Preset[]): string {
 
 export function defaultStore(c: Context): Store {
   const market = c.markets[0]!
-  return { version: VERSION, market, tab: 'chart', trigger: 'safe', charts: { [market]: defaultChart(c.phone) }, presets: [] }
+  return { version: VERSION, market, tab: 'chart', trigger: 'safe', method: 'fib', charts: { [market]: defaultChart(c.phone) }, presets: [] }
 }
 
 export function cleanStore(x: Raw, c: Context): Store {
@@ -108,7 +110,7 @@ export function cleanStore(x: Raw, c: Context): Store {
   const charts: Store['charts'] = {}
   if (isRaw(x.charts)) for (const id of c.markets) if (isRaw(x.charts[id])) charts[id] = cleanChart(x.charts[id], c.phone)
   charts[market] ??= defaultChart(c.phone)
-  return { version: VERSION, market, tab: oneOf(x.tab, PRIME_TABS, d.tab), trigger: oneOf(x.trigger, ['early', 'safe'], d.trigger), charts, presets: cleanPresets(x.presets, c.phone) }
+  return { version: VERSION, market, tab: oneOf(x.tab, PRIME_TABS, d.tab), trigger: oneOf(x.trigger, ['early', 'safe'], d.trigger), method: oneOf(x.method, ['fib', 'first'], d.method), charts, presets: cleanPresets(x.presets, c.phone) }
 }
 
 /** Settings of the first PRIME version: one switch for several lines becomes one switch for each. */

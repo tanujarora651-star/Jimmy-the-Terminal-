@@ -174,7 +174,7 @@ export function usePrime(market: PrimeMarket, tf: Timeframe, until: number | nul
       const got = record(readBook(), market.id, source.label, next, history.rows, Date.now())
       writeBook(got.book)
       setBook(got.book)
-      for (const a of got.alerts.filter((x) => x.id.includes(':safe:')).slice(-1)) alertRef.current(a)
+      for (const a of got.alerts) alertRef.current(a)
     }
     w.postMessage({ id, rows: history.rows, options })
   }, [history === null, minute, source, until])
@@ -185,5 +185,5 @@ export function usePrime(market: PrimeMarket, tf: Timeframe, until: number | nul
     setBook(next)
   }
   const span = useMemo(() => (history ? { first: history.rows[0]!.time + M15, last: Math.floor(history.at / M15) * M15 } : null), [history])
-  return { reported: reported?.tf === tf && reported.source === source ? reported : null, source, history, snap, view, error, forced, quotes, book, setRisk, now, span }
+  return { reported: reported?.tf === tf && reported.source === source ? reported : null, source, history, snap, view, error, forced, quotes, book, setBook, setRisk, now, span }
 }

@@ -5,6 +5,7 @@
  * made up. With PRIME_DATA=<folder from research/prime/download.ts> it plays back real archived candles instead.
  * Open interest, funding, the order book and the ETH market are made up either way.
  * ONLY=main runs the workspaces, ONLY=layout the indicators and saved layouts.
+ * ONLY=trades runs the trade list and its alerts, which need the archived candles.
  * SHOTS=<folder> saves screenshots. Needs Playwright with Chromium.
  */
 const { chromium, devices } = require('playwright')
@@ -61,11 +62,11 @@ function klines(q, now) {
 }
 const last = (now) => V[(index(now) - 1) * 7 + 4]
 
-async function standIn(context) {
+async function standIn(context, start = NOW) {
   const asked = []
   const t0 = Date.now()
-  const now = () => NOW + (Date.now() - t0)
-  await context.clock.install({ time: NOW })
+  const now = () => start + (Date.now() - t0)
+  await context.clock.install({ time: start })
   await context.route((u) => u.hostname !== 'localhost', (route) => {
     const u = new URL(route.request().url())
     asked.push(u.href)
@@ -143,6 +144,17 @@ async function run(browser, device) {
   await page.waitForTimeout(300)
   const kept = await page.evaluate(() => window.scrollY)
   const mark = await one.locator('[data-chart-pane]').evaluateHandle((e) => e)
+  // Notes every time the chart is replaced, so that a failure below says what took its place.
+  await page.evaluate(() => {
+    const w = document.querySelector('[data-workspace="one"]')
+    let was = w.querySelector('[data-chart-pane]')
+    window.swaps = []
+    new MutationObserver(() => {
+      const e = w.querySelector('[data-chart-pane]')
+      if (e !== was) window.swaps.push(e ? 'new chart' : `no chart: ${w.querySelector('[data-error-boundary]')?.textContent ?? 'loading'}`)
+      was = e
+    }).observe(w, { childList: true, subtree: true })
+  })
 
   await check(t('PRIME opens its own workspace and shows a decision'), async () => {
     await top.locator('[data-place="prime"]').click()
@@ -166,7 +178,7 @@ async function run(browser, device) {
     await page.waitForTimeout(300)
     assert.match(await one.locator('[data-tf="1h"]').first().getAttribute('class'), /ring-1/)
     assert.ok(Math.abs((await page.evaluate(() => window.scrollY)) - kept) < 3)
-    assert.ok(await mark.evaluate((e) => e.isConnected && e === document.querySelector('[data-workspace="one"] [data-chart-pane]')))
+    assert.ok(await mark.evaluate((e) => e.isConnected && e === document.querySelector('[data-workspace="one"] [data-chart-pane]')), `replaced: ${await page.evaluate(() => window.swaps.join(', '))}`)
     assert.equal(await prime.isVisible(), false)
   })
 
@@ -180,6 +192,22 @@ async function run(browser, device) {
     assert.equal(await prime.locator('[data-tf="4h"]').first().getAttribute('aria-pressed'), 'true')
     await prime.locator('[data-tf="15m"]').first().click()
     await prime.locator('[data-trigger="safe"]').click()
+  })
+
+  await check(t('the fib rules and the first rules each show their own plans, and the choice is kept'), async () => {
+    const pick = (id) => prime.locator(`[data-method-pick="${id}"]`)
+    assert.equal(await pick('fib').getAttribute('aria-pressed'), 'true')
+    assert.match(await prime.locator('[data-method]').innerText(), /Not its terminal, whose logic is private/)
+    const kinds = async () => (await prime.locator('[data-prime-call] > p').first().innerText())
+    assert.doesNotMatch(await kinds(), /Trend retest|Breakout retest|Sweep|Black Box/)
+    await pick('first').click()
+    assert.doesNotMatch(await kinds(), /[Ff]ib retest/)
+    assert.equal(await prime.locator('[data-prime-call]').getAttribute('data-word'), 'NO TRADE')
+    await top.locator('[data-place="one"]').click()
+    await top.locator('[data-place="prime"]').click()
+    assert.equal(await pick('first').getAttribute('aria-pressed'), 'true')
+    await pick('fib').click()
+    assert.equal(await prime.locator('[data-prime-call]').getAttribute('data-word'), 'NO TRADE')
   })
 
   await check(t('a replay stops the clock, is labelled, and writes nothing'), async () => {
@@ -302,11 +330,11 @@ async function runLayout(browser, device) {
     await prime.locator('[data-trigger="safe"]').click()
   })
 
-  await check(t('each of the 19 indicators switches alone, and the decision never changes'), async () => {
+  await check(t('each of the 21 indicators switches alone, and the decision never changes'), async () => {
     const before = await decision()
     await sheet().locator('[data-clean]').click()
     const ids = Object.keys(await states())
-    assert.equal(ids.length, 19)
+    assert.equal(ids.length, 21)
     const expected = Object.fromEntries(ids.map((id) => [id, false]))
     assert.deepEqual(await states(), expected)
     for (const id of ids) {
@@ -336,6 +364,11 @@ async function runLayout(browser, device) {
     const look = () => pane().evaluate((e) => [...e.querySelectorAll('canvas')].map((c) => c.toDataURL()).join())
     // The price label follows the market, so a picture is given a moment to become the expected one.
     const until = async (what, good) => { for (let i = 0; i < 12; i++) { await page.waitForTimeout(150); if (good(await look())) return } assert.fail(what) }
+    // These candles end with a plan of the first rules, and without one of the fib rules.
+    await prime.locator('[data-method-pick="first"]').click()
+    assert.notEqual(await prime.locator('[data-prime-call]').getAttribute('data-paper'), 'NO TRADE')
+    // A phone makes room on the right once, when a plan first appears.
+    for (let i = 0; i < 2; i++) { await button('plan').click(); await page.waitForTimeout(300) }
     await page.mouse.move(2, 400)
     await page.waitForTimeout(400)
     for (const id of ['plan', 'trades', 'ema9', 'ema20', 'vwap']) {
@@ -345,6 +378,7 @@ async function runLayout(browser, device) {
       await button(id).click()
       await until(`${id} leaves something behind`, (x) => x === clean)
     }
+    await prime.locator('[data-method-pick="fib"]').click()
   })
 
   await check(t('an indicator that has no data says why and keeps the choice'), async () => {
@@ -569,6 +603,70 @@ async function runLayout(browser, device) {
   await context.close()
 }
 
+/** Moments in the archived candles around two real signals of the fib rules: a BTC short, early at 01:00 and safer at 02:15. */
+async function runTrades(browser, device) {
+  const phone = device === 'iPhone'
+  const t = (name) => `${device}: ${name}`
+  const start = async (time) => {
+    const context = await browser.newContext({ ...(phone ? devices['iPhone 14'] : { viewport: { width: 1440, height: 900 }, deviceScaleFactor: SHOTS ? 2 : 1 }), serviceWorkers: 'block' })
+    await standIn(context, Date.parse(time))
+    await context.addInitScript(() => {
+      localStorage.setItem('jimmy.place', 'prime')
+      window.sent = []
+      window.Notification = class { static permission = 'default'; static async requestPermission() { return (window.Notification.permission = 'granted') } constructor(title, o) { window.sent.push([title, o.body]) } }
+    })
+    const page = await context.newPage()
+    const errors = []
+    page.on('pageerror', (e) => errors.push(e.message))
+    await page.goto(`http://localhost:${PORT}/`)
+    await page.locator('[data-trades][data-read="2"]').waitFor({ timeout: 40_000 })
+    return { context, page, errors, card: page.locator('[data-trades]'), call: page.locator('[data-prime-call]') }
+  }
+  await Promise.all([
+    check(t('open trades of every market and both triggers are listed, and say LONG or SHORT'), async () => {
+      const { context, page, errors, card, call } = await start('2026-12-29T03:07:00Z')
+      const rows = (await card.locator('[data-trade="open"]').allInnerTexts()).map((x) => x.replace(/\s+/g, ' '))
+      assert.equal(rows.filter((x) => /^BTC SHORT (Early|Safer) .*Entry .*Stop .*Targets .*Activated/.test(x)).length, 2, rows.join(' | '))
+      await page.waitForFunction(() => document.querySelector('[data-prime-call]').dataset.paper === 'SHORT', null, { timeout: 12_000 })
+      assert.equal(await call.locator('h2').innerText(), 'SHORT')
+      // Shown as a trade of the paper test, while the gate for proven rules stays shut.
+      assert.equal(await call.getAttribute('data-word'), 'NO TRADE')
+      assert.match(await call.innerText(), /Practice only.*not a call to use real money/)
+      assert.match(await card.innerText(), /Not watched: .*XAU/)
+      await fits(page)
+      await card.scrollIntoViewIfNeeded()
+      await shot(page, `${device}-10-trades`)
+      await card.locator('[data-past-trades]').click()
+      assert.ok((await card.locator('[data-trade="closed"]').count()) > 3)
+      await fits(page)
+      if (await card.locator('[data-trade-market="ETH"]').count()) {
+        await card.locator('[data-trade-market="ETH"]').first().click()
+        await page.waitForFunction(() => /ETHUSDT/.test(document.querySelector('p[data-source]').textContent), null, { timeout: 10_000 })
+      }
+      assert.deepEqual(errors, [])
+      await context.close()
+    }),
+    check(t('a trade that activates sends one alert with its levels'), async () => {
+      const { context, page, errors, card } = await start('2026-12-29T00:59:25Z')
+      assert.equal(await card.locator('[data-trade="open"][data-trade-market="BTC"]').count(), 0)
+      await card.locator('[data-alerts="off"]').click()
+      await card.locator('[data-alerts="on"]').waitFor()
+      await page.waitForFunction(() => window.sent.some(([x]) => x.startsWith('BTC SHORT activated')), null, { timeout: 75_000 })
+      assert.match(await page.locator('[data-toast]').innerText(), /activated\. Entry about \d/)
+      await shot(page, `${device}-11-alert`)
+      await card.locator('[data-trade="open"][data-trade-market="BTC"]').first().waitFor()
+      const sent = (await page.evaluate(() => window.sent)).filter(([x]) => x.startsWith('BTC SHORT activated'))
+      assert.match(sent[0][1], /Entry .* stop .* targets .* not proven/)
+      // Long enough for the fill, which must not be announced a second time.
+      await page.waitForFunction(() => /Activated Dec 29/.test(document.querySelector('[data-trade="open"][data-trade-market="BTC"]')?.textContent ?? ''), null, { timeout: 140_000, polling: 1000 })
+      assert.equal(await page.locator('[data-prime-call]').isVisible(), true)
+      assert.equal(await page.evaluate(() => window.sent.filter(([x]) => x.startsWith('BTC SHORT activated')).length), 1)
+      assert.deepEqual(errors, [])
+      await context.close()
+    }),
+  ])
+}
+
 ;(async () => {
   const dist = path.join(__dirname, '..', 'dist')
   const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.webmanifest': 'application/manifest+json' }
@@ -582,7 +680,9 @@ async function runLayout(browser, device) {
   const browser = await chromium.launch()
   try {
     const only = process.env.ONLY
-    await Promise.all(['iPhone', 'Desktop'].flatMap((d) => [...(only === 'layout' ? [] : [run(browser, d)]), ...(only === 'main' ? [] : [runLayout(browser, d)])]))
+    const want = (part) => !only || only === part
+    if (only === 'trades' && !process.env.PRIME_DATA) throw new Error('ONLY=trades needs PRIME_DATA')
+    await Promise.all(['iPhone', 'Desktop'].flatMap((d) => [...(want('main') ? [run(browser, d)] : []), ...(want('layout') ? [runLayout(browser, d)] : []), ...(want('trades') && process.env.PRIME_DATA ? [runTrades(browser, d)] : [])]))
   } finally {
     await browser.close()
     server.close()

@@ -52,3 +52,11 @@ self.addEventListener('fetch', (event) => {
       .catch(async () => (await caches.match(key)) || Response.error()),
   )
 })
+
+// A trade alert brings the open app to the front.
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close()
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window' }).then((pages) => (pages[0] ? pages[0].focus() : self.clients.openWindow(self.registration.scope))),
+  )
+})

@@ -4,10 +4,12 @@
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { gunzipSync, gzipSync } from 'node:zlib'
-import { RULES_15, RULES_5 } from '../../src/core/prime/rules.ts'
+import { RULES_15, RULES_5, RULES_V4 } from '../../src/core/prime/rules.ts'
 import type { Compact } from './one.ts'
 
-const [data, raw, out, app] = process.argv.slice(2) as [string, string, string, string]
+const [data, raw, out, app, earlier] = process.argv.slice(2) as [string, string, string, string, string?]
+/** With the results of the first 29 rules as the last argument, the v4 rules are judged and corrected for all tries together. */
+const before = earlier ? (JSON.parse(readFileSync(earlier, 'utf8')) as { rules: { id: string; p: number }[] }).rules : []
 mkdirSync(out, { recursive: true })
 const PERPS = ['BTC_PERP', 'ETH_PERP', 'SOL_PERP', 'BNB_PERP', 'XRP_PERP']
 const MARKETS = [...PERPS, 'BTC_SPOT', 'XAUUSDT_PERP', 'XAGUSDT_PERP', 'CLUSDT_PERP']
@@ -139,7 +141,7 @@ function coins(trades: Compact[]) {
 }
 const alt = (trades: Compact[], key: 'free' | 'dear' | 'late') => mean(trades.flatMap((t) => t[key] ?? []))
 
-const ids = [...RULES_15, ...RULES_5].map((r) => r.id)
+const ids = (earlier ? RULES_V4 : [...RULES_15, ...RULES_5]).map((r) => r.id)
 const of = (m: string, id: string) => R[m]!.rules.find((r) => r.id === id)!
 const base = Object.fromEntries(MARKETS.map((m) => [m, Object.fromEntries(Object.entries(R[m]!.baselines).map(([k, v]) => [k, stats(v)]))]))
 
@@ -149,18 +151,19 @@ const table = ids.map((id) => {
   const pooled = PERPS.flatMap((m) => of(m, id).trades)
   return { id, markets, p: markets.BTC_PERP!.range95?.p ?? 1, coins: coins(t), freeR: alt(t, 'free'), dearR: alt(t, 'dear'), lateR: alt(t, 'late'), pooled: { trades: pooled.length, meanR: mean(pooled.map((x) => x.r)), freeR: alt(pooled, 'free'), range95: boot(pooled), coins: coins(pooled) } }
 })
-// Holm: the smallest p is multiplied by 29, the next by 28, and so on, never falling.
+// Holm: the smallest p is multiplied by the number of tries, the next by one less, and so on, never falling.
+const tries = [...before, ...table]
 const adjusted = new Map<string, number>()
 let floor = 0
-for (const [i, t] of [...table].sort((a, b) => a.p - b.p).entries()) {
-  floor = Math.max(floor, Math.min(1, t.p * (table.length - i)))
+for (const [i, t] of [...tries].sort((a, b) => a.p - b.p).entries()) {
+  floor = Math.max(floor, Math.min(1, t.p * (tries.length - i)))
   adjusted.set(t.id, floor)
 }
 const v0 = base.BTC_PERP!['v0-touch']!
 const rules = table.map((t) => {
   const b = t.markets.BTC_PERP!
   const checks = [
-    { name: 'At least 100 trades, above zero after correcting for 29 tries', pass: b.trades >= 100 && b.meanR > 0 && adjusted.get(t.id)! < 0.05 },
+    { name: `At least 100 trades, above zero after correcting for ${tries.length} tries`, pass: b.trades >= 100 && b.meanR > 0 && adjusted.get(t.id)! < 0.05 },
     { name: '95% range above zero', pass: (b.range95?.low95 ?? -1) > 0 },
     { name: 'Profit factor at least 1.15', pass: b.profitFactor >= 1.15 },
     { name: 'At least three of four years positive', pass: Object.values(b.years).filter((y) => y.netR > 0).length >= 3 },
@@ -201,7 +204,7 @@ const together = Object.fromEntries(ids.map((id) => {
 
 const manifest = Object.fromEntries(MARKETS.map((m) => [m, JSON.parse(readFileSync(`${data}/${m}.json`, 'utf8')) as Record<string, unknown>]))
 const results = {
-  evaluation: '2023-01-01 to 2026-12-31 UTC, settings chosen only on earlier years', hypotheses: ids.length, passed: rules.filter((r) => r.passed).map((r) => r.id),
+  evaluation: '2023-01-01 to 2026-12-31 UTC, settings chosen only on earlier years', hypotheses: tries.length, passed: rules.filter((r) => r.passed).map((r) => r.id),
   rules, baselines: base, holding: hold, touches, together,
   baselineCoins: Object.fromEntries(Object.entries(R.BTC_PERP!.baselines).map(([k, v]) => [k, coins(v)])),
   data: Object.fromEntries(MARKETS.map((m) => { const x = R[m]!; return [m, { from: new Date(x.from).toISOString(), to: new Date(x.to).toISOString(), candles15m: x.candles15, holes15m: x.holes15, largerCandlesDropped: x.largerCandlesDropped, costs: x.costs, buysOnly: x.longOnly, tooYoungToJudge: x.young }] })),
@@ -213,14 +216,14 @@ writeFileSync(`${out}/results.json`, JSON.stringify(results, short))
 writeFileSync(`${out}/data_manifest.json`, JSON.stringify(manifest, null, 0).replace(/\},\{"file"/g, '},\n{"file"'))
 const iso = (t: number) => new Date(t).toISOString().slice(0, 16)
 for (const m of MARKETS) {
-  const rows = [...R[m]!.rules.map((r) => [r.id, r.trades] as const), ...Object.entries(R[m]!.baselines)].flatMap(([id, list]) => list.map((t) => [id, iso(t.decided), iso(t.opened), iso(t.closed), t.side > 0 ? 'LONG' : 'SHORT', ...[t.entry, t.stop, t.tp1, t.tp2, t.exit].map((x) => Number(x.toPrecision(8))), t.stage, ...[t.r, t.cost, t.funding].map((x) => x.toFixed(4)), t.session, t.unclear ? 1 : 0].join(',')))
+  const rows = [...R[m]!.rules.map((r) => [r.id, r.trades] as const), ...(earlier ? [] : Object.entries(R[m]!.baselines))].flatMap(([id, list]) => list.map((t) => [id, iso(t.decided), iso(t.opened), iso(t.closed), t.side > 0 ? 'LONG' : 'SHORT', ...[t.entry, t.stop, t.tp1, t.tp2, t.exit].map((x) => Number(x.toPrecision(8))), t.stage, ...[t.r, t.cost, t.funding].map((x) => x.toFixed(4)), t.session, t.unclear ? 1 : 0].join(',')))
   writeFileSync(`${out}/trades_${m}.csv.gz`, gzipSync(['rule,decided_utc,filled_utc,closed_utc,side,entry,first_stop,tp1,tp2,last_exit,end,net_r,cost_r,funding_r,session,stop_and_target_in_one_minute', ...rows].join('\n'), { level: 9 }))
 }
 writeFileSync(`${out}/lines.json`, JSON.stringify(Object.fromEntries([...ids.map((id) => [id, of('BTC_PERP', id).trades] as const), ...Object.entries(R.BTC_PERP!.baselines)].map(([id, t]) => [id, t.reduce<[number, number][]>((a, x) => [...a, [x.closed, (a.at(-1)?.[1] ?? 0) + x.r]], []).filter((_, i, a) => i % Math.ceil(a.length / 400) === 0 || i === a.length - 1)])), short))
 
 const brief = (s: ReturnType<typeof stats>) => ({ trades: s.trades, winPct: s.winPct, meanR: s.meanR, netR: s.netR, pf: s.profitFactor, low: s.range95?.low95 ?? null, high: s.range95?.high95 ?? null, years: Object.fromEntries(Object.entries(s.years).map(([y, v]) => [y, v.netR])) })
 writeFileSync(app, JSON.stringify({
-  frozen: 'PREREGISTRATION.md', from: '2023-01-01', to: '2026-12-31', hypotheses: ids.length, passed: results.passed,
+  frozen: earlier ? 'PREREGISTRATION-V4.md' : 'PREREGISTRATION.md', from: '2023-01-01', to: '2026-12-31', hypotheses: tries.length, passed: results.passed,
   rules: rules.map((r) => ({ id: r.id, holm: r.holm, coin: r.coins?.asGoodPct ?? null, pooled: { trades: r.pooled.trades, meanR: r.pooled.meanR, low: r.pooled.range95?.low95 ?? null, high: r.pooled.range95?.high95 ?? null }, markets: Object.fromEntries(['BTC_PERP', 'BTC_SPOT', 'ETH_PERP', 'XAUUSDT_PERP'].map((m) => [m, brief(r.markets[m]!)])), checks: r.checks.map((c) => c.pass) })),
   checks: rules[0]!.checks.map((c) => c.name), v0: brief(v0),
 }, (_k, v: unknown) => (typeof v === 'number' && !Number.isInteger(v) ? Number(v.toPrecision(3)) : v)) + '\n')

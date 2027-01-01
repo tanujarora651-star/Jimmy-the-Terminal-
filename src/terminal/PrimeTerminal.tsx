@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { BookOpen, CandlestickChart, FlaskConical, LayoutTemplate, ListOrdered, ShieldCheck, SlidersHorizontal } from 'lucide-react'
 import { ErrorBoundary } from '../components/ErrorBoundary'
 import type { PlanSpec } from '../components/PlanOverlay'
@@ -6,8 +7,8 @@ import type { Candle } from '../core/events'
 import { chartOf, toMarket, viewFor, withChart, withView } from '../core/layout'
 import { DAY, H4, HOUR, M15, MINUTE, aggregate } from '../core/prime/bars'
 import { ABOUT, PANES, onCandles, rsi, sessionVwap, whyNot, type Available, type IndicatorId, type IndicatorSet, type PaneId } from '../core/prime/indicators'
-import { riskState } from '../core/prime/journal'
-import { decide, isOpen, mainPlan, type PlanView, type PrimeView } from '../core/prime/live'
+import { riskState, type Alert } from '../core/prime/journal'
+import { decide, isOpen, mainPlan, methodOf, only, type PlanView, type PrimeView } from '../core/prime/live'
 import { liquidityMap } from '../core/prime/liquidity'
 import { primeOverlay } from '../core/prime/overlay'
 import type { Trigger } from '../core/prime/rules'
@@ -17,11 +18,14 @@ import type { Timeframe } from '../venues/fetch'
 import { PRIME_MARKETS, costsOf } from '../venues/prime'
 import { TIMEFRAME_MS, candlesAreStale, formatPrice } from '../venues/tfguard'
 import { ChartPane, type OverlayFlags, type OwnLayout, type TradeMark } from './ChartPane'
-import { EvidenceCard, LiquidityCard, PASSED, PlansCard, PrimeCard, PrimeJournal, PrimeResults, RiskCard, TriggerPick } from './PrimeCards'
+import { EvidenceCard, LiquidityCard, MethodPick, PASSED, PlansCard, PrimeCard, PrimeJournal, PrimeResults, RiskCard, TriggerPick } from './PrimeCards'
 import { LayoutSheet, PrimeChips, PrimeIndicators } from './PrimeLayout'
+import { TradesCard } from './PrimeTrades'
 import { BookPanel, MtfStrip, TFS } from './shared'
+import { alertState, notify, switchAlerts } from './tradeAlerts'
 import { useLayout } from './useLayout'
 import { usePrime } from './usePrime'
+import { usePrimeScan } from './usePrimeScan'
 
 const TABS = [
   { id: 'chart', label: 'Chart', icon: CandlestickChart },
@@ -49,7 +53,8 @@ function planOf(p: PlanView | null, price: number | undefined): PlanSpec | null 
 function statusOf(v: PrimeView | null, trigger: Trigger, paused: string): string {
   const d = decide(v, trigger, PASSED, paused)
   const side = d.side > 0 ? 'BUY' : 'SELL'
-  return d.paper === 'NO TRADE' ? 'NO TRADE' : d.paper === 'WATCH' ? `${d.word} · WATCHING ${side} ZONE` : `${d.word} · PAPER ${side} OPEN`
+  if (d.paper === 'LONG' || d.paper === 'SHORT') return `${d.paper} OPEN · PAPER`
+  return d.paper === 'WATCH' ? `WAITING TO ${side}` : v?.feed.ok ? 'WAITING FOR A SETUP' : 'NO TRADE · PRICES NOT READY'
 }
 
 /** Past paper entries and exits of this rule set, on the chart candle that holds them. */
@@ -72,7 +77,7 @@ const READS: Partial<Record<Timeframe, number>> = { '15m': M15, '1h': HOUR, '4h'
 
 export default function PrimeTerminal() {
   const { store, change, problem, latest } = useLayout()
-  const { trigger, tab } = store
+  const { trigger, tab, method } = store
   const saved = chartOf(store)
   const { tf, on } = saved
   const market = PRIME_MARKETS.find((m) => m.id === store.market)!
@@ -85,12 +90,29 @@ export default function PrimeTerminal() {
   const [wide, setWide] = useState(() => window.innerWidth >= 1024)
   const [toast, setToast] = useState('')
   const timer = useRef(0)
-  const one = usePrime(market, tf, until, (a) => {
-    setToast(a.text)
+  const told = useRef(new Set<string>())
+  const [alerts, setAlerts] = useState(alertState)
+  const one = usePrime(market, tf, until, tell)
+  const scans = usePrimeScan(alerts === 'on', one.setBook, tell)
+  function tell(a: Alert) {
+    const e = a.entry
+    if (methodOf(e.rule) !== method || (e.stage === 'TAPPED' && e.trigger !== trigger)) return
+    const s = e.stage === 'ACTIVE' || e.stage === 'CONFIRMED' ? e.signal : undefined
+    // Said once: when it is confirmed, not again when it fills or when a second rule confirms the same trade.
+    if (s) {
+      const once = `${e.source}|${e.trigger}|${s.decided}`
+      if (told.current.has(once)) return
+      told.current.add(once)
+    }
+    const price = (n: number) => formatPrice(e.market, n)
+    const levels = s ? `Entry ${e.trade ? '' : 'about '}${price(e.trade?.entry ?? s.ref)}, stop ${price(s.stop)}, targets ${price(s.tp1)} and ${price(s.tp2)}.` : ''
+    setToast(s ? `${a.text}. ${levels}` : a.text)
+    if (e.stage !== 'TAPPED') void notify(s ? `${e.market} ${e.side > 0 ? 'LONG' : 'SHORT'} activated (paper)` : a.text, `${levels} Paper test only, these rules are not proven.`.trim(), a.id)
     window.clearTimeout(timer.current)
-    timer.current = window.setTimeout(() => setToast(''), 5000)
-  })
-  const { snap, view, history, source, now } = one
+    timer.current = window.setTimeout(() => setToast(''), 9000)
+  }
+  const { snap, history, source, now } = one
+  const view = useMemo(() => (one.view ? only(one.view, method) : null), [one.view, method])
   const sym = market.id
 
   useEffect(() => {
@@ -148,7 +170,7 @@ export default function PrimeTerminal() {
   const overlays = useMemo((): OverlayFlags => ({
     plan: on.plan, blackbox: on.blackbox, zones: on.zones, fvg: on.fvg, levels: on.levels, trendlines: on.trendlines, patterns: on.structure, liquidity: on.liquidity, volProfile: on.profile, ema: false, setup: false,
   }), [on])
-  const each = useMemo(() => ({ ema9: on.ema9, ema20: on.ema20, vwap: on.vwap, dayprofile: on.dayprofile }), [on])
+  const each = useMemo(() => ({ ema9: on.ema9, ema20: on.ema20, vwap: on.vwap, dayprofile: on.dayprofile, fib: on.fib, channel: on.channel }), [on])
   const where = `${sym}|${tf}${until != null ? ':replay' : ''}`
   const liquidity = view && last ? liquidityMap(last, view.pools, view.asOf, snap && until == null ? { bids: snap.bids, asks: snap.asks, time: snap.ts } : null, until == null ? one.forced : []) : []
   const quote = (id: string) => one.quotes.find((q) => q.id === id)
@@ -218,16 +240,17 @@ export default function PrimeTerminal() {
     </section>
   )
   const call = <PrimeCard sym={sym} view={view} trigger={trigger} paused={paused} now={until ?? now} replay={until != null} mark={snap?.last} />
+  const trades = <TradesCard scans={scans} method={method} quotes={one.quotes} alerts={alerts} onAlerts={(on) => void switchAlerts(on).then(setAlerts)} onPick={(id, t) => { if (id !== sym) pickMarket(id); change((s) => ({ ...s, trigger: t })); window.scrollTo({ top: 0, behavior: 'smooth' }) }} />
   const evidence = <EvidenceCard view={view} trigger={trigger} />
-  const trigs = <TriggerPick trigger={trigger} onPick={(t) => change((s) => ({ ...s, trigger: t }))} />
+  const trigs = <><MethodPick method={method} onPick={(m) => change((s) => ({ ...s, method: m }))} /><TriggerPick trigger={trigger} onPick={(t) => change((s) => ({ ...s, trigger: t }))} /></>
   const plans = <PlansCard sym={sym} view={view} trigger={trigger} now={until ?? now} />
   const map = <LiquidityCard sym={sym} rows={liquidity} perp={source?.kind === 'PERP'} />
-  const risk = <RiskCard key={`${sym}:${trigger}`} sym={sym} view={view} trigger={trigger} book={one.book} costs={costsOf(source?.kind ?? 'PERP')} now={now} onRisk={one.setRisk} />
-  const journal = <PrimeJournal book={one.book} trigger={trigger} now={now} />
+  const risk = <RiskCard key={`${sym}:${trigger}:${method}`} sym={sym} view={view} trigger={trigger} book={one.book} costs={costsOf(source?.kind ?? 'PERP')} now={now} onRisk={one.setRisk} />
+  const journal = <PrimeJournal book={one.book} trigger={trigger} method={method} now={now} />
   const live = until == null && snap?.live
   const move24 = snap && Number.isFinite(snap.changePct) ? `${snap.changePct.toFixed(2)}%` : '—'
   const words: [IndicatorId, ReactNode][] = [
-    ['ema9', <span className="text-[#00D9FF]">EMA 9</span>], ['ema20', <span className="text-[#00F5A0]">EMA 20</span>], ['vwap', 'dashed: VWAP since 00:00 UTC'], ['blackbox', 'black: two zones overlap'], ['fvg', 'cyan and violet: gaps'],
+    ['ema9', <span className="text-[#00D9FF]">EMA 9</span>], ['ema20', <span className="text-[#00F5A0]">EMA 20</span>], ['vwap', 'dashed: VWAP since 00:00 UTC'], ['fib', 'green and red bands: 0.5–0.618 of the 1H and 4H swing'], ['blackbox', 'black: two zones overlap'], ['channel', 'white: 1H channel'], ['fvg', 'cyan and violet: gaps'],
     ['levels', <span className="text-[#FFB800]">amber: day, week and session levels</span>], ['dayprofile', <span className="text-[#FFB800]">amber “est.”: volume levels estimated from candles</span>], ['profile', 'bars on the right: estimated volume by price'], ['liquidity', 'dotted: where stops may rest, a guess'],
   ]
   const key = words.filter(([id]) => shown(id))
@@ -290,6 +313,7 @@ export default function PrimeTerminal() {
             {journal}
           </div>
           <div className="space-y-3">
+            {trades}
             {trigs}
             {call}
             {evidence}
@@ -324,6 +348,7 @@ export default function PrimeTerminal() {
               {chart}
               {legend}
               {source_line}
+              {trades}
               {trigs}
               {call}
               {evidence}
@@ -366,7 +391,7 @@ export default function PrimeTerminal() {
           </div>
         </div>
       ) : null}
-      {toast ? <div data-toast="1" className="fixed bottom-24 left-1/2 z-50 w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-full bg-[#F3F6FA] px-4 py-2 text-center text-xs font-semibold text-[#05070D]">{toast}</div> : null}
+      {toast ? createPortal(<div data-toast="1" className="fixed bottom-24 left-1/2 z-50 w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-2xl bg-[#F3F6FA] px-4 py-2 text-center text-xs font-semibold text-[#05070D]">{toast}</div>, document.body) : null}
     </div>
   )
 }

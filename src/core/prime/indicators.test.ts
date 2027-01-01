@@ -25,12 +25,13 @@ function painted(ids: IndicatorId[], older?: Partial<OverlayDrawFlags>): string[
     boxes: [{ id: 'b', state: 'BUY', top: 990, bottom: 980, from: t(20), zones: [{ side: 1, top: 992, bottom: 980, from: t(10), known: 0, kind: 'OB', scale: 'chart' }], signalTime: 0, signalIndex: 0, tapIndex: null, tapTime: null, entry: 990, stop: 970, target: 1030 }] as unknown as OverlayModel['boxes'],
     zones: [{ kind: 'sell', top: 1052, bottom: 1044, time: t(30), label: 'zone' }], gaps: [{ side: 'bull', top: 1050, bottom: 1043, time: t(40), fill: 'fresh' }],
     levels: [{ price: 1048, label: 'Prev day high', strength: 1 }, { price: 1049, label: 'Prev day POC est.', strength: 1, volume: true }],
+    fibs: [{ side: 'bear', top: 1060, bottom: 1054, time: t(25), label: '1H fib' }], channel: { t1: t(5), p1: 1040, t2: t(60), p2: 1030, offset: -40 },
     trends: [{ t1: t(5), p1: 1000, t2: t(60), p2: 1020, kind: 'support' }], pattern: null, structure: [{ kind: 'BOS', time: t(50), price: 1047, side: 'bull' }],
     liquidity: [{ kind: 'EQH', time: t(70), price: 1046, label: 'stops?' }], ema: [{ period: 9, values: values(1) }, { period: 20, values: values(2) }], vwap: values(3), profile: [{ price: 1000, volume: 3 }, { price: 1010, volume: 8 }], poc: 1010,
   }
   const flags: OverlayDrawFlags = {
     plan: false, blackbox: on('blackbox'), zones: on('zones'), fvg: on('fvg'), levels: on('levels'), trendlines: on('trendlines'), patterns: on('structure'), liquidity: on('liquidity'), volProfile: on('profile'), ema: false,
-    each: { ema9: on('ema9'), ema20: on('ema20'), vwap: on('vwap'), dayprofile: on('dayprofile') },
+    each: { ema9: on('ema9'), ema20: on('ema20'), vwap: on('vwap'), dayprofile: on('dayprofile'), fib: on('fib'), channel: on('channel') },
     ...older,
   }
   const log: string[] = []
