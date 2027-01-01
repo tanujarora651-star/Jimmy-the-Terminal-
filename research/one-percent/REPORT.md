@@ -1,6 +1,6 @@
 # 1% Bitcoin candle strategy: independent back-test
 
-**Verdict: not validated. Neither version passes any of the six checks. It stays experimental and paper only.**
+**Verdict: not validated. Neither published version passes any of the six checks. A third version with a trend filter passes one. All stay experimental and paper only.**
 
 ![Equity and drawdown](results/equity_and_drawdown.png)
 
@@ -29,6 +29,38 @@
 | Made money in at least 70% of rolling years on every price source | **fail** | bitstamp 75 of 109; binance spot 45 of 101; bybit perp 34 of 57; binance perp 4 of 18 |
 
 The checks and their limits were written after the first results were seen. Bitstamp alone looks better than the rest: there, version B passes the first check and nearly passes the last. No check holds on every source. R is the amount a complete setup can lose.
+
+## What is wrong, and what fixing it does
+
+1. **The entry signal adds nothing.** A coin flip for the side did as well or better in 54% of tries on Bitstamp. Sells lose on average (−0.023R on Bitstamp, −0.040R on Binance spot).
+2. **Costs take most of what is left.** On Bitstamp the setups make 163R before costs and 71R after them. On Binance spot it is 92R and 18R.
+3. **The headline comes from betting 5 times bigger after losses**, not from the signal. The setups after five losses were better on Binance spot, about the same on Bybit and worse on Binance perpetual, so the idea behind it is not dependable.
+4. **The settings were picked on the same prices that are then shown as the result.** In another video the presenter tries 2,100 settings on all the history and keeps the best. Repeated here with an RSI and EMA idea on Bybit prices: the 20 best settings of 2020 to 2022 made 160% on average in those years and 11% in the next three (trade results added up, no compounding). On shuffled prices with no pattern in them, the best of 2,100 still "made" 152% (middle of 12 tries). `best_of_2100.py` repeats it.
+
+**Version C: one change.** Start a setup only on the side of the 200-day average. Everything else is the published script, without the multiplier.
+
+| 0.5% risk | Bitstamp spot | Binance spot | Bybit perpetual | Binance perpetual |
+|---|---|---|---|---|
+| Original | +39.8%, +0.048R | +7.7%, +0.014R | +17.7%, +0.043R | +1.9%, +0.015R |
+| With trend | +37.2%, +0.074R | +11.3%, +0.030R | +12.8%, +0.052R | +3.0%, +0.045R |
+| With trend, 95% range | +0.005R to +0.146R | −0.041R to +0.105R | −0.039R to +0.151R | −0.093R to +0.203R |
+| With trend, 2017 to 2021 | +0.065R | +0.007R | +0.064R | no data |
+| With trend, from 2022 | +0.086R | +0.055R | +0.045R | +0.045R |
+| With trend, setups and wins | 891, 30% | 792, 28% | 487, 30% | 136, 26% |
+| With trend, largest drawdown | 11.3% | 13.7% | 11.9% | 5.1% |
+
+| Check for version C | Result | Numbers |
+|---|---|---|
+| Average trade above zero with 95% confidence on every price source | **fail** | bitstamp +0.074R (+0.005R to +0.146R); binance spot +0.030R (-0.041R to +0.105R); bybit perp +0.052R (-0.039R to +0.151R); binance perp +0.045R (-0.093R to +0.203R) |
+| Unseen years above zero with 95% confidence | **fail** | there are none yet: this change was picked after looking at every year |
+| Better than 95% of coin flips for the direction | **fail** | bitstamp: 1% of coin flips did as well or better; binance spot: 4% of coin flips did as well or better; bybit perp: 6% of coin flips did as well or better; binance perp: 17% of coin flips did as well or better |
+| Better than holding Bitcoin at the same risk | **fail** | bitstamp 37.2% against 45.8%; binance spot 11.3% against 27.1%; bybit perp 12.8% against 27.1%; binance perp 3.0% against 1.5% |
+| Made money in the last 365 days on both current price sources | pass | bitstamp 1.3%; binance spot 0.3% |
+| Made money in at least 70% of rolling years on every price source | **fail** | bitstamp 78 of 102; binance spot 66 of 94; bybit perp 31 of 50; binance perp 8 of 11 |
+
+It is better than the original per setup and against coin flips, but it was picked after looking at every year. When the change is chosen only on 2017 to 2021, the choice is "buys only" instead, and that made 6.7% on Bitstamp, −4.0% on Binance spot, 2.2% on Bybit and −1.8% on Binance perpetual from 2022. So version C is an idea to test forward, not a proven one. It trades only once 200 days of prices exist, so its first months are empty.
+
+**2,500% is out of reach at any fixed risk.** With hindsight, trying 0.5% to 15% a setup, the best total was +388% for the original (drawdown 71%) and +814% with the trend (drawdown 83%) on Bitstamp, and +12% and +39% on Binance spot.
 
 ## Data actually used
 

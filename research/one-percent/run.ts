@@ -4,7 +4,7 @@
  * prepare.py builds the data folder. Nothing here places an order.
  */
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { H4, OPTIMISED, ORIGINAL, PRESENTER_COSTS, REAL_COSTS, netOf, rOf, type Config, type Costs, type Rules, type Setup, type Sizing } from '../../src/core/onePercent.ts'
+import { H4, OPTIMISED, ORIGINAL, PRESENTER_COSTS, REAL_COSTS, WITH_TREND, netOf, rOf, type Config, type Costs, type Rules, type Setup, type Sizing } from '../../src/core/onePercent.ts'
 import { series, type Series } from './data.ts'
 import { bootstrap, drawdown, mean, rng, run, sd, stats, type Opts, type Run } from './stats.ts'
 
@@ -245,16 +245,63 @@ for (const v of ['A', 'B'] as const) {
 }
 save('verdict', verdict)
 
+// C: the published rules plus the 200-day trend. Picked after looking at every year, so it has no unseen years yet.
+const trend: Record<string, { s: ReturnType<typeof stats>; paper: ReturnType<typeof stats>; u: ReturnType<typeof bootstrap>; to2021: number; from2022: number; last365: number; hold: number; flips: number; windows: number; profitable: number; worst: number }> = {}
+const trendRun: Record<string, Run> = {}
+for (const n of names) {
+  const s = S[n]
+  const first = s.bars[1200].time
+  const { r, s: st } = go(s, cfg(WITH_TREND, risk(0.5)))
+  const paper = go(s, cfg(WITH_TREND, risk(0.25)))
+  trendRun[n] = paper.r
+  const R = r.setups.map(rOf)
+  const between = (a: number, b: number) => r.setups.filter((x) => x.signal >= a && x.signal < b)
+  const grow = (l: Setup[]) => (l.reduce((e, x) => e * (1 + (rOf(x) * 0.5) / 100), 1) - 1) * 100
+  const moves = (v: number[]) => v.slice(1).map((x, i) => x / v[i] - 1)
+  const own = moves(r.equity.slice(1200))
+  const coin = moves(s.bars.slice(1200).map((b) => b.close))
+  const share = sd(own) / sd(coin)
+  let same = 0
+  for (let k = 0; k < 400; k++) {
+    const rand = rng(1000 + k)
+    const flip = run(s, { ...cfg(ORIGINAL, risk(0.5)), side: () => (rand() < 0.5 ? 1 : -1) }, { from: first })
+    if (mean(flip.setups.map(rOf)) >= mean(R)) same++
+  }
+  const years = starts(s, 365 * DAY).filter((t) => t >= first).map((t) => grow(between(t, t + 365 * DAY)))
+  const end = s.bars.at(-1)!.time + H4
+  trend[n] = { s: st, paper: paper.s, u: bootstrap(r.setups, 0.5), to2021: mean(between(0, utc('2022-01-01')).map(rOf)), from2022: mean(between(utc('2022-01-01'), end).map(rOf)), last365: grow(between(end - 365 * DAY, end)), hold: (coin.reduce((e, x) => e * (1 + x * share), 1) - 1) * 100, flips: (same / 400) * 100, windows: years.length, profitable: years.filter((x) => x > 0).length, worst: Math.min(...years) }
+}
+save('trend', trend)
+const t = names.map((n) => trend[n])
+const trendChecks: Check[] = [
+  { name: 'Average trade above zero with 95% confidence on every price source', pass: t.every((x) => x.u.low95 > 0), detail: names.map((n, i) => `${n} ${r3(t[i].u.meanR)} (${r3(t[i].u.low95)} to ${r3(t[i].u.high95)})`).join('; ') },
+  { name: 'Unseen years above zero with 95% confidence', pass: false, detail: 'there are none yet: this change was picked after looking at every year' },
+  { name: 'Better than 95% of coin flips for the direction', pass: t.every((x) => x.flips < 5), detail: names.map((n, i) => `${n}: ${t[i].flips.toFixed(0)}% of coin flips did as well or better`).join('; ') },
+  { name: 'Better than holding Bitcoin at the same risk', pass: t.every((x) => x.s.returnPct > x.hold), detail: names.map((n, i) => `${n} ${t[i].s.returnPct.toFixed(1)}% against ${t[i].hold.toFixed(1)}%`).join('; ') },
+  { name: 'Made money in the last 365 days on both current price sources', pass: trend.bitstamp.last365 > 0 && trend.binance_spot.last365 > 0, detail: `bitstamp ${trend.bitstamp.last365.toFixed(1)}%; binance_spot ${trend.binance_spot.last365.toFixed(1)}%` },
+  { name: 'Made money in at least 70% of rolling years on every price source', pass: t.every((x) => x.profitable / x.windows >= 0.7), detail: names.map((n, i) => `${n} ${t[i].profitable} of ${t[i].windows}`).join('; ') },
+]
+save('trendVerdict', { validated: trendChecks.every((c) => c.pass), checks: trendChecks })
+
+// Can any fixed risk reach the video's 2,500%? Tried from 0.5% to 15% a setup, with hindsight.
+const reach: Record<string, unknown> = {}
+for (const n of ['bitstamp', 'binance_spot'] as const) for (const [v, g] of [['A', ORIGINAL], ['C', WITH_TREND]] as const) {
+  const tries = Array.from({ length: 30 }, (_, i) => (i + 1) / 2).map((pct) => ({ pct, s: go(S[n], { ...cfg(g, { kind: 'risk', pct, maxLeverage: 100 }), initialMargin: 0.01 }).s }))
+  const best = tries.sort((a, b) => b.s.returnPct - a.s.returnPct)[0]
+  reach[`${n}|${v}`] = { bestRiskPct: best.pct, returnPct: best.s.returnPct, maxDrawdownPct: best.s.maxDrawdownPct }
+}
+save('reach2500', reach)
+
 // The few numbers the app shows.
-const pickFixed = (n: Name, v: 'A' | 'B') => {
-  const s = fixed[`${n}|${v}|0.25`] as ReturnType<typeof stats> & { uncertainty: ReturnType<typeof bootstrap> }
+const pickFixed = (n: Name, v: 'A' | 'B' | 'C') => {
+  const s = (v === 'C' ? { ...trend[n].paper, uncertainty: trend[n].u } : fixed[`${n}|${v}|0.25`]) as ReturnType<typeof stats> & { uncertainty: ReturnType<typeof bootstrap> }
   const d = (x: number, k = 2) => Number(x.toFixed(k))
   return { source: n, from: s.from.slice(0, 10), to: s.to.slice(0, 10), returnPct: d(s.returnPct), perYearPct: d(s.perYearPct), maxDrawdownPct: d(s.maxDrawdownPct), setups: s.setups, winRate: d(s.winRate, 1), profitFactor: d(s.profitFactor), expectancyR: d(s.expectancyR, 3), low95: d(s.uncertainty.low95, 3), high95: d(s.uncertainty.high95, 3), losingStreak: s.longestLosingStreak }
 }
 const fifty = stress['bitstamp|A|50x'] as { oneYearStarts: number; lost90PctWithinAYear: number; medianDaysToLose90Pct: number }
 writeFileSync(`${out}/app.json`, JSON.stringify({
   riskPct: 0.25,
-  versions: Object.fromEntries((['A', 'B'] as const).map((v) => [v, { validated: verdict[v].validated, sources: names.map((n) => pickFixed(n, v)), checks: verdict[v].checks.map(({ name, pass }) => ({ name, pass })), coinFlip: Math.round((base[`bitstamp|${v}`] as { randomDirection: { beatenByRandom: number } }).randomDirection.beatenByRandom * 100) }])),
+  versions: { C: { validated: trendChecks.every((c) => c.pass), sources: names.map((n) => pickFixed(n, 'C')), checks: trendChecks.map(({ name, pass }) => ({ name, pass })), coinFlip: Math.round(trend.bitstamp.flips) }, ...Object.fromEntries((['A', 'B'] as const).map((v) => [v, { validated: verdict[v].validated, sources: names.map((n) => pickFixed(n, v)), checks: verdict[v].checks.map(({ name, pass }) => ({ name, pass })), coinFlip: Math.round((base[`bitstamp|${v}`] as { randomDirection: { beatenByRandom: number } }).randomDirection.beatenByRandom * 100) }])) },
   fifty: { starts: fifty.oneYearStarts, lost: fifty.lost90PctWithinAYear, days: Math.round(fifty.medianDaysToLose90Pct) },
   ruin: Object.fromEntries(names.map((n) => [n, ruin[`${n}|A|x5`]])),
 }, null, 1))
@@ -283,6 +330,10 @@ for (const n of names) for (const v of ['A', 'B'] as const) {
   const p = go(S[n], cfg(RULES[v], multiplied, PRESENTER_COSTS, 1000), { assumedFunding: 0 }).r
   writeFileSync(`${out}/trades_${v}_${n}_as_published.csv`, csv(p))
   writeFileSync(`${out}/equity_${v}_${n}_as_published.csv`, curve(p))
+}
+for (const n of names) {
+  writeFileSync(`${out}/trades_C_${n}_risk0.25.csv`, csv(trendRun[n]))
+  writeFileSync(`${out}/equity_C_${n}_risk0.25.csv`, curve(trendRun[n]))
 }
 // The published version on two price sources from the same first candle.
 for (const n of ['bitstamp', 'binance_spot'] as const) writeFileSync(`${out}/equity_A_${n}_as_published_same_start.csv`, curve(go(S[n], cfg(ORIGINAL, multiplied, PRESENTER_COSTS, 1000), { from: S.binance_spot.bars[0].time }).r))

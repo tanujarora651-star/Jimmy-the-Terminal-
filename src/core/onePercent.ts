@@ -30,10 +30,15 @@ export interface Rules {
   riskFilter: boolean
   /** breakout: stop order at the candle's high/low. open: market order at the next candle's open. */
   entry: 'breakout' | 'open'
+  /** Not in the published script: start a setup only on the same side as the average of this many closes. */
+  trend?: number
 }
 
 export const ORIGINAL: Rules = { minBody: 1, maxBody: 3, trailBody: 1, targetR: 4, partial: 0.5, scaleIn: true, riskFilter: true, entry: 'breakout' }
 export const OPTIMISED: Rules = { ...ORIGINAL, maxBody: 3.4, trailBody: 1.3 }
+
+/** The published rules plus one change: buy only above the 200-day average, sell only below it. */
+export const WITH_TREND: Rules = { ...ORIGINAL, trend: 1200 }
 
 export type Sizing =
   /** Same dollar size for every entry. `streak` multiplies the size after a run of losses: reproduction only. */
@@ -164,7 +169,11 @@ export class OnePercent {
   /** Equity at the last 4-hour close, and the worst point inside that candle, marked to market. */
   mark: number
   worst: number
+  /** True when the last qualifying candle went against the 200-day average. */
+  against = false
   private ids = 0
+  private closes: number[] = []
+  private total = 0
   private firstNotional = 0
 
   constructor(cfg: Config) {
@@ -172,6 +181,21 @@ export class OnePercent {
     this.equity = cfg.capital
     this.mark = cfg.capital
     this.worst = cfg.capital
+  }
+
+  /** Add a finished candle to the long average only. */
+  learn(bar: Bar) {
+    const n = this.cfg.rules.trend
+    if (!n) return
+    this.closes.push(bar.close)
+    this.total += bar.close
+    if (this.closes.length > n) this.total -= this.closes[this.closes.length - 1 - n]
+  }
+
+  /** The long average, or null until there are enough candles. */
+  get average() {
+    const n = this.cfg.rules.trend
+    return n && this.closes.length >= n ? this.total / n : null
   }
 
   /** Feed one finished 4-hour candle. `subs` are the smaller candles inside it, in order, when they exist. */
@@ -400,6 +424,8 @@ export class OnePercent {
   /** Everything the script does when a 4-hour candle is confirmed, in the script's own order. */
   private close(bar: Bar) {
     const { rules } = this.cfg
+    this.learn(bar)
+    this.against = false
     // 1. A setup skipped by the filter uses the filter up only if its order would have filled.
     if (this.skipped) {
       if (this.skipped.dir === 1 ? bar.high >= this.skipped.price : bar.low <= this.skipped.price) this.filter = null
@@ -436,6 +462,13 @@ export class OnePercent {
     // 4. Flat: place the breakout order for the next candle only.
     if (!s) {
       const dir = this.cfg.side ? this.cfg.side(green, this.index) : green ? 1 : -1
+      if (rules.trend) {
+        const average = this.average
+        if (average === null || (dir === 1 ? bar.close <= average : bar.close >= average)) {
+          this.against = true
+          return
+        }
+      }
       const price = rules.entry === 'open' ? bar.close : dir === 1 ? bar.high : bar.low
       const stop = dir === 1 ? bar.low : bar.high
       if (price === stop) return

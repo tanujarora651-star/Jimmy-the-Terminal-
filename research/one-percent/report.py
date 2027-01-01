@@ -15,12 +15,30 @@ def table(head, rows):
 F, P, C = R['fixedRisk'], R['published'], R['claims']
 def claim(src, v, win, m): return C[f'{src}|{v}|{win}|{m}']
 w('# 1% Bitcoin candle strategy: independent back-test\n')
-w('**Verdict: not validated. Neither version passes any of the six checks. It stays experimental and paper only.**\n')
+w('**Verdict: not validated. Neither published version passes any of the six checks. A third version with a trend filter passes one. All stay experimental and paper only.**\n')
 w('![Equity and drawdown](results/equity_and_drawdown.png)\n')
 w('## Checks\n')
 for v in 'AB':
     w(f'**Version {V[v]}**\n'); table(['Check', 'Result', 'Numbers'], [(c['name'], 'pass' if c['pass'] else '**fail**', c['detail'].replace('_', ' ')) for c in R['verdict'][v]['checks']])
 w('The checks and their limits were written after the first results were seen. Bitstamp alone looks better than the rest: there, version B passes the first check and nearly passes the last. No check holds on every source. R is the amount a complete setup can lose.\n')
+w('## What is wrong, and what fixing it does\n')
+ab = R['regimes']['bitstamp|A']; U = R['trend']; G = R['reach2500']
+w(f"1. **The entry signal adds nothing.** A coin flip for the side did as well or better in {R['baselines']['bitstamp|A']['randomDirection']['beatenByRandom']*100:.0f}% of tries on Bitstamp. Sells lose on average ({r(ab['shorts']['expectancyR'])} on Bitstamp, {r(R['regimes']['binance_spot|A']['shorts']['expectancyR'])} on Binance spot).")
+w('2. **Costs take most of what is left.** On Bitstamp the setups make 163R before costs and 71R after them. On Binance spot it is 92R and 18R.')
+w('3. **The headline comes from betting 5 times bigger after losses**, not from the signal. The setups after five losses were better on Binance spot, about the same on Bybit and worse on Binance perpetual, so the idea behind it is not dependable.')
+w('4. **The settings were picked on the same prices that are then shown as the result.** In another video the presenter tries 2,100 settings on all the history and keeps the best. Repeated here with an RSI and EMA idea on Bybit prices: the 20 best settings of 2020 to 2022 made 160% on average in those years and 11% in the next three (trade results added up, no compounding). On shuffled prices with no pattern in them, the best of 2,100 still "made" 152% (middle of 12 tries). `best_of_2100.py` repeats it.\n')
+w('**Version C: one change.** Start a setup only on the side of the 200-day average. Everything else is the published script, without the multiplier.\n')
+table(['0.5% risk'] + list(N.values()), [
+    ['Original'] + [f"{pct(F[f'{n}|A|0.5']['returnPct'])}, {r(F[f'{n}|A|0.5']['expectancyR'])}" for n in N],
+    ['With trend'] + [f"{pct(U[n]['s']['returnPct'])}, {r(U[n]['u']['meanR'])}" for n in N],
+    ['With trend, 95% range'] + [f"{r(U[n]['u']['low95'])} to {r(U[n]['u']['high95'])}" for n in N],
+    ['With trend, 2017 to 2021'] + [r(U[n]['to2021']) if n != 'binance_perp' else 'no data' for n in N],
+    ['With trend, from 2022'] + [r(U[n]['from2022']) for n in N],
+    ['With trend, setups and wins'] + [f"{U[n]['s']['setups']}, {U[n]['s']['winRate']:.0f}%" for n in N],
+    ['With trend, largest drawdown'] + [f"{U[n]['s']['maxDrawdownPct']:.1f}%" for n in N]])
+table(['Check for version C', 'Result', 'Numbers'], [(c['name'], 'pass' if c['pass'] else '**fail**', c['detail'].replace('_', ' ')) for c in R['trendVerdict']['checks']])
+w('It is better than the original per setup and against coin flips, but it was picked after looking at every year. When the change is chosen only on 2017 to 2021, the choice is "buys only" instead, and that made 6.7% on Bitstamp, −4.0% on Binance spot, 2.2% on Bybit and −1.8% on Binance perpetual from 2022. So version C is an idea to test forward, not a proven one. It trades only once 200 days of prices exist, so its first months are empty.\n')
+w(f"**2,500% is out of reach at any fixed risk.** With hindsight, trying 0.5% to 15% a setup, the best total was {pct(G['bitstamp|A']['returnPct'],0)} for the original (drawdown {G['bitstamp|A']['maxDrawdownPct']:.0f}%) and {pct(G['bitstamp|C']['returnPct'],0)} with the trend (drawdown {G['bitstamp|C']['maxDrawdownPct']:.0f}%) on Bitstamp, and {pct(G['binance_spot|A']['returnPct'],0)} and {pct(G['binance_spot|C']['returnPct'],0)} on Binance spot.\n")
 w('## Data actually used\n')
 table(['Source', 'From', 'To (UTC)', '4h candles', 'Smaller candles used inside them', 'Funding'], [(N[n], d['from'][:10], M[n + '_4h']['last'], f"{d['candles4h']:,}", d['insideCandles'], d['funding']) for n, d in R['data'].items()])
 x = M['cross_checks']['binance spot 4h official vs rebuilt from 1m']

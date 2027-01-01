@@ -4,6 +4,8 @@ import { H4, OnePercent, PAPER, bodyPct, netOf, qualifies, rOf, type Bar, type C
 export const PAPER_FROM = Date.UTC(2027, 0, 1, 12)
 /** The engine reads this far back so that a trade already running is known. */
 export const WARM_FROM = PAPER_FROM - 60 * 86_400_000
+/** Earlier candles are only used for the 200-day average. */
+export const LOAD_FROM = WARM_FROM - 1200 * H4
 /** A new 4-hour candle should arrive well inside this time after the last one closed. */
 const LATE = H4 + 10 * 60_000
 
@@ -36,6 +38,8 @@ export interface LiveView {
   recent: Seen[]
   journal: { closed: Setup[]; before: Setup[]; net: number; wins: number; equity: number }
   multiplier: number
+  /** The 200-day average, for the version that uses it. */
+  average: number | null
 }
 
 const side = (bar: Bar): 'LONG' | 'SHORT' => (bar.close >= bar.open ? 'LONG' : 'SHORT')
@@ -48,7 +52,10 @@ export function liveView(candles: Bar[], now: number, cfg: Config = PAPER): Live
   const moving = candles.find((c) => c.time <= now && c.time + H4 > now) ?? null
   const build = () => {
     const e = new OnePercent(cfg)
-    for (const bar of closed) e.step(bar)
+    for (const bar of closed) {
+      if (bar.time < WARM_FROM) e.learn(bar)
+      else e.step(bar)
+    }
     return e
   }
   const e = build()
@@ -64,6 +71,7 @@ export function liveView(candles: Bar[], now: number, cfg: Config = PAPER): Live
     recent: closed.filter((c) => qualifies(c, cfg.rules)).slice(-5).reverse().map((c) => ({ time: c.time + H4, body: bodyPct(c), side: side(c) })),
     journal: { closed: mine, before: e.closed.filter((s) => s.signal < PAPER_FROM), net: mine.reduce((a, s) => a + netOf(s), 0), wins: mine.filter((s) => netOf(s) > 0).length, equity: e.equity },
     multiplier: e.multiplier,
+    average: e.average,
   }
   if (!last) return { ...base, state: 'STALE', reason: 'No 4-hour candles yet.' }
   if (!fresh) return { ...base, state: 'STALE', reason: 'Prices are old, so there is no decision until they update.' }
@@ -105,7 +113,11 @@ export function liveView(candles: Bar[], now: number, cfg: Config = PAPER): Live
     }
   }
   const body = bodyPct(last)
-  const reason = e.skipped
+  const reason = e.against
+    ? e.average === null
+      ? 'A candle qualified, but there are not enough candles for the 200-day average.'
+      : `A candle qualified, but price is ${last.close > e.average ? 'above' : 'below'} its 200-day average, so this version skips it.`
+    : e.skipped
     ? 'A candle qualified, but its risk is bigger than the last win, so the rules skip it.'
     : `The last candle moved ${body.toFixed(2)}%. It must be between ${cfg.rules.minBody}% and ${cfg.rules.maxBody}%.`
   return { ...base, reason }

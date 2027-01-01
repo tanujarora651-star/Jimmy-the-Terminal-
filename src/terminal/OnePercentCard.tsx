@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ORIGINAL, OPTIMISED, PAPER, netOf, rOf, type Bar, type Setup } from '../core/onePercent'
-import { PAPER_FROM, WARM_FROM, liveView, type LiveView } from '../core/onePercentLive'
+import { ORIGINAL, OPTIMISED, PAPER, WITH_TREND, netOf, rOf, type Bar, type Setup } from '../core/onePercent'
+import { LOAD_FROM, PAPER_FROM, liveView, type LiveView } from '../core/onePercentLive'
 import RESULTS from '../core/onePercentResults.json'
 import { when } from '../core/steps'
 import { loadCandlesSince } from '../venues/fetch'
 import { formatPrice } from '../venues/tfguard'
 
 const REFRESH_MS = 30_000
+const LIVE = { A: PAPER, C: { ...PAPER, rules: WITH_TREND } }
+const NAMES = { A: 'Original', B: '“Optimised”', C: 'With trend' }
 const SOURCE: Record<string, string> = { bitstamp: 'Bitstamp spot', binance_spot: 'Binance spot', bybit_perp: 'Bybit perpetual', binance_perp: 'Binance perpetual' }
 const sideTone = (side: string) => (side === 'LONG' ? 'text-[#00F5A0]' : side === 'SHORT' ? 'text-[#FF3B6B]' : 'text-[#C5CCD8]')
 const good = (n: number) => (n > 0 ? 'text-[#00F5A0]' : n < 0 ? 'text-[#FF3B6B]' : 'text-[#8A94A6]')
@@ -22,16 +24,21 @@ export function OnePercentCard() {
   const [failed, setFailed] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   const [older, setOlder] = useState(false)
+  const [live, setLive] = useState<'A' | 'C'>('C')
   const busy = useRef(false)
+  const known = useRef<Bar[]>([])
   useEffect(() => {
     let dead = false
     const load = async () => {
       if (busy.current || document.hidden) return
       busy.current = true
       try {
-        const got = await loadCandlesSince('BTC', '4h', WARM_FROM)
+        // After the first load only the newest candles are read again.
+        const from = known.current.at(-3)?.time ?? LOAD_FROM
+        const got = await loadCandlesSince('BTC', '4h', from)
         if (!dead) {
-          setData({ ...got, at: Date.now() })
+          known.current = [...known.current.filter((c) => c.time < got.candles[0]!.time), ...got.candles]
+          setData({ candles: known.current, market: got.market, at: Date.now() })
           setFailed(false)
         }
       } catch {
@@ -56,8 +63,8 @@ export function OnePercentCard() {
       document.removeEventListener('visibilitychange', back)
     }
   }, [])
-  const view = useMemo(() => (data ? liveView(data.candles, Math.max(now, data.at)) : null), [data, now])
-  const checks = RESULTS.versions.A.checks
+  const view = useMemo(() => (data ? liveView(data.candles, Math.max(now, data.at), LIVE[live]) : null), [data, now, live])
+  const checks = RESULTS.versions[live].checks
   const fails = checks.filter((c) => !c.pass).length
   return (
     <div className="space-y-3" data-one-percent="1">
@@ -70,6 +77,12 @@ export function OnePercentCard() {
         <p data-warning="1" className="mt-2 rounded-xl bg-[#FF3B6B]/10 px-3 py-2 text-xs text-[#FFC2D0]">
           <b>Failed {fails} of {checks.length} tests.</b> Paper only. Please don’t put real money on this.
         </p>
+        <div className="mt-2 grid grid-cols-2 gap-2">
+          {(['C', 'A'] as const).map((id) => (
+            <button key={id} data-live={id} aria-pressed={live === id} onClick={() => setLive(id)} className={`h-10 rounded-xl text-xs font-semibold ${live === id ? 'bg-[#F3F6FA] text-[#05070D]' : 'bg-[#101826] text-[#8A94A6]'}`}>{NAMES[id]}</button>
+          ))}
+        </div>
+        <p className="mt-2 text-[11px] text-[#8A94A6]">{live === 'C' ? `His rules, but only buys above the 200-day average and only sells below it.${view?.average ? ` The average is ${price(view.average)}.` : ''}` : 'His published rules, without the 5x sizing.'}</p>
         {view ? <Now view={view} now={now} /> : <p className="py-4 text-xs text-[#8A94A6]">{failed ? 'Prices could not be loaded. Trying again…' : 'Loading 4-hour candles…'}</p>}
         {view && data ? (
           <p data-fresh={view.fresh ? '1' : '0'} className={`mt-2 text-[11px] ${view.fresh && !failed ? 'text-[#8A94A6]' : 'text-[#FFB800]'}`}>
@@ -188,9 +201,9 @@ function Journal({ view, older, onOlder }: { view: LiveView; older: boolean; onO
 }
 
 function Results() {
-  const [version, setVersion] = useState<'A' | 'B'>('A')
+  const [version, setVersion] = useState<'A' | 'B' | 'C'>('C')
   const v = RESULTS.versions[version]
-  const rules = version === 'A' ? ORIGINAL : OPTIMISED
+  const rules = { A: ORIGINAL, B: OPTIMISED, C: WITH_TREND }[version]
   const ruin = RESULTS.ruin.bitstamp
   return (
     <section data-one-results="1" className="rounded-2xl border border-white/10 bg-[#0B1220] p-3 text-xs">
@@ -198,12 +211,12 @@ function Results() {
         <h3 className="text-sm font-semibold">Back-test results</h3>
         <span data-validated={v.validated ? '1' : '0'} className={`rounded-md px-2 py-1 text-[10px] font-semibold ${v.validated ? 'bg-[#00F5A0]/15 text-[#00F5A0]' : 'bg-[#FF3B6B]/15 text-[#FF3B6B]'}`}>{v.validated ? 'VALIDATED' : 'NOT VALIDATED'}</span>
       </div>
-      <div className="mt-2 grid grid-cols-2 gap-2">
-        {(['A', 'B'] as const).map((id) => (
-          <button key={id} data-version={id} aria-pressed={version === id} onClick={() => setVersion(id)} className={`h-10 rounded-xl text-xs font-semibold ${version === id ? 'bg-[#F3F6FA] text-[#05070D]' : 'bg-[#101826] text-[#8A94A6]'}`}>{id === 'A' ? 'Original' : '“Optimised”'}</button>
+      <div className="mt-2 grid grid-cols-3 gap-2">
+        {(['C', 'A', 'B'] as const).map((id) => (
+          <button key={id} data-version={id} aria-pressed={version === id} onClick={() => setVersion(id)} className={`h-10 rounded-xl text-xs font-semibold ${version === id ? 'bg-[#F3F6FA] text-[#05070D]' : 'bg-[#101826] text-[#8A94A6]'}`}>{NAMES[id]}</button>
         ))}
       </div>
-      <p className="mt-2 text-[11px] text-[#8A94A6]">Candle body {rules.minBody}–{rules.maxBody}%, trailing above {rules.trailBody}%. Risk {RESULTS.riskPct}% per setup, no size multiplier, after fees and slippage.</p>
+      <p className="mt-2 text-[11px] text-[#8A94A6]">Candle body {rules.minBody}–{rules.maxBody}%, trailing above {rules.trailBody}%{rules.trend ? ', only with the 200-day trend' : ''}. Risk {RESULTS.riskPct}% per setup, no size multiplier, after fees and slippage.</p>
       <div className="mt-2 space-y-1">
         {v.sources.map((s) => (
           <div key={s.source} data-source={s.source} className="rounded-xl bg-[#101826] px-3 py-2">

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { H4, OPTIMISED, ORIGINAL, OnePercent, PAPER, netOf, qualifies, rOf, type Bar, type Config } from './onePercent.ts'
-import { PAPER_FROM, WARM_FROM, liveView } from './onePercentLive.ts'
+import { H4, OPTIMISED, ORIGINAL, OnePercent, PAPER, WITH_TREND, netOf, qualifies, rOf, type Bar, type Config } from './onePercent.ts'
+import { LOAD_FROM, PAPER_FROM, WARM_FROM, liveView } from './onePercentLive.ts'
 
 const T0 = Date.UTC(2026, 0, 1)
 /** [open, high, low, close] rows, one per 4-hour candle. */
@@ -271,4 +271,32 @@ test('1% live: refuses the multiplier and 50x, and cannot send orders', () => {
 test('1%: a version is called validated only if every check passed', () => {
   const r = JSON.parse(readFileSync(new URL('onePercentResults.json', import.meta.url), 'utf8')) as { versions: Record<string, { validated: boolean; checks: { pass: boolean }[] }> }
   for (const v of Object.values(r.versions)) assert.equal(v.validated, v.checks.every((c) => c.pass))
+})
+
+test('1% with trend: buys only above the long average and sells only below it', () => {
+  const rules = { ...WITH_TREND, trend: 3, riskFilter: false }
+  const cfg = { ...fixed, rules }
+  const low = [[90, 90.2, 89.8, 90], [90, 90.2, 89.8, 90]]
+  const high = [[120, 120.2, 119.8, 120], [120, 120.2, 119.8, 120]]
+  assert.equal(play([GREEN], cfg).orders.length, 0) // too few candles
+  assert.equal(play([...low, GREEN], cfg).orders[0].dir, 1)
+  assert.equal(play([...low, RED], cfg).orders.length, 0)
+  assert.equal(play([...low, RED], cfg).against, true)
+  assert.equal(play([...high, RED], cfg).orders[0].dir, -1)
+  assert.equal(play([...high, GREEN], cfg).orders.length, 0)
+  near(play([...high, ...low], cfg).average!, 100)
+  assert.equal(WITH_TREND.trend! * H4, 200 * 86_400_000)
+  assert.equal(new OnePercent(fixed).average, null)
+})
+
+test('1% live with trend: older candles feed the average but never open a trade', () => {
+  const all = walk(1700, 9, LOAD_FROM)
+  const now = all.at(-1)!.time + H4 + 1000
+  const v = liveView(all, now, { ...PAPER, rules: WITH_TREND })
+  assert.ok(v.average! > 0)
+  assert.ok([...v.journal.before, ...v.journal.closed].length > 0)
+  assert.ok([...v.journal.before, ...v.journal.closed].every((s) => s.signal > WARM_FROM))
+  assert.equal(liveView(all, now).average, null)
+  // The published version gives the same answer however many older candles are loaded.
+  assert.deepEqual(liveView(all, now), liveView(all.filter((b) => b.time >= WARM_FROM), now))
 })
