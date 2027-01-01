@@ -171,7 +171,7 @@ async function run(browser, device) {
     await prime.locator('[data-prime-call]').scrollIntoViewIfNeeded()
     await page.evaluate(() => document.querySelector('[data-prime-call]').scrollIntoView({ block: 'center' }))
     await shot(page, `${device}-3-prime-plan`)
-  } else if (SHOTS) await page.screenshot({ path: `${SHOTS}/${device}-3-prime-full.png`, fullPage: true })
+  }
 
   await check(t('going back keeps the timeframe, the scroll position and the same chart'), async () => {
     await top.locator('[data-place="one"]').click()
@@ -184,6 +184,7 @@ async function run(browser, device) {
 
   await check(t('PRIME keeps its own choices too'), async () => {
     await top.locator('[data-place="prime"]').click()
+    await prime.locator('[data-method-pick="fib"]').click()
     await prime.locator('[data-trigger="early"]').click()
     await prime.locator('[data-tf="4h"]').first().click()
     await top.locator('[data-place="one"]').click()
@@ -265,6 +266,8 @@ async function run(browser, device) {
     assert.equal(await prime.locator('[data-prime-call]').getAttribute('data-paper'), 'NO TRADE')
   })
 
+  // A full-page picture resizes the window for a moment, and a resize can rebuild the charts. So it waits until they have been compared.
+  if (!phone && SHOTS) await page.screenshot({ path: `${SHOTS}/${device}-3-prime-full.png`, fullPage: true })
   await check(t('the older terminal still works'), async () => {
     await top.locator('[data-place="old"]').click()
     await workspace(page, 'old').locator('[data-chart-pane]').waitFor({ timeout: 20_000 })
@@ -323,6 +326,7 @@ async function runLayout(browser, device) {
     await place('prime')
     await ready()
     assert.equal(await tf('1h').getAttribute('aria-pressed'), 'true')
+    await prime.locator('[data-method-pick="fib"]').click()
     assert.equal(await prime.locator('[data-trigger="early"]').getAttribute('aria-pressed'), 'true')
     await open('indicators')
     const on = await states()
@@ -607,7 +611,7 @@ async function runLayout(browser, device) {
 async function runTrades(browser, device) {
   const phone = device === 'iPhone'
   const t = (name) => `${device}: ${name}`
-  const start = async (time) => {
+  const start = async (time, rules = 'fib') => {
     const context = await browser.newContext({ ...(phone ? devices['iPhone 14'] : { viewport: { width: 1440, height: 900 }, deviceScaleFactor: SHOTS ? 2 : 1 }), serviceWorkers: 'block' })
     await standIn(context, Date.parse(time))
     await context.addInitScript(() => {
@@ -619,6 +623,7 @@ async function runTrades(browser, device) {
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
     await page.goto(`http://localhost:${PORT}/`)
+    if (rules !== 'all') await page.locator(`[data-method-pick="${rules}"]`).click()
     await page.locator('[data-trades][data-read="2"]').waitFor({ timeout: 40_000 })
     return { context, page, errors, card: page.locator('[data-trades]'), call: page.locator('[data-prime-call]') }
   }
@@ -643,6 +648,38 @@ async function runTrades(browser, device) {
         await card.locator('[data-trade-market="ETH"]').first().click()
         await page.waitForFunction(() => /ETHUSDT/.test(document.querySelector('p[data-source]').textContent), null, { timeout: 10_000 })
       }
+      assert.deepEqual(errors, [])
+      await context.close()
+    }),
+    check(t('with all rules, which is the usual setting, every timeframe draws the waiting plans'), async () => {
+      const { context, page, errors, card, call } = await start('2026-12-31T20:07:00Z', 'all')
+      assert.equal(await page.locator('[data-method-pick="all"]').getAttribute('aria-pressed'), 'true')
+      assert.match(await call.locator('h2').innerText(), /^(LONG|SHORT|WAITING TO (BUY|SELL))$/)
+      const n = await card.locator('[data-trade-market="BTC"]').count()
+      assert.ok(n > 0)
+      await page.locator('[data-sheet="indicators"]').click()
+      const plan = page.locator('[data-indicator-sheet] [data-indicator="plan"]')
+      const look = () => page.locator('[data-workspace="prime"] [data-chart-pane]').evaluate((e) => [...e.querySelectorAll('canvas')].map((c) => c.toDataURL()).join())
+      for (const id of ['1m', '5m', '15m', '1h', '4h', '1d']) {
+        await page.locator(`[data-workspace="prime"] [data-tf="${id}"]`).first().click()
+        await page.locator('[data-workspace="prime"] [data-chart-pane]').waitFor()
+        await page.waitForTimeout(700)
+        await page.evaluate(() => window.scrollTo(0, 0))
+        await page.locator('[data-workspace="prime"] [data-chart-pane]').scrollIntoViewIfNeeded()
+        await shot(page, `${device}-12-plans-${id}`)
+        const shown = await look()
+        await plan.click()
+        await page.waitForTimeout(400)
+        assert.notEqual(await look(), shown, `no plan on ${id}`)
+        await plan.click()
+        await page.waitForTimeout(200)
+      }
+      // Another plan can be put on the chart.
+      const other = card.locator('[data-trade-market="BTC"]').last()
+      const words = (await other.innerText()).split('\n').at(-1).trim()
+      await other.click()
+      await page.waitForFunction((w) => document.querySelector('[data-prime-call] > p').textContent.includes(w), words, { timeout: 5000 })
+      await fits(page)
       assert.deepEqual(errors, [])
       await context.close()
     }),

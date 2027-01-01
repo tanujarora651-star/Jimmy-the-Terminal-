@@ -16,6 +16,10 @@ export const LIVE_RULES = [...RULES_15.filter((r) => r.version === 'v1'), ...RUL
 /** The same market, with the plans of one set of rules only. */
 export const only = (v: PrimeView, method: Method): PrimeView => ({ ...v, plans: v.plans.filter((p) => methodOf(p.rule) === method), ended: v.ended.filter((p) => methodOf(p.rule) === method) })
 
+/** What is on the screen: one set of rules, or every trade of both. */
+export type Show = Method | 'all'
+export const inShow = (rule: string, show: Show) => show === 'all' || methodOf(rule) === show
+
 export interface Evidence { code: string; text: string }
 
 export interface PlanView {
@@ -213,6 +217,20 @@ export function mainPlan(v: PrimeView, trigger: Trigger): PlanView | null {
   const mine = v.plans.filter((p) => p.trigger === trigger).sort((a, b) => far(a) - far(b))
   return mine.find((p) => p.stage === 'TAPPED') ?? mine[0] ?? null
 }
+
+const METHODS: Method[] = ['fib', 'first']
+const TRIGGERS: Trigger[] = ['safe', 'early']
+/** With every rule shown, the chart needs one plan to draw in full: the one that was picked, else a trade, else a tapped zone, else the nearest. */
+export function focusPlan(v: PrimeView, picked = ''): PlanView | null {
+  const chosen = picked ? v.plans.find((p) => p.key === picked) ?? v.ended.find((p) => p.key === picked && isOn(p, v.asOf)) : null
+  if (chosen) return chosen
+  const far = (p: PlanView) => Math.abs((p.idea.side > 0 ? p.idea.top : p.idea.bottom) - v.price)
+  const rank = (p: PlanView) => (isOpen(p) ? 0 : isOn(p, v.asOf) ? 1 : p.stage === 'TAPPED' ? 2 : 3)
+  const list = METHODS.flatMap((m) => TRIGGERS.flatMap((t) => mainPlan(only(v, m), t) ?? []))
+  return list.sort((a, b) => rank(a) - rank(b) || (rank(a) < 2 ? b.signal!.decided - a.signal!.decided : far(a) - far(b)))[0] ?? null
+}
+/** The same market with nothing but this plan in it, for the cards that describe one plan. */
+export const solo = (v: PrimeView, p: PlanView | null): PrimeView => ({ ...v, plans: v.plans.filter((x) => x === p), ended: v.ended.filter((x) => x === p) })
 
 export type Word = 'LONG' | 'SHORT' | 'WATCH' | 'NO TRADE'
 export interface Decision {

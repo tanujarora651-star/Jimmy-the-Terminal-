@@ -70,6 +70,8 @@ export interface OverlayModel {
   fibs?: { side: 'bull' | 'bear'; top: number; bottom: number; time: number; label: string }[]
   /** One line, and how far above or below it the parallel one runs. */
   channel?: { t1: number; p1: number; t2: number; p2: number; offset: number } | null
+  /** Zones that wait for a trade, and the entries of trades that are open. Only PRIME fills these. */
+  plans?: { side: 'bull' | 'bear'; top: number; bottom: number; time: number; label: string; open: boolean }[]
   pattern: PatternHit | null
   structure: StructureMark[]
   liquidity: LiquidityMark[]

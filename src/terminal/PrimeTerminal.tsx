@@ -8,7 +8,7 @@ import { chartOf, toMarket, viewFor, withChart, withView } from '../core/layout'
 import { DAY, H4, HOUR, M15, MINUTE, aggregate } from '../core/prime/bars'
 import { ABOUT, PANES, onCandles, rsi, sessionVwap, whyNot, type Available, type IndicatorId, type IndicatorSet, type PaneId } from '../core/prime/indicators'
 import { riskState, type Alert } from '../core/prime/journal'
-import { decide, isOpen, mainPlan, methodOf, only, type PlanView, type PrimeView } from '../core/prime/live'
+import { decide, focusPlan, inShow, isOpen, mainPlan, methodOf, only, solo, type PlanView, type PrimeView } from '../core/prime/live'
 import { liquidityMap } from '../core/prime/liquidity'
 import { primeOverlay } from '../core/prime/overlay'
 import type { Trigger } from '../core/prime/rules'
@@ -57,18 +57,27 @@ function statusOf(v: PrimeView | null, trigger: Trigger, paused: string): string
   return d.paper === 'WATCH' ? `WAITING TO ${side}` : v?.feed.ok ? 'WAITING FOR A SETUP' : 'NO TRADE · PRICES NOT READY'
 }
 
-/** Past paper entries and exits of this rule set, on the chart candle that holds them. */
-function marksOf(v: PrimeView | null, trigger: Trigger, tf: number): TradeMark[] {
-  return (v?.ended ?? []).filter((p) => p.trigger === trigger && p.trade && p.stage !== 'MISSED').flatMap((p): TradeMark[] => {
-    const t = p.trade!
+/** Paper entries and exits on the chart candle that holds them. Several of a kind in one candle become one mark with their number or sum. */
+function marksOf(v: PrimeView | null, trigger: Trigger | 'both', tf: number): TradeMark[] {
+  const at = (time: number) => Math.floor(time / tf) * tf
+  const entries = new Map<string, { time: number; long: boolean; n: number }>()
+  // Weeks of trades fall into a few 4H or 1D candles, so there only the entries are marked.
+  const bare = trigger === 'both' && tf >= H4
+  const exits = new Map<string, { time: number; long: boolean; r: number }>()
+  for (const p of v?.ended ?? []) {
+    if ((trigger !== 'both' && p.trigger !== trigger) || !p.trade || p.stage === 'MISSED') continue
+    const t = p.trade
     const long = t.side > 0
-    const at = (time: number) => Math.floor(time / tf) * tf
-    const r = resultR(t)
-    return [
-      { time: at(t.opened), kind: long ? 'BUY' : 'SELL', above: !long, text: '', color: long ? '#00F5A0' : '#FF3B6B' },
-      ...(t.closed != null ? [{ time: at(t.closed), kind: 'EXIT' as const, above: long, text: `${r >= 0 ? '+' : '−'}${Math.abs(r).toFixed(1)}R`, color: r >= 0 ? '#00F5A0' : '#FF3B6B' }] : []),
-    ]
-  })
+    const from = `${at(t.opened)}${long}`
+    entries.set(from, { time: at(t.opened), long, n: (entries.get(from)?.n ?? 0) + 1 })
+    if (t.closed == null || bare) continue
+    const to = `${at(t.closed)}${long}`
+    exits.set(to, { time: at(t.closed), long, r: (exits.get(to)?.r ?? 0) + resultR(t) })
+  }
+  return [
+    ...[...entries.values()].map(({ time, long, n }): TradeMark => ({ time, kind: long ? 'BUY' : 'SELL', above: !long, text: n > 1 && !bare ? `${n}` : '', color: long ? '#00F5A0' : '#FF3B6B' })),
+    ...[...exits.values()].map(({ time, long, r }): TradeMark => ({ time, kind: 'EXIT', above: long, text: `${r >= 0 ? '+' : '−'}${Math.abs(r).toFixed(1)}R`, color: r >= 0 ? '#00F5A0' : '#FF3B6B' })),
+  ]
 }
 
 const BIAS = { up: 'Bull', down: 'Bear', range: 'Flat' } as const
@@ -77,7 +86,8 @@ const READS: Partial<Record<Timeframe, number>> = { '15m': M15, '1h': HOUR, '4h'
 
 export default function PrimeTerminal() {
   const { store, change, problem, latest } = useLayout()
-  const { trigger, tab, method } = store
+  const { tab, show } = store
+  const [picked, setPicked] = useState('')
   const saved = chartOf(store)
   const { tf, on } = saved
   const market = PRIME_MARKETS.find((m) => m.id === store.market)!
@@ -96,11 +106,11 @@ export default function PrimeTerminal() {
   const scans = usePrimeScan(alerts === 'on', one.setBook, tell)
   function tell(a: Alert) {
     const e = a.entry
-    if (methodOf(e.rule) !== method || (e.stage === 'TAPPED' && e.trigger !== trigger)) return
+    if (!inShow(e.rule, show) || (e.stage === 'TAPPED' && (show === 'all' || e.trigger !== store.trigger))) return
     const s = e.stage === 'ACTIVE' || e.stage === 'CONFIRMED' ? e.signal : undefined
     // Said once: when it is confirmed, not again when it fills or when a second rule confirms the same trade.
     if (s) {
-      const once = `${e.source}|${e.trigger}|${s.decided}`
+      const once = `${e.source}|${e.trigger}|${methodOf(e.rule)}|${s.decided}`
       if (told.current.has(once)) return
       told.current.add(once)
     }
@@ -112,7 +122,13 @@ export default function PrimeTerminal() {
     timer.current = window.setTimeout(() => setToast(''), 9000)
   }
   const { snap, history, source, now } = one
-  const view = useMemo(() => (one.view ? only(one.view, method) : null), [one.view, method])
+  // With all rules shown, one plan is in focus and the cards about a single plan follow it.
+  const all = show === 'all'
+  const view = useMemo(() => (one.view && show !== 'all' ? only(one.view, show) : one.view), [one.view, show])
+  const focus = useMemo(() => (!view ? null : all ? focusPlan(view, picked) : mainPlan(view, store.trigger)), [view, all, picked, store.trigger])
+  const trigger = all ? focus?.trigger ?? 'safe' : store.trigger
+  const both = all ? 'both' as const : trigger
+  const single = useMemo(() => (view && all ? solo(view, focus) : view), [view, all, focus])
   const sym = market.id
 
   useEffect(() => {
@@ -122,6 +138,7 @@ export default function PrimeTerminal() {
   }, [])
   const pickMarket = (id: string) => {
     if (id !== sym) setUntil(null)
+    setPicked('')
     change((s) => toMarket(s, id))
   }
 
@@ -138,11 +155,11 @@ export default function PrimeTerminal() {
   const base = history ? (step < M15 ? { rows: history.fine, step: MINUTE } : { rows: history.rows, step: M15 }) : null
   const whole = base?.rows.filter((c) => c.time + base.step <= history!.at)
   const vwap = useMemo(() => (whole && base ? sessionVwap(whole, base.step, closed, step) : []), [whole?.at(-1)?.time, whole?.length, closed[0]?.time, closed.at(-1)?.time, step])
-  const model = useMemo(() => (view && closed.length > 20 ? primeOverlay(view, closed, until != null ? Math.max(step, M15) : step, trigger, vwap) : null), [view, closed.at(-1)?.time, closed.length, step, trigger, vwap])
+  const model = useMemo(() => (view && closed.length > 20 ? primeOverlay(view, closed, until != null ? Math.max(step, M15) : step, trigger, vwap, focus) : null), [view, closed.at(-1)?.time, closed.length, step, trigger, vwap, focus])
   const last = until != null ? view?.price : snap?.last
-  const plan = view?.feed.ok ? mainPlan(view, trigger) : null
+  const plan = view?.feed.ok ? focus : null
   const paused = riskState(one.book, trigger, now).pause
-  const marks = useMemo(() => marksOf(view, trigger, step), [view, trigger, step])
+  const marks = useMemo(() => marksOf(view, both, step), [view, both, step])
   const stateOf = (rows: { time: number }[] | undefined) => (rows == null ? 'loading' as const : rows.length ? 'ok' as const : 'none' as const)
   const oi = useMemo(() => (one.reported ? onCandles(one.reported.oi, candles, step) : undefined), [one.reported, candles.at(-1)?.time, candles.length, step])
   const funding = useMemo(() => (one.reported ? onCandles(one.reported.funding, candles, step) : undefined), [one.reported, candles.at(-1)?.time, candles.length, step])
@@ -170,7 +187,7 @@ export default function PrimeTerminal() {
   const overlays = useMemo((): OverlayFlags => ({
     plan: on.plan, blackbox: on.blackbox, zones: on.zones, fvg: on.fvg, levels: on.levels, trendlines: on.trendlines, patterns: on.structure, liquidity: on.liquidity, volProfile: on.profile, ema: false, setup: false,
   }), [on])
-  const each = useMemo(() => ({ ema9: on.ema9, ema20: on.ema20, vwap: on.vwap, dayprofile: on.dayprofile, fib: on.fib, channel: on.channel }), [on])
+  const each = useMemo(() => ({ ema9: on.ema9, ema20: on.ema20, vwap: on.vwap, dayprofile: on.dayprofile, fib: on.fib, channel: on.channel, plans: on.plan }), [on])
   const where = `${sym}|${tf}${until != null ? ':replay' : ''}`
   const liquidity = view && last ? liquidityMap(last, view.pools, view.asOf, snap && until == null ? { bids: snap.bids, asks: snap.asks, time: snap.ts } : null, until == null ? one.forced : []) : []
   const quote = (id: string) => one.quotes.find((q) => q.id === id)
@@ -205,7 +222,7 @@ export default function PrimeTerminal() {
             overlays={overlays}
             model={model ?? EMPTY}
             plan={planOf(plan, last)}
-            planStatus={view ? statusOf(view, trigger, paused) : 'READING CANDLES…'}
+            planStatus={view ? statusOf(single, trigger, paused) : 'READING CANDLES…'}
             boxStatus=""
             trades={on.trades ? marks : NONE}
           />
@@ -239,14 +256,14 @@ export default function PrimeTerminal() {
       <p className="mt-2 text-[11px] text-[#8A94A6]">Shows only what was known at that moment. It writes nothing to the journal.</p>
     </section>
   )
-  const call = <PrimeCard sym={sym} view={view} trigger={trigger} paused={paused} now={until ?? now} replay={until != null} mark={snap?.last} />
-  const trades = <TradesCard scans={scans} method={method} quotes={one.quotes} alerts={alerts} onAlerts={(on) => void switchAlerts(on).then(setAlerts)} onPick={(id, t) => { if (id !== sym) pickMarket(id); change((s) => ({ ...s, trigger: t })); window.scrollTo({ top: 0, behavior: 'smooth' }) }} />
-  const evidence = <EvidenceCard view={view} trigger={trigger} />
-  const trigs = <><MethodPick method={method} onPick={(m) => change((s) => ({ ...s, method: m }))} /><TriggerPick trigger={trigger} onPick={(t) => change((s) => ({ ...s, trigger: t }))} /></>
-  const plans = <PlansCard sym={sym} view={view} trigger={trigger} now={until ?? now} />
+  const call = <PrimeCard sym={sym} view={single} trigger={trigger} paused={paused} now={until ?? now} replay={until != null} mark={snap?.last} />
+  const trades = <TradesCard scans={scans} sym={sym} method={show} quotes={one.quotes} alerts={alerts} onAlerts={(on) => void switchAlerts(on).then(setAlerts)} onPick={(id, p) => { if (id !== sym) pickMarket(id); setPicked(p.key); change((s) => ({ ...s, trigger: p.trigger })); window.scrollTo({ top: 0, behavior: 'smooth' }) }} />
+  const evidence = <EvidenceCard view={single} trigger={trigger} />
+  const trigs = <><MethodPick method={show} onPick={(m) => { setPicked(''); change((s) => ({ ...s, show: m })) }} />{all ? null : <TriggerPick trigger={trigger} onPick={(t) => change((s) => ({ ...s, trigger: t }))} />}</>
+  const plans = <PlansCard sym={sym} view={view} trigger={both} now={until ?? now} main={focus} onPick={all ? (p) => { setPicked(p.key); change((s) => ({ ...s, tab: 'chart' })); window.scrollTo({ top: 0, behavior: 'smooth' }) } : undefined} />
   const map = <LiquidityCard sym={sym} rows={liquidity} perp={source?.kind === 'PERP'} />
-  const risk = <RiskCard key={`${sym}:${trigger}:${method}`} sym={sym} view={view} trigger={trigger} book={one.book} costs={costsOf(source?.kind ?? 'PERP')} now={now} onRisk={one.setRisk} />
-  const journal = <PrimeJournal book={one.book} trigger={trigger} method={method} now={now} />
+  const risk = <RiskCard key={`${sym}:${trigger}:${show}:${all ? focus?.key : ''}`} sym={sym} view={single} trigger={trigger} book={one.book} costs={costsOf(source?.kind ?? 'PERP')} now={now} onRisk={one.setRisk} />
+  const journal = <PrimeJournal book={one.book} trigger={both} method={show} now={now} />
   const live = until == null && snap?.live
   const move24 = snap && Number.isFinite(snap.changePct) ? `${snap.changePct.toFixed(2)}%` : '—'
   const words: [IndicatorId, ReactNode][] = [

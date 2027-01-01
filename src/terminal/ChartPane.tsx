@@ -56,7 +56,7 @@ export interface OverlayFlags {
  * Without it the chart works exactly as the other two workspaces know it.
  */
 export interface OwnLayout {
-  each: { ema9: boolean; ema20: boolean; vwap: boolean; dayprofile: boolean; fib: boolean; channel: boolean }
+  each: { ema9: boolean; ema20: boolean; vwap: boolean; dayprofile: boolean; fib: boolean; channel: boolean; plans: boolean }
   /** One entry for each panel to show below the price. */
   panes: Partial<Record<PaneId, { time: number; value: number; color?: string }[]>>
   titles: Record<PaneId, string>
