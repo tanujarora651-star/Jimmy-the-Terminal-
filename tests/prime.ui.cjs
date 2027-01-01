@@ -115,6 +115,8 @@ const style = (loc) => loc.evaluate((e) => { const s = getComputedStyle(e); cons
 async function run(browser, device) {
   const phone = device === 'iPhone'
   const context = await browser.newContext(phone ? devices['iPhone 14'] : { viewport: { width: 1440, height: 900 }, deviceScaleFactor: SHOTS ? 2 : 1 })
+  // These checks are about PRIME's own plans, which the Bitcoin chart draws only when everything is followed.
+  await context.addInitScript(() => localStorage.setItem('jimmy.prime.follow', 'all'))
   const asked = await standIn(context)
   const page = await context.newPage()
   const errors = []
@@ -285,6 +287,8 @@ const near = (a, b, by = 1.5) => Math.abs(a - b) <= by
 async function runLayout(browser, device) {
   const phone = device === 'iPhone'
   const context = await browser.newContext(phone ? devices['iPhone 14'] : { viewport: { width: 1440, height: 900 }, deviceScaleFactor: SHOTS ? 2 : 1 })
+  // These checks are about PRIME's own plans, which the Bitcoin chart draws only when everything is followed.
+  await context.addInitScript(() => localStorage.setItem('jimmy.prime.follow', 'all'))
   await standIn(context)
   let page
   let prime
@@ -762,6 +766,20 @@ async function runLegends(browser, device) {
     check(t('the top trader strategies show their trade or their waiting orders, and draw them on the chart'), async () => {
       const { context, page, errors, card } = await start('2026-12-15T20:07:00Z')
       const rows = card.locator('[data-legend-row]')
+      // With one setup the Bitcoin chart speaks of that setup alone. A PRIME plan is drawn after a tap on it, and the button at the top goes back.
+      const says = page.locator('[data-workspace="prime"] [data-plan-status]')
+      assert.match(await says.innerText(), /^BTC SETUP: (CONFIRMED · )?SHORT ACTIVE · PAPER$/)
+      const box = page.locator('[data-black-boxes]')
+      await box.waitFor({ timeout: 40_000 })
+      assert.match(await box.innerText(), /To look at only, failed its test/)
+      assert.doesNotMatch(await box.innerText(), /trade open|confirmed|target/)
+      await page.locator('[data-trades][data-read="2"] [data-trade-market="BTC"]').first().click({ timeout: 40_000 })
+      await page.waitForFunction(() => document.querySelector('[data-workspace="prime"] [data-plan-status]').textContent.startsWith('PRIME PLAN: '), null, { timeout: 5000 })
+      await page.locator('[data-setup-bar] button').click()
+      await page.waitForFunction(() => document.querySelector('[data-workspace="prime"] [data-plan-status]').textContent.startsWith('BTC SETUP: '), null, { timeout: 5000 })
+      await page.waitForTimeout(1200)
+      await page.evaluate(() => window.scrollTo(0, 0))
+      await shot(page, `${device}-13-calm`)
       // One setup is the usual setting, and the others are one tap away.
       assert.equal(await rows.count(), 1)
       const best = await rows.innerText()
