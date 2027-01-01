@@ -30,6 +30,8 @@ export function TradesCard({ syms, coins, calls, marks, pause, riskPct, onRisk, 
   const before = closed.filter((t) => t.close < LIVE_FROM && t.close >= LIVE_FROM - 30 * DAY)
   const loading = syms.length * IDS.length - syms.reduce((n, s) => n + IDS.filter((rule) => calls[`${s}:${rule}`]).length, 0)
   const failed = syms.flatMap((s) => IDS.filter((rule) => calls[`${s}:${rule}`]?.test && calls[`${s}:${rule}`]!.test!.verdict !== 'PROVEN').map((rule) => `${s} ${KIND[rule].toLowerCase()}`))
+  const oldOpen = active.filter((t) => (t.call.since ?? 0) < LIVE_FROM)
+  const oldClosed = live.filter((t) => t.open < LIVE_FROM)
   const wins = live.filter((t) => t.r > 0).length
   return (
     <section data-trades="1" className="rounded-2xl border border-white/20 bg-[#0B1220] p-3">
@@ -66,12 +68,14 @@ export function TradesCard({ syms, coins, calls, marks, pause, riskPct, onRisk, 
             </button>
           ))}
           {!active.length ? <p className="py-2 text-xs text-[#8A94A6]">{loading ? 'Loading the coins…' : 'No trade is open right now.'}</p> : null}
+          {oldOpen.length ? <p className="pt-1 text-[11px] text-[#FFB800]">{oldOpen.length} of these {active.length} started before the rules went live, so {dollars(total(oldOpen))} of the total is not a live result.</p> : null}
           {active.length ? <p className="pt-1 text-[11px] text-[#8A94A6]"><b>HOLD</b> means it is too late to join. Only <b>ENTER</b> is a new trade.</p> : null}
           {active.length > 1 && active.every((t) => t.call.side === active[0]!.call.side) ? <p className="text-[11px] text-[#FFB800]">All of these are {sideWord(active[0]!.call.side)}s. Coins move together, so they act like one bigger bet.</p> : null}
         </div>
       ) : (
         <div className="mt-2 space-y-1">
           <p className="text-[11px] text-[#8A94A6]">Since the rules went live on {when(LIVE_FROM)}{live.length ? `: ${wins} won, ${live.length - wins} lost.` : '.'}</p>
+          {oldClosed.length ? <p className="text-[11px] text-[#FFB800]">{oldClosed.length} of them started before that and ended after it: {dollars(total(oldClosed))}.</p> : null}
           {live.map((t) => <ClosedRow key={`${t.sym}:${t.rule}:${t.open}`} t={t} />)}
           {!live.length && !loading ? <p className="py-1 text-xs text-[#8A94A6]">No trade has closed yet.</p> : null}
           <button data-older="1" className="mt-1 h-9 w-full rounded-xl bg-[#171E2B] text-xs" onClick={() => setOlder((v) => !v)}>{older ? 'Hide the back-test' : `Show the back-test, 30 days before (${before.length})`}</button>
