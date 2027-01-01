@@ -15,8 +15,10 @@ export interface PlanSpec {
   stop: number
   target: number
   price: number
-  /** True while the entry is open. A trade that is already running shows its entry as a line. */
-  entering: boolean
+  /** ENTER: open to enter now. HOLD: already running. PLAN: nothing has happened yet, so it is drawn faint and grey. */
+  mode: 'ENTER' | 'HOLD' | 'PLAN'
+  /** For a plan, what has to happen first, in a few words. */
+  note: string
 }
 
 class PlanRenderer implements IPrimitivePaneRenderer {
@@ -45,6 +47,9 @@ class PlanRenderer implements IPrimitivePaneRenderer {
       const room = width - left
       if (room < 60 * hpr) return
       const long = spec.side === 'LONG'
+      const entering = spec.mode === 'ENTER'
+      const planned = spec.mode === 'PLAN'
+      const [red, green, white] = planned ? ['#8A94A6', '#8A94A6', '#F3F6FA'] : ['#FF3B6B', '#00F5A0', '#F3F6FA']
       const near = long ? spec.zone[1] : spec.zone[0]
       const top = y(spec.zone[1])
       const bottom = y(spec.zone[0])
@@ -56,16 +61,16 @@ class PlanRenderer implements IPrimitivePaneRenderer {
         ctx.fillRect(left, Math.min(a, b), room, Math.max(2 * vpr, Math.abs(a - b)))
       }
       ctx.save()
-      band(long ? bottom : top, stop, 'rgba(255,59,107,0.20)')
-      band(y(near), goal, 'rgba(0,245,160,0.10)')
-      const dash = spec.entering ? [] : [5 * hpr, 4 * hpr]
+      band(long ? bottom : top, stop, planned ? 'rgba(138,148,166,0.07)' : 'rgba(255,59,107,0.20)')
+      band(y(near), goal, planned ? 'rgba(138,148,166,0.04)' : 'rgba(0,245,160,0.10)')
+      const dash = entering ? [] : [5 * hpr, 4 * hpr]
       ctx.setLineDash(dash)
       ctx.lineWidth = 1.5 * hpr
       ctx.fillStyle = 'rgba(243,246,250,0.16)'
       ctx.strokeStyle = '#F3F6FA'
       const h = Math.max(10 * vpr, bottom - top)
       const zoneTop = (top + bottom) / 2 - h / 2
-      if (spec.entering) {
+      if (entering) {
         ctx.fillRect(left, zoneTop, room, h)
         ctx.strokeRect(left, zoneTop, room - hpr, h)
       }
@@ -76,9 +81,9 @@ class PlanRenderer implements IPrimitivePaneRenderer {
         ctx.lineTo(width, at)
         ctx.stroke()
       }
-      line(stop, '#FF3B6B')
-      line(goal, '#00F5A0')
-      if (!spec.entering) line(y(spec.entry), '#F3F6FA')
+      line(stop, red)
+      line(goal, green)
+      if (!entering) line(y(spec.entry), white)
 
       ctx.setLineDash([])
       ctx.font = `600 ${Math.round(10 * vpr)}px Inter, sans-serif`
@@ -101,10 +106,11 @@ class PlanRenderer implements IPrimitivePaneRenderer {
         ctx.fillText(text, x + 4 * hpr, spot)
       }
       const word = long ? 'BUY' : 'SELL'
-      const at = spec.entering ? zoneTop + h / 2 : y(spec.entry)
-      label(spec.entering ? `${word} ZONE ${shown(spec.zone[0])}–${shown(spec.zone[1])}${far(at)}` : `${word} FROM ${shown(spec.entry)}${far(at)}`, edge(at), '#F3F6FA')
-      label(`STOP ${shown(spec.stop)}${far(stop)}`, edge(stop), '#FF3B6B')
-      label(`TARGET ${shown(spec.target)}${far(goal)}`, edge(goal), '#00F5A0')
+      const at = entering ? zoneTop + h / 2 : y(spec.entry)
+      const start = entering ? `${word} ZONE ${shown(spec.zone[0])}–${shown(spec.zone[1])}${far(at)}` : planned ? `PLAN ${word} · ${spec.note} ${shown(spec.entry)}${far(at)}` : `${word} FROM ${shown(spec.entry)}${far(at)}`
+      label(start, edge(at), white)
+      label(`${planned ? 'PLANNED ' : ''}STOP ${shown(spec.stop)}${far(stop)}`, edge(stop), red)
+      label(`${planned ? 'PLANNED ' : ''}TARGET ${shown(spec.target)}${far(goal)}`, edge(goal), green)
       ctx.restore()
     })
   }

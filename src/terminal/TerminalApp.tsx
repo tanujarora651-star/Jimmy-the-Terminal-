@@ -26,6 +26,7 @@ import { readCache, writeCache } from '../venues/cache'
 import { applyCandle, applyTrade, mergeCandles, startStreams } from '../venues/stream'
 import { ChartPane, type OverlayFlags } from './ChartPane'
 import { CallCard } from './CallCard'
+import type { PlanSpec } from '../components/PlanOverlay'
 import { BrainCard } from './BrainCard'
 import { TradesCard } from './TradesCard'
 import { activeTrades, isFresh, sideWord, stepFor, stepText, type CallKey, type Calls, type CoinCall } from '../core/steps'
@@ -928,9 +929,16 @@ export default function TerminalApp() {
     if (next !== book) persist(next)
   }, [calls, book, quotes])
 
-  // Nothing is drawn while there is nothing to do.
-  const planSpec = freshCall && callLive && (step === 'ENTER' || step === 'HOLD')
-    ? { side: freshCall.side, zone: freshCall.zone, entry: freshCall.entry, stop: freshCall.stop, target: freshCall.target, price: callLive, entering: step === 'ENTER' }
+  // A setup that is not a trade yet is drawn as a plan, but only on a coin that passed the test.
+  const planMode: PlanSpec['mode'] | null = step === 'ENTER' || step === 'HOLD' ? step : step === 'NOTHING' && freshCall?.state === 'WAITING' && callRow?.test?.verdict === 'PROVEN' ? 'PLAN' : null
+  const planNote = (() => {
+    if (!freshCall || !callLive) return ''
+    if (!freshCall.checks[0]!.ok) return 'trend not ready, near'
+    const beyond = freshCall.side === 'LONG' ? callLive > freshCall.entry : callLive < freshCall.entry
+    return beyond ? 'if price returns to' : `${RULES[ruleId].candle} close ${freshCall.side === 'LONG' ? 'above' : 'below'}`
+  })()
+  const planSpec: PlanSpec | null = freshCall && callLive && planMode
+    ? { side: freshCall.side, zone: freshCall.zone, entry: freshCall.entry, stop: freshCall.stop, target: freshCall.target, price: callLive, mode: planMode, note: planNote }
     : null
 
   const openTrade = (id: Sym, rule: RuleId) => {
@@ -998,7 +1006,7 @@ export default function TerminalApp() {
           funding={snap.fundingHist.length ? snap.fundingHist : [{ time: snap.candles.at(-1)!.time, value: snap.funding }]}
           overlays={overlays}
           plan={planSpec}
-          planStatus={freshCall ? (step === 'NOTHING' || step === 'EXIT' ? (step === 'EXIT' ? 'EXIT' : 'WAIT') : stepText(step, freshCall.side)) : ''}
+          planStatus={freshCall ? (step === 'NOTHING' || step === 'EXIT' ? (step === 'EXIT' ? 'EXIT' : planMode === 'PLAN' ? 'PLAN ONLY · WAIT' : 'WAIT') : stepText(step, freshCall.side)) : ''}
           boxStatus=""
         />
         </ErrorBoundary>
