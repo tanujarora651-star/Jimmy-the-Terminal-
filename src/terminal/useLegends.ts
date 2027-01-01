@@ -58,5 +58,5 @@ export function useLegends(kind: MarketKind | null, price: number | undefined, a
       else say(s.id === 'steady' ? `BTC setup: ${side} closed (paper)` : `Top trader BTC ${side} closed (paper)`, `${LEGEND_NAME[s.id]}: ${t.r >= 0 ? '+' : '−'}${Math.abs(t.r).toFixed(2)}R. Paper only.`, key)
     }
   }, [states])
-  return { states, error, few: Boolean(days && !states) }
+  return { days, states, error, few: Boolean(days && !states) }
 }

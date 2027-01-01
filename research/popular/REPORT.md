@@ -56,6 +56,12 @@ Holding Bitcoin made +57% a year since 2015 with a worst fall of 84%. Since 2021
 - Since 2021 the buys-only Ichimoku cloud did best of the passed rules: +23% a year, worst fall 39%, one losing year (2022, -25%), 25% of trades won. Being the best of 33 is partly luck.
 - The Keltner breakout won 61% of 49 trades since 2015, but 41% of 29 on the perpetual. Its nearby settings all made money in both series.
 
+## The trend meter in the app
+
+`src/core/trend.ts` counts how many of the 30 different rules hold Bitcoin at the last daily close (33 less three repeats: MACD over zero, and the versions with sells of Vortex and the support band). A test compares every rule on 900 days with `test.py`. UP is 20 or more, DOWN is 10 or fewer, chosen as thirds and not tuned.
+
+It does not predict the next month: since 2021 Bitcoin was higher 30 days later after 52% of UP days and after 52% of DOWN days. The average change was +3.1% and +0.7%.
+
 ## The bots and the carry
 
 - **DCA (martingale) bot**, spot, 2020 to 2026: 1,211 deals, every closed one with a profit, and still a worst fall of 74%. One deal was stuck for 836 days. 2022: -65%, 2026: -42%.
