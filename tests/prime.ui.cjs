@@ -719,6 +719,13 @@ async function runTrades(browser, device) {
   ])
 }
 
+const SETUP_TIMES = [
+  ['2026-09-21T08:10:00Z', 'close', /GETTING CLOSE\s+Confirms if BTC rises above 82,283 · [01]\.\d% away/],
+  ['2026-09-21T12:07:00Z', 'confirmed', /CONFIRMED · LONG ACTIVE\s+From 82,283 · exit [\d,]+ · bank half [\d,]+/],
+  ['2026-10-08T23:40:00Z', 'ended', /NO TRADE ACTIVE\s+LONG closed today, \+\d\.\d\dR/],
+  ['2026-12-31T20:07:00Z', 'waiting', /WAITING · NO TRADE ACTIVE\s+Confirms if BTC falls below [\d,]+ · \d+\.\d% away/],
+]
+
 /** The published trend strategies on Bitcoin. They need years of daily candles, so this runs on the archived ones only. */
 async function runLegends(browser, device) {
   const phone = device === 'iPhone'
@@ -781,6 +788,50 @@ async function runLegends(browser, device) {
       await fits(page)
       if (phone) { await page.locator('[data-workspace="prime"] [data-tab="chart"]').click(); await page.locator('[data-workspace="prime"] [data-market-button]').click(); await page.locator('[data-workspace="prime"] [data-market-list] [data-market="ETH"]').click() } else await page.locator('[data-workspace="prime"] header [data-market="ETH"]').click()
       await page.waitForFunction(() => !document.querySelector('[data-legends]'), null, { timeout: 5000 })
+      assert.deepEqual(errors, [])
+      await context.close()
+    }),
+    check(t('the bar at the top says when the setup waits, comes close, is confirmed and is active, on every tab and market'), async () => {
+      const bar = (page) => page.locator('[data-workspace="prime"] [data-pinned] [data-setup-bar]')
+      const { context, page, errors, card } = await start('2026-12-15T20:07:00Z')
+      await page.waitForFunction(() => document.querySelector('[data-setup-bar]').dataset.setupBar === 'active')
+      assert.match(await bar(page).innerText(), /SHORT ACTIVE since Nov 13\s+From [\d,]+ · exit [\d,]+ · half banked · \+\d\.\d\dR/)
+      await fits(page)
+      await shot(page, `${device}-17-active`)
+      const seen = () => bar(page).evaluate((e) => { const b = e.getBoundingClientRect(); return b.top >= 0 && b.bottom < innerHeight / 3 })
+      await page.evaluate(() => window.scrollTo(0, 900))
+      await page.waitForTimeout(300)
+      assert.ok(await seen())
+      if (phone) { await page.locator('[data-workspace="prime"] [data-tab="risk"]').click(); assert.ok(await seen()); await page.locator('[data-workspace="prime"] [data-tab="chart"]').click() }
+      if (phone) { await page.locator('[data-workspace="prime"] [data-market-button]').click(); await page.locator('[data-workspace="prime"] [data-market-list] [data-market="ETH"]').click() } else await page.locator('[data-workspace="prime"] header [data-market="ETH"]').click()
+      await page.waitForFunction(() => /ETHUSDT/.test(document.querySelector('p[data-source]').textContent), null, { timeout: 10_000 })
+      await page.waitForFunction(() => document.querySelector('[data-setup-bar]').dataset.setupBar === 'active', null, { timeout: 10_000 })
+      await bar(page).locator('[data-setup-details]').click()
+      await card.waitFor({ timeout: 15_000 })
+      assert.deepEqual(errors, [])
+      await context.close()
+      // The days around two real entries, and a quiet one.
+      for (const [time, state, words] of SETUP_TIMES) {
+        const x = await start(time)
+        await x.page.waitForFunction((s) => document.querySelector('[data-setup-bar]').dataset.setupBar === s, state, { timeout: 15_000 }).catch(async () => assert.fail(`${time}: ${await bar(x.page).innerText()}`))
+        assert.match(await bar(x.page).innerText(), words)
+        await shot(x.page, `${device}-17-${state}`)
+        assert.deepEqual(x.errors, [])
+        await x.context.close()
+      }
+    }),
+    check(t('the moment the setup is confirmed, the bar changes and one alert is sent'), async () => {
+      const { context, page, errors } = await start('2026-09-21T08:31:20Z')
+      const state = () => page.evaluate(() => document.querySelector('[data-setup-bar]').dataset.setupBar)
+      assert.equal(await state(), 'close')
+      await page.waitForFunction(() => document.querySelector('[data-setup-bar]').dataset.setupBar === 'confirmed', null, { timeout: 110_000, polling: 250 })
+      await page.waitForFunction(() => window.sent.length > 0, null, { timeout: 5000 })
+      assert.match(await page.locator('[data-toast]').innerText(), /BTC setup confirmed: LONG active/)
+      await shot(page, `${device}-18-confirmed-now`)
+      await page.waitForTimeout(3000)
+      const sent = await page.evaluate(() => window.sent)
+      assert.equal(sent.length, 1, JSON.stringify(sent))
+      assert.match(sent[0].join(' '), /^BTC setup confirmed: LONG active \(paper\) .*entry 82,283, exit now at [\d,]+/)
       assert.deepEqual(errors, [])
       await context.close()
     }),
