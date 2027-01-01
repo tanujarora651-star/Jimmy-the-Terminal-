@@ -6,7 +6,7 @@ Rules and pass marks were committed first (`PREREGISTRATION.md`). Run `test.py`;
 
 - **322 versions tried. None works always:** not one had no losing year, and not one went without a liquidation at 50x.
 - **33 passed on average**, all on daily candles. MACD over zero and the 12/26 average cross are the same rule, so 32 are different. They move together (average correlation 0.64) and are mostly one idea: own Bitcoin while it trends up, be out otherwise.
-- **32 of the 33 lost in 2022**, 29 in 2025 and 19 in 2026 on the perpetual.
+- **In 2022, 31 of the 33 lost, one sat out and one gained.** 29 lost in 2025 and 19 in 2026 on the perpetual.
 - **Shorter bars:** 34 of 103 made money on 4-hour and 8 of 107 on 1-hour candles after costs. None passed.
 - **Buying dips wins often and earns little.** RSI(2), Stochastic and Williams %R won 72% of their daily trades, for 2% to 8% a year. None passed.
 - **25% at 50x:** 291 of the 322 fell below a tenth of the account at some point. Some of the others ended far higher, through a few huge trades.
