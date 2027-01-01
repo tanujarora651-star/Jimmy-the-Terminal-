@@ -1,13 +1,13 @@
 import type { BookLevel, Candle, Sym, VenueCode } from '../core/events'
-import { SYMBOLS } from './symbols'
+import { SYMBOLS } from './symbols.ts'
 
 export type { Timeframe } from './tfguard'
-export { TIMEFRAME_MS, candleStepMs, candlesMatchTimeframe } from './tfguard'
+export { TIMEFRAME_MS, candleStepMs, candlesMatchTimeframe } from './tfguard.ts'
 import type { Timeframe } from './tfguard'
 
 const RACE_MS = 2500
 
-async function getJson<T>(url: string, timeout = RACE_MS): Promise<T> {
+export async function getJson<T>(url: string, timeout = RACE_MS): Promise<T> {
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), timeout)
   try {
@@ -51,7 +51,7 @@ export interface TickerQuote {
   changePct: number
 }
 
-function parseBinanceKlines(raw: unknown): Candle[] {
+export function parseBinanceKlines(raw: unknown): Candle[] {
   if (!Array.isArray(raw)) return []
   return raw.map((row) => {
     const r = row as (string | number)[]
@@ -81,8 +81,7 @@ function mapTrades(trades: { price: string; qty: string; isBuyerMaker: boolean; 
   }))
 }
 
-async function loadPerp(host: string, sym: Sym, tf: Timeframe): Promise<VenueSnapshot> {
-  const symbol = SYMBOLS[sym].binance
+export async function loadPerp(host: string, sym: Sym, tf: Timeframe, symbol = SYMBOLS[sym].binance): Promise<VenueSnapshot> {
   const t0 = performance.now()
   const [kl, depth, trades, ticker, prem, oi] = await Promise.all([
     getJson<unknown>(`${host}/fapi/v1/klines?symbol=${symbol}&interval=${tf}&limit=180`),
@@ -120,8 +119,7 @@ async function loadPerp(host: string, sym: Sym, tf: Timeframe): Promise<VenueSna
   }
 }
 
-async function loadVision(sym: Sym, tf: Timeframe): Promise<VenueSnapshot> {
-  const symbol = SYMBOLS[sym].spot
+export async function loadVision(sym: Sym, tf: Timeframe, symbol = SYMBOLS[sym].spot): Promise<VenueSnapshot> {
   const host = 'https://data-api.binance.vision'
   const t0 = performance.now()
   const [kl, depth, trades, ticker] = await Promise.all([

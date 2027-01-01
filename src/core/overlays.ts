@@ -23,6 +23,8 @@ export interface KeyLevel {
   price: number
   label: string
   strength: number
+  /** Comes from a volume profile, which has a switch of its own in PRIME. */
+  volume?: boolean
 }
 
 export interface TrendSeg {
