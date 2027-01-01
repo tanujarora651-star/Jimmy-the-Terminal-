@@ -1,6 +1,6 @@
 import type { Candle } from '../events'
 import type { Market } from './market.ts'
-import { FIXED, netReward, type Costs, type Idea, type Params, type Reason, type Rule, type Signal, type Stage } from './rules.ts'
+import { FIXED, netReward, targets, type Costs, type Idea, type Params, type Reason, type Rule, type Signal, type Stage } from './rules.ts'
 import { overlap, type Side } from './structure.ts'
 
 export interface Plan {
@@ -106,6 +106,10 @@ export class Planner {
       this.move(p, 'INVALIDATED', end, 'ZONE_BROKEN')
       return null
     }
+    if (p.tapped == null && idea.leg && (side > 0 ? c.high > idea.leg.end : c.low < idea.leg.end)) {
+      this.move(p, 'INVALIDATED', end, 'NEW_EXTREME')
+      return null
+    }
     const reach = side > 0 ? c.low : c.high
     if (p.stage === 'WATCHING') {
       if ((reach - edge) * side > this.params.tol * m.atr) {
@@ -149,6 +153,7 @@ export class Planner {
     }
     const { rule, costs } = this
     if (rule.context && m.bias() !== side) return drop('HIGHER_TREND')
+    if (rule.version === 'v4' && m.lean() !== side) return drop('HIGHER_TREND')
     if (rule.filter === 'ema' && (m.ema9 - m.ema20) * side <= 0) return drop('EMA')
     if (rule.filter === 'rsi' && !diverges(p, m, side)) return drop('RSI')
     if (rule.filter === 'flow') {
@@ -160,8 +165,7 @@ export class Planner {
     const stop = base - side * this.params.buffer * m.atr
     const risk = Math.abs(ref - stop)
     if (risk > FIXED.maxRiskPct * ref || risk > FIXED.maxRiskAtr * m.atr) return drop('RISK_TOO_WIDE')
-    let tp1 = ref + side * FIXED.tp1 * risk
-    let tp2 = ref + side * FIXED.tp2 * risk
+    let { tp1, tp2 } = targets(rule, idea, ref, risk)
     if (rule.context) {
       const levels = m.opposing(side, ref)
       if (levels[0] && Math.abs(levels[0].price - ref) < risk) return drop('OPPOSING_LEVEL')

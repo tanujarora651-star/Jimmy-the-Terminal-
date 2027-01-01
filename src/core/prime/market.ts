@@ -18,6 +18,9 @@ export interface Pool {
   used: number | null
 }
 
+/** One move from a swing low to a swing high, or the other way, and the part of it that price may come back to. */
+export interface Leg { side: Side; tf: number; start: number; end: number; from: number; to: number; top: number; bottom: number }
+
 const ZONE_TFS = [M15, HOUR, H4]
 const TFS = [M15, 30 * MINUTE, HOUR, H4, DAY]
 /** Equal highs or lows are within this share of an average 1-hour range. */
@@ -122,6 +125,7 @@ export class Market {
         if (w) this.range('Previous week', w.high, w.low, w.time, end)
       }
     }
+    const legs = this.legs(c, end)
     for (const s of this.tracker.push(c)) {
       this.sessions = [...this.sessions.filter((x) => x.id !== s.id), s]
       this.range(`${s.id} session`, s.high, s.low, s.from, s.known)
@@ -129,7 +133,7 @@ export class Market {
 
     // A candle can complete a zone and already close beyond it.
     const good = found.filter((z) => (z.side > 0 ? c.close > z.top : c.close < z.bottom))
-    const ideas = this.seen > 30 && own.atr > 0 ? [...this.retests(good, end), ...this.breakouts(crossed, end), ...swept, ...this.boxes(good, end)] : []
+    const ideas = this.seen > 30 && own.atr > 0 ? [...this.retests(good, end), ...this.breakouts(crossed, end), ...swept, ...this.boxes(good, end), ...this.fibs(legs, end)] : []
     this.zones.add(found.filter((z) => (z.side > 0 ? c.close >= z.bottom : c.close <= z.top)))
     return ideas
   }
@@ -256,6 +260,67 @@ export class Market {
       })
     }
     return out
+  }
+
+  /** Newest swing of each size and side that has not been closed through or extended. Kept for drawing and for the double zone. */
+  readonly swings = new Map<string, Leg>()
+
+  /** The 1-hour and 4-hour swings that this candle confirmed. Ends of swings are wicks, and only closed candles count. */
+  private legs(c: Candle, end: number): Leg[] {
+    for (const [key, l] of this.swings) {
+      const through = l.side > 0 ? c.close < l.bottom : c.close > l.top
+      const longer = l.side > 0 ? c.high > l.end : c.low < l.end
+      if (through || longer) this.swings.delete(key)
+    }
+    const out: Leg[] = []
+    for (const tf of [HOUR, H4]) {
+      const s = this.tf.get(tf)!
+      for (const side of [1, -1] as const) {
+        const tip = (side > 0 ? s.highs : s.lows).at(-1)
+        const from = tip && (side > 0 ? s.lows : s.highs).filter((p) => p.index < tip.index).at(-1)
+        if (!tip || !from || tip.known !== end || !(s.atr > 0) || from.time + (tip.index - from.index) * tf !== tip.time) continue
+        const bars = s.bars.slice(from.index, tip.index + 1)
+        const start = side > 0 ? Math.min(...bars.map((b) => b.low)) : Math.max(...bars.map((b) => b.high))
+        // A candle on the way that went further means the tip is not the end of this swing.
+        if (bars.some((b) => (side > 0 ? b.high > tip.price : b.low < tip.price))) continue
+        const size = Math.abs(tip.price - start)
+        if (size < FIXED.minLeg * s.atr) continue
+        const [near, far] = FIXED.fib.map((f) => tip.price - side * f * size) as [number, number]
+        const leg: Leg = { side, tf, start, end: tip.price, from: from.time, to: tip.time, top: Math.max(near, far), bottom: Math.min(near, far) }
+        // Candles after the tip may already have gone past the tip or back to the zone.
+        if (side > 0 ? c.close <= leg.top : c.close >= leg.bottom) continue
+        this.swings.set(`${tf}:${side}`, leg)
+        out.push(leg)
+      }
+    }
+    return out
+  }
+
+  /** E: the 0.5 to 0.618 part of a swing. F: where that part of the 1-hour swing overlaps the one of the 4-hour swing. */
+  private fibs(legs: Leg[], end: number): Idea[] {
+    const out: Idea[] = []
+    const lean = this.lean()
+    const why = (side: Side) => `The last 4H break was ${side > 0 ? 'up' : 'down'}`
+    const piece = (l: Leg) => ({ top: l.top, bottom: l.bottom, from: l.from, kind: 'FIB', tf: l.tf })
+    for (const l of legs) {
+      if (l.side !== lean) continue
+      const leg = { start: l.start, end: l.end }
+      const text = (x: Leg) => `0.5–0.618 of the ${tfName(x.tf)} swing`
+      out.push({ id: `E:${l.tf}:${l.side}:${l.to}`, family: 'E', side: l.side, top: l.top, bottom: l.bottom, created: end, from: l.to, why: [text(l), why(l.side)], parts: [piece(l)], leg })
+      const other = this.swings.get(`${l.tf === HOUR ? H4 : HOUR}:${l.side}`)
+      if (!other || overlap(l, other) < FIXED.minBox * this.atr) continue
+      const inner = l.tf === HOUR ? l : other
+      out.push({
+        id: `F:${l.side}:${l.to}|${other.to}`, family: 'F', side: l.side, top: Math.min(l.top, other.top), bottom: Math.max(l.bottom, other.bottom), created: end, from: Math.max(l.to, other.to),
+        why: ['0.5–0.618 of the 1H and the 4H swing overlap', why(l.side)], parts: [piece(l), piece(other)], leg: { start: inner.start, end: inner.end },
+      })
+    }
+    return out
+  }
+
+  /** Side of the last 4-hour close through a confirmed 4-hour swing. */
+  lean(): Side | 0 {
+    return this.tf.get(H4)!.breaks.at(-1)?.side ?? 0
   }
 
   /** Prices that could stop a move on this side, nearest first. */

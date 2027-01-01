@@ -5,7 +5,7 @@ import { Aggregator, DAY, H4, HOUR, M15, MINUTE, WEEK, aggregate, bucketOf, chec
 import { Market } from './market.ts'
 import { Planner, type Plan } from './plans.ts'
 import { profileFromCandles, profileFromTrades } from './profile.ts'
-import { DEFAULT, FIXED, PERP_COSTS, RULES_15, RULES_5, netReward, type Idea, type Rule, type Signal } from './rules.ts'
+import { DEFAULT, FIXED, PERP_COSTS, RULES_15, RULES_5, RULES_V4, netReward, type Idea, type Rule, type Signal, targets } from './rules.ts'
 import { SessionTracker, inSession, sessionAt } from './sessions.ts'
 import { Structure, ZoneBook, type Zone } from './structure.ts'
 import { openTrade, resultR, stepTrade, touchTrade } from './trade.ts'
@@ -328,4 +328,62 @@ test('the feed check names holes, old prices, wrong order and unfinished candles
 test('every registered rule has its own name and the two sets do not mix', () => {
   const ids = [...RULES_15, ...RULES_5].map((r) => r.id)
   assert.equal(new Set(ids).size, 29)
+})
+
+/** 1-hour and 4-hour swings checked against a slow search that only sees candles up to that moment. */
+test('fib zones sit at 0.5 to 0.618 of a closed swing, on the side of the last 4H break', () => {
+  let seen = 0
+  let doubles = 0
+  for (const seed of [3, 8, 21]) {
+    const rows = walk(6000, seed)
+    const m = new Market(M15)
+    for (const [i, c] of rows.entries()) {
+      for (const idea of m.push(c).filter((x) => x.family === 'E' || x.family === 'F')) {
+        const { side, leg } = idea
+        seen++
+        assert.ok(leg && side === m.lean())
+        assert.equal(side, m.tf.get(H4)!.breaks.at(-1)!.side)
+        assert.ok((c.close - (side > 0 ? idea.top : idea.bottom)) * side > 0, 'price has not reached it yet')
+        if (idea.family === 'F') {
+          doubles++
+          const [a, b] = idea.parts
+          assert.deepEqual([a!.tf, b!.tf].sort((x, y) => x - y), [HOUR, H4])
+          assert.equal(idea.top, Math.min(a!.top, b!.top))
+          assert.equal(idea.bottom, Math.max(a!.bottom, b!.bottom))
+          assert.ok(idea.top > idea.bottom)
+          continue
+        }
+        const size = leg.end - leg.start
+        assert.ok(size * side > 0)
+        const edges = FIXED.fib.map((f) => leg.end - f * size).sort((x, y) => x - y)
+        assert.deepEqual([idea.bottom, idea.top], edges)
+        // Both ends are wicks of candles that had closed.
+        const part = idea.parts[0]!
+        const inside = rows.slice(0, i + 1).filter((x) => x.time >= part.from && x.time < idea.from + part.tf)
+        assert.equal(leg.start, side > 0 ? Math.min(...inside.map((x) => x.low)) : Math.max(...inside.map((x) => x.high)))
+        assert.equal(leg.end, side > 0 ? Math.max(...inside.map((x) => x.high)) : Math.min(...inside.map((x) => x.low)))
+      }
+    }
+  }
+  assert.ok(seen > 30 && doubles > 0, `${seen} zones, ${doubles} double`)
+})
+
+test('a fib plan ends when price makes a new extreme before the tap, and can aim at the end of the swing', () => {
+  const idea: Idea = { id: 'x', family: 'E', side: 1, top: 96, bottom: 95.4, created: T0, from: T0, why: [], parts: [], leg: { start: 90, end: 101 } }
+  assert.deepEqual(targets({ swing: true }, idea, 97, 2), { tp1: 101, tp2: 103 })
+  assert.deepEqual(targets({}, idea, 97, 2), { tp1: 101, tp2: 103 })
+  assert.deepEqual(targets({ swing: true }, { ...idea, leg: undefined }, 97, 1), { tp1: 99, tp2: 100 })
+  const planner = new Planner({ ...SAFE, version: 'v4', family: 'E' }, DEFAULT, PERP_COSTS)
+  const m = new Market(M15)
+  let prev: Candle | null = null
+  const feed = (c: Candle, ideas: Idea[] = []) => { const ended: Plan[] = []; m.push(c); planner.step(m, c, prev, ideas, (p) => ended.push(p)); prev = c; return ended }
+  for (let i = 0; i < 40; i++) feed(bar(T0 + i * M15, 100, 100.6, 99.5, 100), i === 39 ? [{ ...idea, created: T0 + 40 * M15 }] : [])
+  assert.equal(feed(bar(T0 + 40 * M15, 100, 101, 99.5, 100)).length, 0)
+  assert.equal(feed(bar(T0 + 41 * M15, 100, 101.1, 99.5, 100))[0]!.reason, 'NEW_EXTREME')
+})
+
+test('the v4 rules are eight new names', () => {
+  const ids = [...RULES_15, ...RULES_5, ...RULES_V4].map((r) => r.id)
+  assert.equal(new Set(ids).size, 37)
+  assert.equal(RULES_V4.filter((r) => r.swing).length, 4)
 })

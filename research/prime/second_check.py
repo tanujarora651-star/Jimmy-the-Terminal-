@@ -15,7 +15,7 @@ spot = market.endswith('_SPOT'); FEE = 0.001 if spot else 0.0005; SLIP = 0.0003;
 ms = lambda s: calendar.timegm(time.strptime(s, '%Y-%m-%dT%H:%M')) * 1000
 checked = bad = 0; worst = 0
 for row in csv.DictReader(gzip.open(f'{results}/trades_{market}.csv.gz', 'rt')):
-    if not row['rule'].startswith('v1') or row['rule'] == 'v1-box-touch': continue
+    if not row['rule'].startswith(('v1', 'v4')) or row['rule'] == 'v1-box-touch': continue
     side = 1 if row['side'] == 'LONG' else -1
     i = bisect.bisect_left(T, ms(row['decided_utc']) + 60000)
     stop, tp1, tp2 = (float(row[k]) for k in ('first_stop', 'tp1', 'tp2'))

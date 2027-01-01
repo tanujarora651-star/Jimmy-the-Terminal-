@@ -4,18 +4,20 @@ import type { Side } from './structure.ts'
  * Every hypothesis of the PRIME workspace, written down before any of them was tested. See research/prime/PREREGISTRATION.md.
  * They are Jimmy's own guesses, based on publicly visible descriptions. None is a copy of anyone's indicator.
  */
-export type Family = 'A' | 'B' | 'C' | 'D'
+export type Family = 'A' | 'B' | 'C' | 'D' | 'E' | 'F'
 export type Trigger = 'early' | 'safe'
 export type Filter = 'none' | 'ema' | 'rsi' | 'flow'
 
 export interface Rule {
   id: string
-  version: 'v1' | 'v2' | 'v3' | 'v1-5m'
+  version: 'v1' | 'v2' | 'v3' | 'v1-5m' | 'v4'
   family: Family
   trigger: Trigger
   /** v2: the 4-hour and 1-hour structure must agree, and targets sit at the next opposing level. */
   context: boolean
   filter: Filter
+  /** v4: the first target is the end of the swing the zone was measured on, instead of a multiple of the risk. */
+  swing?: boolean
 }
 
 export const FAMILY: Record<Family, string> = {
@@ -23,6 +25,8 @@ export const FAMILY: Record<Family, string> = {
   B: 'Breakout retest',
   C: 'Sweep and reclaim',
   D: 'Black Box reaction',
+  E: 'Fib retest',
+  F: 'Double fib retest',
 }
 
 const FAMILIES: Family[] = ['A', 'B', 'C', 'D']
@@ -40,6 +44,9 @@ export const RULES_15: Rule[] = [
 ]
 /** The same v1 rules, decided on 5-minute closes. */
 export const RULES_5: Rule[] = FAMILIES.map((f) => rule('v1-5m', f, 'safe'))
+
+/** Written down later, in research/prime/PREREGISTRATION-V4.md, from the steps shown in a public live stream. */
+export const RULES_V4: Rule[] = (['E', 'F'] as const).flatMap((f) => [false, true].flatMap((swing) => TRIGGERS.map((t) => ({ ...rule('v4', f, t), id: `v4-${f}-${t}${swing ? '-swing' : ''}`, swing }))))
 
 export interface Params {
   /** How near a zone counts as touching it, in average 15m-style ranges. */
@@ -70,6 +77,10 @@ export const FIXED = {
   minNet: 1.2,
   tp1: 2,
   tp2: 3,
+  /** v4: the part of a swing that price has to come back to. */
+  fib: [0.5, 0.618] as const,
+  /** v4: a swing shorter than this many average ranges of its own candles is not used. */
+  minLeg: 3,
   /** Price may run this far towards the target before the fill. Further and the trade is missed. */
   chase: 0.5,
   holdMs: 48 * 3_600_000,
@@ -114,11 +125,13 @@ export interface Idea {
   parts: { top: number; bottom: number; from: number; kind: string; tf: number }[]
   /** For a sweep: the tap has already happened, and the swing to close through is fixed. */
   swept?: { extreme: number; swing: number }
+  /** For a fib zone: the swing it was measured on, from its start to its end. A new extreme past the end makes it out of date. */
+  leg?: { start: number; end: number }
 }
 
 export type Reason =
   | 'ZONE_BROKEN' | 'NO_TAP' | 'NO_REACTION' | 'HIGHER_TREND' | 'EMA' | 'RSI' | 'FLOW' | 'RISK_TOO_WIDE' | 'COSTS_EAT_REWARD'
-  | 'OPPOSING_LEVEL' | 'DATA_GAP' | 'PRICE_RAN' | 'PAST_STOP'
+  | 'OPPOSING_LEVEL' | 'NEW_EXTREME' | 'DATA_GAP' | 'PRICE_RAN' | 'PAST_STOP'
 
 export const REASONS: Record<Reason, string> = {
   ZONE_BROKEN: 'A candle closed through the zone first',
@@ -131,6 +144,7 @@ export const REASONS: Record<Reason, string> = {
   RISK_TOO_WIDE: 'The stop would be too far away',
   COSTS_EAT_REWARD: 'Fees and slippage take too much of the reward',
   OPPOSING_LEVEL: 'An opposing level is too close to the entry',
+  NEW_EXTREME: 'Price made a new extreme first, so the swing changed',
   DATA_GAP: 'Candles were missing',
   PRICE_RAN: 'Price moved away before the fill',
   PAST_STOP: 'Price was already beyond the stop at the fill',
@@ -148,4 +162,11 @@ export interface Signal {
   stop: number
   tp1: number
   tp2: number
+}
+
+/** The two targets of a trade. */
+export function targets(rule: Pick<Rule, 'swing'>, idea: Idea, entry: number, risk: number): { tp1: number; tp2: number } {
+  const { side, leg } = idea
+  if (rule.swing && leg) return { tp1: leg.end, tp2: leg.end + side * risk }
+  return { tp1: entry + side * FIXED.tp1 * risk, tp2: entry + side * FIXED.tp2 * risk }
 }

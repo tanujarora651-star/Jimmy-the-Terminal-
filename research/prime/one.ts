@@ -1,6 +1,6 @@
 /*
  * Runs every registered rule on one market and writes what happened. Decisions use closed candles only; fills use 1-minute candles.
- *   node --experimental-strip-types research/prime/one.ts <data folder> <output folder> <MARKET>
+ *   node --experimental-strip-types research/prime/one.ts <data folder> <output folder> <MARKET> [v4]
  */
 import { writeFileSync } from 'node:fs'
 import { gzipSync } from 'node:zlib'
@@ -9,12 +9,14 @@ import type { Candle } from '../../src/core/events.ts'
 import { Aggregator, M15, MINUTE } from '../../src/core/prime/bars.ts'
 import { Market } from '../../src/core/prime/market.ts'
 import { Planner, type Plan } from '../../src/core/prime/plans.ts'
-import { DEFAULT, FIXED, GRID, PERP_COSTS, RULES_15, RULES_5, SPOT_COSTS, type Costs, type Rule, type Signal } from '../../src/core/prime/rules.ts'
+import { DEFAULT, FIXED, GRID, PERP_COSTS, RULES_15, RULES_5, RULES_V4, SPOT_COSTS, type Costs, type Rule, type Signal } from '../../src/core/prime/rules.ts'
 import { sessionAt } from '../../src/core/prime/sessions.ts'
 import { openTrade, resultR, riskOf, stepTrade, touchTrade, type Trade } from '../../src/core/prime/trade.ts'
 import { Minutes } from './data.ts'
 
-const [dir, out, name] = process.argv.slice(2) as [string, string, string]
+const [dir, out, name, set] = process.argv.slice(2) as [string, string, string, string?]
+/** `v4` runs only the rules of PREREGISTRATION-V4.md. */
+const V4 = set === 'v4'
 const data = new Minutes(dir, name)
 const spot = name.endsWith('_SPOT')
 const COSTS = spot ? SPOT_COSTS : PERP_COSTS
@@ -145,7 +147,7 @@ export type Compact = ReturnType<typeof compact>[number]
 // Zone touches: did price move one risk unit away from the near edge before breaking the far one? Measured for every tapped plan.
 const touches: Record<string, { taps: number; held: number; confirmed: number; confirmedHeld: number }> = {}
 const label = (p: Plan, rule: Rule) => {
-  if (rule.version !== 'v1' || p.tapped == null || p.idea.family === 'C' || (spot && p.idea.side < 0)) return
+  if ((rule.version !== 'v1' && rule.version !== 'v4') || rule.swing || p.tapped == null || p.idea.family === 'C' || (spot && p.idea.side < 0)) return
   const { side, top, bottom } = p.idea
   const edge = side > 0 ? top : bottom
   const stop = side > 0 ? bottom - DEFAULT.buffer * p.atr : top + DEFAULT.buffer * p.atr
@@ -173,7 +175,7 @@ const label = (p: Plan, rule: Rule) => {
 const breakouts: Signal[] = []
 const boxes: { s: Sent; edge: number }[] = []
 console.time(name)
-const main = test(RULES_15, M15, (m, ideas) => {
+const main = test(V4 ? RULES_V4 : RULES_15, M15, (m, ideas) => {
   for (const idea of ideas) {
     const { side } = idea
     if (spot && side < 0) continue
@@ -193,7 +195,7 @@ const main = test(RULES_15, M15, (m, ideas) => {
   }
 }, label)
 console.timeLog(name, '15m rules')
-const fast = test(RULES_5, 5 * MINUTE)
+const fast = V4 ? { tested: [] } : test(RULES_5, 5 * MINUTE)
 console.timeLog(name, '5m rules')
 
 // Baseline v0: the app's existing Black Box, unchanged, entered on the touch. Run in overlapping pieces; it never looks back more than 300 candles.
