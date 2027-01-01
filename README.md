@@ -70,7 +70,9 @@ Optional: paste an LLM API key in Settings for a natural-language narration. The
 
 ## 1% strategy (experimental, failed its tests)
 
-The `1% test` tab follows a published 4-hour Bitcoin candle strategy on paper: decision, entry trigger, stop, 4R target, second entry, expiry and a journal. The published rules failed all six checks, and a version with a 200-day trend filter passed one, so the app marks both `EXPERIMENTAL` and `NOT VALIDATED`. It has no loss multiplier, no high leverage and no way to send an order.
+The app opens on one strategy for BTC only. The older coins, strategies and the paper ticket are behind `Test results` → `Open the old terminal`.
+
+It follows a published 4-hour Bitcoin candle strategy on paper: decision, entry trigger, stop, 4R target, second entry, expiry and a journal. The published rules failed all six checks, and a version with a 200-day trend filter passed one, so the app marks both `EXPERIMENTAL` and `NOT VALIDATED`. It has no loss multiplier, no high leverage and no way to send an order.
 
 The full back-test, including what failed, is in [research/one-percent/REPORT.md](research/one-percent/REPORT.md).
 

@@ -253,7 +253,7 @@ test('1% live: the moving candle is shown but never counted as closed', () => {
 })
 
 test('1% live: the journal counts only setups signalled after the rules were frozen', () => {
-  const all = walk(700, 3, WARM_FROM)
+  const all = walk(2500, 3, WARM_FROM)
   const v = liveView(all, all.at(-1)!.time + H4 + 1000)
   assert.ok(v.journal.closed.length > 0 && v.journal.before.length > 0)
   assert.ok(v.journal.closed.every((s) => s.signal >= PAPER_FROM))
@@ -299,4 +299,23 @@ test('1% live with trend: older candles feed the average but never open a trade'
   assert.equal(liveView(all, now).average, null)
   // The published version gives the same answer however many older candles are loaded.
   assert.deepEqual(liveView(all, now), liveView(all.filter((b) => b.time >= WARM_FROM), now))
+})
+
+test('1% live: with no trade, it says where the candle must close and shows the order it would place', () => {
+  const quiet = [100, 100.2, 99.8, 100]
+  const at = PAPER_FROM + H4 + 60_000
+  const idle = liveView(bars([quiet, [100, 100.3, 99.9, 100.1]], PAPER_FROM), at)
+  assert.deepEqual(idle.needs.map((n) => n.side), ['LONG', 'SHORT'])
+  near(idle.needs[0].price, 101)
+  near(idle.needs[1].price, 99)
+  assert.equal(idle.preview, null)
+  const soon = liveView(bars([quiet, GREEN], PAPER_FROM), at)
+  assert.equal(soon.decision, 'NO TRADE')
+  assert.deepEqual([soon.preview!.side, soon.preview!.entry, soon.preview!.stop], ['LONG', 102.5, 99.5])
+  // The preview is exactly the order that follows when the candle does close like that.
+  const then = liveView(bars([quiet, GREEN, [102, 102.1, 101.9, 102]], PAPER_FROM), at + H4)
+  assert.deepEqual([then.state, then.entry, then.stop], ['WAITING', soon.preview!.entry, soon.preview!.stop])
+  // No preview while a trade or an order is running.
+  assert.equal(then.preview, null)
+  assert.equal(then.needs.length, 0)
 })

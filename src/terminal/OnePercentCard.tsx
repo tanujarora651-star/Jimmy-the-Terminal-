@@ -13,18 +13,28 @@ const SOURCE: Record<string, string> = { bitstamp: 'Bitstamp spot', binance_spot
 const sideTone = (side: string) => (side === 'LONG' ? 'text-[#00F5A0]' : side === 'SHORT' ? 'text-[#FF3B6B]' : 'text-[#C5CCD8]')
 const good = (n: number) => (n > 0 ? 'text-[#00F5A0]' : n < 0 ? 'text-[#FF3B6B]' : 'text-[#8A94A6]')
 const signed = (n: number, digits = 1) => `${n >= 0 ? '+' : '−'}${Math.abs(n).toFixed(digits)}`
+const money = (n: number) => `${n >= 0 ? '+' : '−'}$${Math.abs(n).toFixed(2)}`
 const price = (n: number | null) => (n === null ? '—' : formatPrice('BTC', n))
 const left = (until: number, now: number) => {
   const m = Math.max(0, Math.round((until - now) / 60_000))
   return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`
 }
 
-export function OnePercentCard() {
+export type Version = 'A' | 'C'
+const VERSION_KEY = 'jimmy.one.version'
+
+/** Loads the 4-hour candles and keeps the chosen version's decision and journal up to date. */
+export function useOnePercent() {
   const [data, setData] = useState<{ candles: Bar[]; market: 'PERP' | 'SPOT'; at: number } | null>(null)
   const [failed, setFailed] = useState(false)
   const [now, setNow] = useState(() => Date.now())
-  const [older, setOlder] = useState(false)
-  const [live, setLive] = useState<'A' | 'C'>('C')
+  const [version, setVersion] = useState<Version>(() => {
+    try {
+      return localStorage.getItem(VERSION_KEY) === 'A' ? 'A' : 'C'
+    } catch {
+      return 'C'
+    }
+  })
   const busy = useRef(false)
   const known = useRef<Bar[]>([])
   useEffect(() => {
@@ -49,7 +59,7 @@ export function OnePercentCard() {
     }
     void load()
     const a = setInterval(() => void load(), REFRESH_MS)
-    const b = setInterval(() => setNow(Date.now()), 5_000)
+    const b = setInterval(() => setNow(Date.now()), 15_000)
     const back = () => {
       if (document.hidden) return
       setNow(Date.now())
@@ -63,36 +73,58 @@ export function OnePercentCard() {
       document.removeEventListener('visibilitychange', back)
     }
   }, [])
-  const view = useMemo(() => (data ? liveView(data.candles, Math.max(now, data.at), LIVE[live]) : null), [data, now, live])
-  const checks = RESULTS.versions[live].checks
+  const view = useMemo(() => (data ? liveView(data.candles, Math.max(now, data.at), LIVE[version]) : null), [data, now, version])
+  const choose = (next: Version) => {
+    setVersion(next)
+    try {
+      localStorage.setItem(VERSION_KEY, next)
+    } catch {
+      /* storage is optional */
+    }
+  }
+  return { view, data, failed, now, version, choose }
+}
+
+export type OnePercentState = ReturnType<typeof useOnePercent>
+
+export function DecisionCard({ one }: { one: OnePercentState }) {
+  const { view, data, failed, now, version, choose } = one
+  const checks = RESULTS.versions[version].checks
   const fails = checks.filter((c) => !c.pass).length
   return (
-    <div className="space-y-3" data-one-percent="1">
-      <section className="rounded-2xl border border-white/20 bg-[#0B1220] p-3">
-        <div className="flex items-center gap-2">
-          <h2 className="text-sm font-semibold">1% STRATEGY</h2>
-          <span className="text-[11px] text-[#8A94A6]">BTC · 4H</span>
-          <span data-badge="1" className="ml-auto rounded-md bg-[#FFB800]/15 px-2 py-1 text-[10px] font-semibold text-[#FFB800]">EXPERIMENTAL</span>
-        </div>
-        <p data-warning="1" className="mt-2 rounded-xl bg-[#FF3B6B]/10 px-3 py-2 text-xs text-[#FFC2D0]">
-          <b>Failed {fails} of {checks.length} tests.</b> Paper only. Please don’t put real money on this.
+    <section data-decision-card="1" className="rounded-2xl border border-white/20 bg-[#0B1220] p-3">
+      <div className="flex items-center gap-2">
+        <h2 className="text-sm font-semibold">1% STRATEGY</h2>
+        <span className="text-[11px] text-[#8A94A6]">BTC · 4H · paper</span>
+        <span data-badge="1" className="ml-auto rounded-md bg-[#FFB800]/15 px-2 py-1 text-[10px] font-semibold text-[#FFB800]">EXPERIMENTAL</span>
+      </div>
+      {view ? <Now view={view} now={now} /> : <p className="py-4 text-xs text-[#8A94A6]">{failed ? 'Prices could not be loaded. Trying again…' : 'Loading 4-hour candles…'}</p>}
+      <p data-warning="1" className="mt-2 rounded-xl bg-[#FF3B6B]/10 px-3 py-2 text-xs text-[#FFC2D0]">
+        <b>Failed {fails} of {checks.length} tests.</b> Paper only. Please don’t put real money on this.
+      </p>
+      <div className="mt-2 grid grid-cols-2 gap-2">
+        {(['C', 'A'] as const).map((id) => (
+          <button key={id} data-live={id} aria-pressed={version === id} onClick={() => choose(id)} className={`h-10 rounded-xl text-xs font-semibold ${version === id ? 'bg-[#F3F6FA] text-[#05070D]' : 'bg-[#101826] text-[#8A94A6]'}`}>{NAMES[id]}</button>
+        ))}
+      </div>
+      <p className="mt-2 text-[11px] text-[#8A94A6]">{version === 'C' ? `His rules, but only buys above the 200-day average and only sells below it.${view?.average ? ` The average is ${price(view.average)}.` : ''}` : 'His published rules, without the 5x sizing. It trades more often and did worse.'}</p>
+      {view && data ? (
+        <p data-fresh={view.fresh ? '1' : '0'} className={`mt-2 text-[11px] ${view.fresh && !failed ? 'text-[#8A94A6]' : 'text-[#FFB800]'}`}>
+          {failed ? 'Update failed, trying again. ' : ''}Binance {data.market === 'PERP' ? 'perpetual' : 'spot'} prices, checked {when(data.at)}. Last candle closed {view.lastClosed ? when(view.lastClosed) : '—'}.
         </p>
-        <div className="mt-2 grid grid-cols-2 gap-2">
-          {(['C', 'A'] as const).map((id) => (
-            <button key={id} data-live={id} aria-pressed={live === id} onClick={() => setLive(id)} className={`h-10 rounded-xl text-xs font-semibold ${live === id ? 'bg-[#F3F6FA] text-[#05070D]' : 'bg-[#101826] text-[#8A94A6]'}`}>{NAMES[id]}</button>
-          ))}
-        </div>
-        <p className="mt-2 text-[11px] text-[#8A94A6]">{live === 'C' ? `His rules, but only buys above the 200-day average and only sells below it.${view?.average ? ` The average is ${price(view.average)}.` : ''}` : 'His published rules, without the 5x sizing.'}</p>
-        {view ? <Now view={view} now={now} /> : <p className="py-4 text-xs text-[#8A94A6]">{failed ? 'Prices could not be loaded. Trying again…' : 'Loading 4-hour candles…'}</p>}
-        {view && data ? (
-          <p data-fresh={view.fresh ? '1' : '0'} className={`mt-2 text-[11px] ${view.fresh && !failed ? 'text-[#8A94A6]' : 'text-[#FFB800]'}`}>
-            {failed ? 'Update failed, trying again. ' : ''}Binance {data.market === 'PERP' ? 'perpetual' : 'spot'} prices, checked {when(data.at)}. Last candle closed {view.lastClosed ? when(view.lastClosed) : '—'}.
-          </p>
-        ) : null}
-      </section>
+      ) : null}
+    </section>
+  )
+}
 
-      {view ? <Candles view={view} now={now} /> : null}
-      {view ? <Journal view={view} older={older} onOlder={() => setOlder((v) => !v)} /> : null}
+/** The strategy as one tab of the old terminal. */
+export function OnePercentCard() {
+  const one = useOnePercent()
+  return (
+    <div className="space-y-3" data-one-percent="1">
+      <DecisionCard one={one} />
+      {one.view ? <Candles view={one.view} now={one.now} /> : null}
+      <Journal one={one} />
       <Results />
     </div>
   )
@@ -126,14 +158,23 @@ function Now({ view, now }: { view: LiveView; now: number }) {
           ))}
           <Cell name="Second entry" note={view.second.state === 'NOT YET' ? 'needs another candle the same way' : view.second.state === 'WAITING' ? 'trigger' : 'filled'}>{view.second.price === null ? 'Not yet' : price(view.second.price)}</Cell>
           {view.expires ? <Cell name={view.state === 'OPEN' ? 'Second entry expires in' : 'Setup expires in'}>{left(view.expires, now)}</Cell> : null}
-          {view.openR !== null ? <Cell name="Result so far"><span className={good(view.openR)}>{signed(view.openR, 2)}R</span></Cell> : null}
+          {view.openR !== null ? <Cell name="Result so far" note="for up to $1 at risk"><span className={good(view.openR)}>{money(view.openR)}</span></Cell> : null}
+        </div>
+      ) : null}
+      {view.preview ? (
+        <div data-preview="1" className="mt-2 rounded-xl bg-[#101826] px-3 py-2 text-xs text-[#C5CCD8]">
+          <b>If this candle closed now:</b> {view.preview.side === 'LONG' ? 'buy above' : 'sell below'} <span className="num">{price(view.preview.entry)}</span>, stop <span className="num">{price(view.preview.stop)}</span>, 4R target <span className="num">{price(view.preview.target)}</span>. Not a trade yet.
+        </div>
+      ) : view.needs.length ? (
+        <div data-needs="1" className="mt-2 space-y-1 rounded-xl bg-[#101826] px-3 py-2 text-xs text-[#C5CCD8]">
+          {view.needs.map((n) => <p key={n.side}>Next <b className={sideTone(n.side)}>{n.side}</b> setup: this candle must close {n.side === 'LONG' ? 'above' : 'below'} <span className="num">{price(n.price)}</span>.</p>)}
         </div>
       ) : null}
     </div>
   )
 }
 
-function Candles({ view, now }: { view: LiveView; now: number }) {
+export function Candles({ view, now }: { view: LiveView; now: number }) {
   const f = view.forming
   return (
     <section className="rounded-2xl border border-white/10 bg-[#0B1220] p-3 text-xs">
@@ -160,47 +201,87 @@ function Candles({ view, now }: { view: LiveView; now: number }) {
 const ENDED: Record<string, string> = { stop: 'stop', target: '4R target', liquidated: 'liquidated', end: 'end' }
 
 function Row({ s }: { s: Setup }) {
+  const two = s.legs[1]
   return (
-    <div data-journal={s.id} className="rounded-xl bg-[#101826] px-3 py-2">
+    <div data-journal={s.id} className="rounded-xl bg-[#101826] px-3 py-2 text-xs">
       <div className="flex items-center gap-2">
         <span className={`font-semibold ${sideTone(s.dir === 1 ? 'LONG' : 'SHORT')}`}>{s.dir === 1 ? 'LONG' : 'SHORT'}</span>
-        <span className="text-[11px] text-[#8A94A6]">{s.legs.length === 2 ? '2 entries' : '1 entry'} · {[...new Set(s.exits.map((x) => ENDED[x.reason]))].join(' + ')}</span>
-        <span className={`num ml-auto font-semibold ${good(netOf(s))}`}>{signed(rOf(s), 2)}R</span>
+        <span className="text-[11px] text-[#8A94A6]">{[...new Set(s.exits.map((x) => ENDED[x.reason]))].join(' + ')}</span>
+        <span className={`num ml-auto font-semibold ${good(netOf(s))}`}>{money(rOf(s))}</span>
       </div>
       <div className="num mt-1 flex justify-between gap-2 text-[11px] text-[#8A94A6]">
-        <span>{price(s.entry)} → {price(s.exits.at(-1)!.price)}</span>
+        <span>In {price(s.entry)}{two ? ` and ${price(two.price)}` : ''}</span>
+        <span>Out {price(s.exits.at(-1)!.price)}</span>
+      </div>
+      <div className="mt-0.5 flex justify-between gap-2 text-[11px] text-[#8A94A6]">
+        <span>{when(s.legs[0]!.time)}</span>
         <span>{when(s.closed)}</span>
       </div>
     </div>
   )
 }
 
-function Journal({ view, older, onOlder }: { view: LiveView; older: boolean; onOlder: () => void }) {
-  const { closed, before, wins } = view.journal
-  const total = closed.reduce((a, s) => a + rOf(s), 0)
-  const past = before.reduce((a, s) => a + rOf(s), 0)
+const total = (list: Setup[]) => list.reduce((a, s) => a + rOf(s), 0)
+const won = (list: Setup[]) => list.filter((s) => netOf(s) > 0).length
+
+/** Every trade of the strategy: the one running now, the live ones that closed, and the year of back-test before. */
+export function Journal({ one }: { one: OnePercentState }) {
+  const [older, setOlder] = useState(true)
+  const [all, setAll] = useState(false)
+  const { view, failed } = one
+  if (!view) return <section className="rounded-2xl border border-white/10 bg-[#0B1220] p-3 text-xs text-[#8A94A6]">{failed ? 'Prices could not be loaded. Trying again…' : 'Loading trades…'}</section>
+  const { closed, before } = view.journal
+  const past = [...before].reverse()
+  const active = view.state === 'OPEN' || view.state === 'WAITING'
   return (
     <section data-paper-journal="1" className="rounded-2xl border border-white/10 bg-[#0B1220] p-3 text-xs">
       <div className="flex items-center justify-between">
-        <h3 className="text-sm font-semibold">Paper journal</h3>
-        {closed.length ? <span className={`num font-semibold ${good(total)}`}>{signed(total, 2)}R</span> : null}
+        <h3 className="text-sm font-semibold">All BTC trades</h3>
+        <span className="text-[11px] text-[#8A94A6]">paper, up to $1 at risk each</span>
       </div>
-      <p className="mt-1 text-[11px] text-[#8A94A6]">
-        Rules frozen on {when(PAPER_FROM)}. {closed.length ? `Since then ${wins} won and ${closed.length - wins} lost.` : 'No trade has closed since then.'} 1R is the {PAPER.sizing.kind === 'risk' ? PAPER.sizing.pct : 0}% of a paper account that one whole setup can lose. Fees and slippage are taken off.
-      </p>
-      <div className="mt-2 space-y-1">{[...closed].reverse().map((s) => <Row key={s.id} s={s} />)}</div>
-      <button data-journal-older="1" className="mt-2 h-10 w-full rounded-xl bg-[#171E2B] text-xs" onClick={onOlder}>{older ? 'Hide the back-test' : `Show the back-test, 60 days before (${before.length})`}</button>
+      <div className="mt-2 grid grid-cols-3 gap-2">
+        {([['Now', active ? view.decision : 'None', view.openR], ['Closed, live', String(closed.length), closed.length ? total(closed) : null], ['Year before', String(before.length), before.length ? total(before) : null]] as const).map(([name, count, sum]) => (
+          <div key={name} data-tile={name} className="rounded-xl bg-[#101826] px-3 py-2">
+            <div className="text-[11px] text-[#8A94A6]">{name}</div>
+            <div className="text-[11px]">{count}</div>
+            <div className={`num text-sm font-bold ${sum === null ? 'text-[#8A94A6]' : good(sum)}`}>{sum === null ? '—' : money(sum)}</div>
+          </div>
+        ))}
+      </div>
+
+      <h4 className="mt-3 font-semibold">Now</h4>
+      {active ? (
+        <div data-active-now="1" className="mt-1 rounded-xl bg-[#101826] px-3 py-2">
+          <div className="flex items-center gap-2">
+            <span className={`font-semibold ${sideTone(view.decision)}`}>{view.decision}</span>
+            <span className="text-[11px] text-[#8A94A6]">{view.state === 'OPEN' ? 'open, too late to join' : 'waiting for the breakout'}</span>
+            {view.openR !== null ? <span className={`num ml-auto font-semibold ${good(view.openR)}`}>{money(view.openR)}</span> : null}
+          </div>
+          <div className="num mt-1 flex justify-between gap-2 text-[11px] text-[#8A94A6]">
+            <span>In {price(view.entry)}</span>
+            <span>Stop {price(view.stop)}</span>
+            <span>4R {price(view.targets.find((t) => !t.done)?.price ?? null)}</span>
+          </div>
+        </div>
+      ) : <p className="mt-1 text-[#8A94A6]">No trade right now. {view.reason}</p>}
+
+      <h4 className="mt-3 font-semibold">Closed since it went live</h4>
+      <p className="text-[11px] text-[#8A94A6]">Rules frozen on {when(PAPER_FROM)}. {closed.length ? `${won(closed)} won, ${closed.length - won(closed)} lost.` : 'Nothing has closed since then.'} Fees and slippage are taken off. Each entry risks about $0.50, so a trade with one entry loses about $0.50 at its stop.</p>
+      <div className="mt-1 space-y-1">{[...closed].reverse().map((s) => <Row key={s.id} s={s} />)}</div>
+
+      <button data-journal-older="1" className="mt-3 h-10 w-full rounded-xl bg-[#171E2B] text-xs" onClick={() => setOlder((v) => !v)}>{older ? 'Hide the year before' : `Show the year before (${before.length})`}</button>
       {older ? (
         <div className="mt-2 space-y-1">
-          <p className="text-[11px] text-[#FFB800]">Nobody traded these. {before.length} setups made {signed(past, 2)}R in total.</p>
-          {[...before].reverse().map((s) => <Row key={s.id} s={s} />)}
+          <p className="text-[11px] text-[#FFB800]">Back-test. Nobody traded these: {won(before)} won, {before.length - won(before)} lost, {money(total(before))} in total.</p>
+          {(all ? past : past.slice(0, 20)).map((s) => <Row key={s.id} s={s} />)}
+          {!all && past.length > 20 ? <button data-journal-all="1" className="h-10 w-full rounded-xl bg-[#171E2B] text-xs" onClick={() => setAll(true)}>Show all {past.length}</button> : null}
         </div>
       ) : null}
     </section>
   )
 }
 
-function Results() {
+export function Results() {
   const [version, setVersion] = useState<'A' | 'B' | 'C'>('C')
   const v = RESULTS.versions[version]
   const rules = { A: ORIGINAL, B: OPTIMISED, C: WITH_TREND }[version]
@@ -237,7 +318,7 @@ function Results() {
           </div>
         ))}
       </div>
-      <p className="mt-3 text-[#FFB800]">Picking the side with a coin flip did as well or better in {v.coinFlip}% of tries.</p>
+      <p className="mt-3 text-[#FFB800]">On Bitstamp, picking the side with a coin flip did as well or better in {v.coinFlip}% of tries.</p>
       <p className="mt-2 text-[#C5CCD8]">The video’s version makes trades 5 times bigger after 5 losses. Started in {ruin.starts} different months, it lost 90% or more of the account {ruin.wipedOut} times. This app never uses it.</p>
       <p className="mt-2 text-[#C5CCD8]">At 50x, {RESULTS.fifty.lost} of {RESULTS.fifty.starts} one-year tests lost 90% of the account, half of them within {RESULTS.fifty.days} days.</p>
       <p className="mt-2 text-[11px] text-[#8A94A6]">Past results, not a promise.</p>

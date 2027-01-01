@@ -3,7 +3,7 @@ import { H4, OnePercent, PAPER, bodyPct, netOf, qualifies, rOf, type Bar, type C
 /** The rules were frozen here. Only setups signalled after this count as a forward test. */
 export const PAPER_FROM = Date.UTC(2027, 0, 1, 12)
 /** The engine reads this far back so that a trade already running is known. */
-export const WARM_FROM = PAPER_FROM - 60 * 86_400_000
+export const WARM_FROM = PAPER_FROM - 365 * 86_400_000
 /** Earlier candles are only used for the 200-day average. */
 export const LOAD_FROM = WARM_FROM - 1200 * H4
 /** A new 4-hour candle should arrive well inside this time after the last one closed. */
@@ -40,6 +40,12 @@ export interface LiveView {
   multiplier: number
   /** The 200-day average, for the version that uses it. */
   average: number | null
+  /** With nothing to do: where the moving candle has to close to set up a trade. */
+  needs: { side: 'LONG' | 'SHORT'; price: number }[]
+  /** The order that would be placed if the moving candle closed now. Not a trade yet. */
+  preview: { side: 'LONG' | 'SHORT'; entry: number; stop: number; target: number } | null
+  /** The setup that is open now, for drawing. */
+  open: Setup | null
 }
 
 const side = (bar: Bar): 'LONG' | 'SHORT' => (bar.close >= bar.open ? 'LONG' : 'SHORT')
@@ -71,7 +77,7 @@ export function liveView(candles: Bar[], now: number, cfg: Config = PAPER): Live
     recent: closed.filter((c) => qualifies(c, cfg.rules)).slice(-5).reverse().map((c) => ({ time: c.time + H4, body: bodyPct(c), side: side(c) })),
     journal: { closed: mine, before: e.closed.filter((s) => s.signal < PAPER_FROM), net: mine.reduce((a, s) => a + netOf(s), 0), wins: mine.filter((s) => netOf(s) > 0).length, equity: e.equity },
     multiplier: e.multiplier,
-    average: e.average,
+    average: e.average, needs: [], preview: null, open: null,
   }
   if (!last) return { ...base, state: 'STALE', reason: 'No 4-hour candles yet.' }
   if (!fresh) return { ...base, state: 'STALE', reason: 'Prices are old, so there is no decision until they update.' }
@@ -97,11 +103,25 @@ export function liveView(candles: Bar[], now: number, cfg: Config = PAPER): Live
       expires: wait ? wait.expires : null,
       openR: price === null ? null : (netOf(s) + s.legs.reduce((a, l) => a + s.dir * (price - l.price) * l.left, 0)) / s.risk,
       since: first.time,
+      open: s,
     }
+  }
+  if (moving && !e.setup && !e.orders.length) {
+    const up = moving.open * (1 + cfg.rules.minBody / 100)
+    const down = moving.open * (1 - cfg.rules.minBody / 100)
+    const average = e.average
+    const longs = !cfg.rules.trend || (average !== null && Math.max(up, average) < moving.open * (1 + cfg.rules.maxBody / 100))
+    const shorts = !cfg.rules.trend || (average !== null && Math.min(down, average) > moving.open * (1 - cfg.rules.maxBody / 100))
+    if (longs) base.needs.push({ side: 'LONG', price: average === null ? up : Math.max(up, average) })
+    if (shorts) base.needs.push({ side: 'SHORT', price: average === null ? down : Math.min(down, average) })
+    const trial = build()
+    trial.step(moving)
+    const order = trial.orders.find((o) => o.leg === 1)
+    if (order) base.preview = { side: order.dir === 1 ? 'LONG' : 'SHORT', entry: order.price, stop: order.stop, target: order.target }
   }
   if (now4h.setup) {
     const r = rOf(now4h.setup)
-    return { ...base, reason: `The last paper trade just closed at about ${r >= 0 ? '+' : '−'}${Math.abs(r).toFixed(2)}R.` }
+    return { ...base, reason: `The last paper trade just closed at about ${r >= 0 ? '+' : '−'}$${Math.abs(r).toFixed(2)}.` }
   }
   const order = now4h.orders.find((o) => o.leg === 1)
   if (order) {
