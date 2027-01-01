@@ -24,6 +24,15 @@ import { formatPrice, priceDigits } from '../venues/tfguard'
 
 const PLAN_LINE = 'plan'
 
+export interface TradeMark {
+  time: number
+  kind: 'BUY' | 'SELL' | 'EXIT'
+  /** An exit is drawn on the side away from the entry arrow. */
+  above: boolean
+  text: string
+  color: string
+}
+
 export interface OverlayFlags {
   blackbox: boolean
   zones: boolean
@@ -55,7 +64,10 @@ export function ChartPane({
   boxStatus,
   plan,
   planStatus,
+  trades,
 }: {
+  /** Past entries and exits, marked on their candles. */
+  trades?: TradeMark[]
   plan: PlanSpec | null
   planStatus: string
   boxStatus: string
@@ -90,6 +102,7 @@ export function ChartPane({
   const zonesRef = useRef<SetupZones | null>(null)
   const overlayRef = useRef<ChartOverlays | null>(null)
   const markersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null)
+  const tradesRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null)
   const loadedKeyRef = useRef('')
   const lastRenderedTimeRef = useRef(0)
   const renderedTimesRef = useRef<Set<number>>(new Set())
@@ -108,7 +121,7 @@ export function ChartPane({
     const chart = createChart(wrap.current, {
       layout: { background: { type: ColorType.Solid, color: '#05070D' }, textColor: '#8A94A6', fontFamily: 'JetBrains Mono, monospace', fontSize: window.innerWidth < 768 ? 10 : 11 },
       grid: { vertLines: { color: 'rgba(148,163,184,0.06)' }, horzLines: { color: 'rgba(148,163,184,0.06)' } },
-      rightPriceScale: { borderColor: 'rgba(255,255,255,0.07)', autoScale: true, scaleMargins: { top: 0.08, bottom: 0.08 } },
+      rightPriceScale: { borderColor: 'rgba(255,255,255,0.07)', autoScale: true, scaleMargins: { top: trades ? 0.22 : 0.08, bottom: 0.08 } },
       localization: { timeFormatter: (time: Time) => localTime(time, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) },
       timeScale: { borderColor: 'rgba(255,255,255,0.07)', timeVisible: true, tickMarkFormatter: formatTick },
       handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true },
@@ -167,6 +180,7 @@ export function ChartPane({
     candlesSeries.attachPrimitive(planPrim)
     planRef.current = planPrim
     markersRef.current = createSeriesMarkers(candlesSeries, [])
+    tradesRef.current = createSeriesMarkers(candlesSeries, [])
     if (showSubPanes) {
       const cvdPane = chart.addPane()
       const oiPane = chart.addPane()
@@ -369,6 +383,17 @@ export function ChartPane({
       }
     }
   }, [planKey, chartKey, showSubPanes])
+  const tradeKey = (trades ?? []).map((m) => `${m.time}${m.kind}${m.text}`).join()
+  useEffect(() => {
+    const times = new Set(sanitizeCandles(candles).map((c) => c.time))
+    tradesRef.current?.setMarkers((trades ?? []).filter((m) => times.has(m.time)).sort((a, b) => a.time - b.time).map((m) => ({
+      time: Math.floor(m.time / 1000) as UTCTimestamp,
+      position: m.above ? 'aboveBar' as const : 'belowBar' as const,
+      color: m.color,
+      shape: m.kind === 'BUY' ? 'arrowUp' as const : m.kind === 'SELL' ? 'arrowDown' as const : 'circle' as const,
+      text: m.text,
+    })))
+  }, [tradeKey, candles.length, candles.at(-1)?.time, chartKey, showSubPanes])
   // Make room for the plan when it first appears on this chart.
   const hasPlan = Boolean(planShown)
   useEffect(() => {

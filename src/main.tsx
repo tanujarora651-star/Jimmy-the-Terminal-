@@ -1,7 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
-import TerminalApp from './terminal/TerminalApp.tsx'
+import { Root } from './terminal/Root'
 import { ErrorBoundary } from './components/ErrorBoundary'
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
@@ -13,7 +13,7 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) {
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ErrorBoundary label="app" onReload={() => window.location.reload()}>
-      <TerminalApp />
+      <Root />
     </ErrorBoundary>
   </StrictMode>,
 )

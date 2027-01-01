@@ -1,0 +1,249 @@
+{
+ "binance_spot_1m": {
+  "rows": 1051200,
+  "first": "2025-01-01 00:00",
+  "last": "2026-12-31 23:59",
+  "step_min": 1.0,
+  "gaps": [],
+  "n_gaps": 0,
+  "source": "github.com/bluckyprime/btc-market-dashboard (Binance Vision 1m)",
+  "sha256": "d7db130039791e868b096a8af34f512d01581bfa747fc9df7e8e4d7d34085371"
+ },
+ "binance_spot_4h": {
+  "rows": 20527,
+  "first": "2017-08-17 04:00",
+  "last": "2026-12-31 20:00",
+  "step_min": 240.0,
+  "gaps": [
+   [
+    "2018-02-08 00:00",
+    "2018-02-09 08:00"
+   ],
+   [
+    "2018-06-26 00:00",
+    "2018-06-26 12:00"
+   ],
+   [
+    "2018-07-04 00:00",
+    "2018-07-04 08:00"
+   ],
+   [
+    "2018-11-14 00:00",
+    "2018-11-14 08:00"
+   ],
+   [
+    "2019-03-12 00:00",
+    "2019-03-12 08:00"
+   ],
+   [
+    "2019-05-15 00:00",
+    "2019-05-15 12:00"
+   ],
+   [
+    "2019-08-15 00:00",
+    "2019-08-15 08:00"
+   ],
+   [
+    "2020-02-19 08:00",
+    "2020-02-19 16:00"
+   ]
+  ],
+  "n_gaps": 8,
+  "source": "github.com/finom/static-klines (Binance spot REST klines) + last candles rebuilt from Binance Vision 1m",
+  "sha256": "9e477a2f36c420c52926ee82a87eaa966ade71e42a5f8157966148c9e4a3da03"
+ },
+ "binance_spot_1h": {
+  "rows": 43762,
+  "first": "2022-01-01 00:00",
+  "last": "2026-12-29 10:00",
+  "step_min": 60.0,
+  "gaps": [
+   [
+    "2023-03-24 12:00",
+    "2023-03-24 14:00"
+   ]
+  ],
+  "n_gaps": 1,
+  "source": "github.com/finom/static-klines (Binance spot REST klines)",
+  "sha256": "c4b3de9bc8f7a1ad1c04a942e8a84388f587d1393b53339a5b0fbdf7c42f6ba7"
+ },
+ "bitstamp_1m": {
+  "rows": 5258880,
+  "first": "2017-01-01 00:00",
+  "last": "2026-12-31 23:59",
+  "step_min": 1.0,
+  "gaps": [],
+  "n_gaps": 0,
+  "source": "github.com/ff137/bitstamp-btcusd-minute-data (Bitstamp BTC/USD spot 1m)",
+  "sha256": "c9601eb5d5c3f4e228ca7a3648335283863142f251dbdd141020b876212fcfb3"
+ },
+ "bitstamp_4h": {
+  "rows": 21912,
+  "first": "2017-01-01 00:00",
+  "last": "2026-12-31 20:00",
+  "step_min": 240.0,
+  "gaps": [],
+  "n_gaps": 0,
+  "source": "github.com/ff137/bitstamp-btcusd-minute-data (Bitstamp BTC/USD spot 1m), 4h rebuilt from 1m",
+  "sha256": "4c6b355e4321ca7e9d2ff98a4cffd816ed255e575ab9ef0d850495dc9e36dbc3"
+ },
+ "bybit_perp_4h": {
+  "rows": 12489,
+  "first": "2020-03-25 08:00",
+  "last": "2025-12-05 16:00",
+  "step_min": 240.0,
+  "gaps": [],
+  "n_gaps": 0,
+  "source": "github.com/mestoness/btc-eth-candles-history (Bybit BTCUSDT perpetual)",
+  "sha256": "ca763c82f23f4ac4b2510a3e1bc6eb8c47a27b7ea43ba4cd314dc8afe93dbf84"
+ },
+ "bybit_perp_15m": {
+  "rows": 199828,
+  "first": "2020-03-25 10:30",
+  "last": "2025-12-05 23:15",
+  "step_min": 15.0,
+  "gaps": [],
+  "n_gaps": 0,
+  "source": "github.com/mestoness/btc-eth-candles-history (Bybit BTCUSDT perpetual)",
+  "sha256": "6cb1e2abfcd04bab00ca8f23411e8836cc83646f2649cebcc2d457264160d99c"
+ },
+ "binance_perp_15m": {
+  "rows": 85344,
+  "first": "2024-01-01 00:00",
+  "last": "2026-06-07 23:45",
+  "step_min": 15.0,
+  "gaps": [],
+  "n_gaps": 0,
+  "source": "github.com/lijianwei03/btc-public-klines (Binance USDT-M perpetual /fapi/v1)",
+  "sha256": "82542a8f05ebd49fe4e282cfd6226f899128f8bf319f6a61dd313c5199362e55"
+ },
+ "binance_perp_4h": {
+  "rows": 5334,
+  "first": "2024-01-01 00:00",
+  "last": "2026-06-07 20:00",
+  "step_min": 240.0,
+  "gaps": [],
+  "n_gaps": 0,
+  "source": "github.com/lijianwei03/btc-public-klines (Binance USDT-M perpetual /fapi/v1), 4h rebuilt from 15m",
+  "sha256": "55a43cf0e31c31c4da2e9c7d297bb65eef00f2912a11e1c11604c2a31a96f61c"
+ },
+ "binance_perp_funding": {
+  "rows": 2667,
+  "first": "2024-01-01 00:00",
+  "last": "2026-06-07 16:00",
+  "source": "github.com/lijianwei03/btc-public-klines (Binance USDT-M perpetual /fapi/v1) /fapi/v1/fundingRate",
+  "mean_rate": 6.565226846644169e-05,
+  "share_positive": 0.8406449193850769
+ },
+ "binance_spot_30m": {
+  "rows": 52486,
+  "first": "2024-01-01 00:00",
+  "last": "2026-12-29 10:30",
+  "step_min": 30.0,
+  "gaps": [],
+  "n_gaps": 0,
+  "source": "github.com/finom/static-klines (Binance spot REST klines)",
+  "sha256": "138ed9e6d9a042c78e18df0893f2fa725709ffacbf84ed771a76bb3bc6e2a971"
+ },
+ "binance_spot_2h": {
+  "rows": 41002,
+  "first": "2017-08-17 04:00",
+  "last": "2026-12-29 08:00",
+  "step_min": 120.0,
+  "gaps": [
+   [
+    "2017-09-06 16:00",
+    "2017-09-06 22:00"
+   ],
+   [
+    "2018-02-08 00:00",
+    "2018-02-09 10:00"
+   ],
+   [
+    "2018-06-26 00:00",
+    "2018-06-26 12:00"
+   ],
+   [
+    "2018-07-04 00:00",
+    "2018-07-04 08:00"
+   ],
+   [
+    "2018-10-19 04:00",
+    "2018-10-19 08:00"
+   ],
+   [
+    "2018-11-14 00:00",
+    "2018-11-14 08:00"
+   ],
+   [
+    "2019-03-12 00:00",
+    "2019-03-12 08:00"
+   ],
+   [
+    "2019-05-15 02:00",
+    "2019-05-15 12:00"
+   ],
+   [
+    "2019-08-15 00:00",
+    "2019-08-15 10:00"
+   ],
+   [
+    "2019-11-13 00:00",
+    "2019-11-13 04:00"
+   ],
+   [
+    "2019-11-25 00:00",
+    "2019-11-25 04:00"
+   ],
+   [
+    "2020-02-19 10:00",
+    "2020-02-19 16:00"
+   ],
+   [
+    "2020-04-25 00:00",
+    "2020-04-25 04:00"
+   ],
+   [
+    "2020-06-28 00:00",
+    "2020-06-28 04:00"
+   ],
+   [
+    "2020-12-21 12:00",
+    "2020-12-21 18:00"
+   ],
+   [
+    "2021-04-20 00:00",
+    "2021-04-20 04:00"
+   ],
+   [
+    "2021-04-25 04:00",
+    "2021-04-25 08:00"
+   ],
+   [
+    "2021-08-13 00:00",
+    "2021-08-13 06:00"
+   ]
+  ],
+  "n_gaps": 18,
+  "source": "github.com/finom/static-klines (Binance spot REST klines)",
+  "sha256": "3da11a627e4ff5523209a14379118085a7a6d1228687720087adfe566559efc8"
+ },
+ "commits": {
+  "finom/static-klines": "d23dd7d5c332a877f6a3152198c33852067a0845",
+  "bluckyprime/btc-market-dashboard": "6b05d59722b8e5b00d63d69e7906c054997eaa83",
+  "ff137/bitstamp-btcusd-minute-data": "7c2aafff05b61eff83f779c3a6ec6ba08711ca4e",
+  "mestoness/btc-eth-candles-history": "9ca04178df06ce649f00779a49e11094fe5b1c70",
+  "lijianwei03/btc-public-klines": "435d1a1141fb5b82e69e82c98ec98bcd330f8e7b"
+ },
+ "cross_checks": {
+  "binance spot 4h official vs rebuilt from 1m": {
+   "compared": 4364,
+   "different": 0
+  },
+  "bitstamp vs binance spot 4h close, basis points": {
+   "median": 6.147805919307636,
+   "p99": 252.15443805726622,
+   "max": 902.2504959299538
+  }
+ }
+}

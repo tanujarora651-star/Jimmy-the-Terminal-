@@ -226,6 +226,27 @@ export async function loadHistory(sym: Sym, tf: Timeframe, pages = 4): Promise<C
   }
 }
 
+/** Every candle since `since`, the moving one included, and which market the prices came from. */
+export async function loadCandlesSince(sym: Sym, tf: Timeframe, since: number): Promise<{ candles: Candle[]; market: 'PERP' | 'SPOT' }> {
+  const read = async (base: string, symbol: string) => {
+    const seen = new Map<number, Candle>()
+    let end = ''
+    for (let page = 0; page < 12; page++) {
+      const rows = parseBinanceKlines(await getJson<unknown>(`${base}/klines?symbol=${symbol}&interval=${tf}&limit=1000${end}`, 8000))
+      for (const row of rows) if (row.time >= since) seen.set(row.time, row)
+      if (rows.length < 1000 || rows[0]!.time <= since) break
+      end = `&endTime=${rows[0]!.time - 1}`
+    }
+    if (!seen.size) throw new Error('empty')
+    return [...seen.values()].sort((a, b) => a.time - b.time)
+  }
+  try {
+    return { candles: await read('https://www.binance.com/fapi/v1', SYMBOLS[sym].binance), market: 'PERP' }
+  } catch {
+    return { candles: await read('https://data-api.binance.vision/api/v3', SYMBOLS[sym].spot), market: 'SPOT' }
+  }
+}
+
 export async function loadTickerStrip(): Promise<TickerQuote[]> {
   const pairs = (Object.keys(SYMBOLS) as Sym[]).map((sym) => ({ sym, spot: SYMBOLS[sym].spot, perp: SYMBOLS[sym].binance }))
   const out: TickerQuote[] = []

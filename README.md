@@ -68,6 +68,14 @@ Optional: paste an LLM API key in Settings for a natural-language narration. The
 - The paper bot stays locked until a backtest passes the validation gate (trade count, profit factor, expectancy, drawdown, no liquidations).
 - The compounding explorer starts at $100 and shows the daily return required to approach $10,000 in 30 days, with liquidation math and risk-of-ruin warnings.
 
+## 1% strategy (experimental, failed its tests)
+
+The app opens on one strategy for BTC only. The older coins, strategies and the paper ticket are behind `Test results` → `Open the old terminal`.
+
+It follows a published 4-hour Bitcoin candle strategy on paper: decision, entry trigger, stop, 4R target, second entry, expiry and a journal. The published rules failed all six checks, and a version with a 200-day trend filter passed one, so the app marks both `EXPERIMENTAL` and `NOT VALIDATED`. It has no loss multiplier, no high leverage and no way to send an order.
+
+The full back-test, including what failed, is in [research/one-percent/REPORT.md](research/one-percent/REPORT.md).
+
 ## Optional Binance Futures backend
 
 GitHub Pages cannot hold exchange secrets. Run the Node proxy locally or on your own host:
