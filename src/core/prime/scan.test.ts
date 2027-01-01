@@ -29,11 +29,12 @@ test('the trade list holds every open and closed trade of the chosen rules, wins
   for (const v of views) for (const method of ['fib', 'first'] as const) {
     const got = scanRows([{ market: 'BTC', kind: 'PERP', view: v, error: '' }], method)
     const mine = v.ended.filter((p) => methodOf(p.rule) === method)
-    for (const p of mine.filter(isOpen)) assert.ok(got.open.some((r) => r.plan === p))
+    for (const p of mine.filter(isOpen)) assert.ok(got.open.some((r) => r.plan === p || (r.both && r.plan.signal!.ref === p.signal!.ref && r.plan.idea.side === p.idea.side)))
     assert.equal(new Set(got.open.map((r) => r.trigger)).size, got.open.length)
     assert.equal(got.closed.length, mine.filter((p) => p.stage !== 'MISSED' && p.trade?.closed != null && p.trade.closed >= v.asOf - 14 * 96 * M15).length)
     assert.ok(Math.abs(got.sum - got.closed.reduce((n, r) => n + resultR(r.plan.trade!), 0)) < 1e-9)
     for (const r of [...got.open, ...got.zone, ...got.closed]) assert.equal(methodOf(r.plan.rule), method)
+    assert.equal(got.zone.length + got.wait.length > 0, v.plans.some((p) => methodOf(p.rule) === method))
     for (const r of got.zone) assert.ok(r.plan.stage === 'TAPPED' && r.plan.needs != null)
     for (const r of got.open) assert.ok(r.plan.signal && (r.plan.trade?.closed ?? null) === null)
     if (got.open.length) assert.ok(needsMinutes(v))

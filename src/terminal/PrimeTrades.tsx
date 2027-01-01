@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { PRIME_MARKETS } from '../venues/prime'
 import type { PrimeQuote } from '../venues/prime'
-import type { Method } from '../core/prime/live'
+import type { PlanView, Show } from '../core/prime/live'
 import { scanRows, type Scan, type ScanRow } from '../core/prime/scan'
-import type { Trigger } from '../core/prime/rules'
+import { FAMILY } from '../core/prime/rules'
 import { openR, resultR } from '../core/prime/trade'
 import { when } from '../core/steps'
 import { formatPrice } from '../venues/tfguard'
@@ -22,23 +22,26 @@ const ALERT: Record<AlertState, string> = {
 }
 
 /** Every trade of the chosen rules, on every market and with both triggers. */
-export function TradesCard({ scans, method, quotes, alerts, onAlerts, onPick }: { scans: Scan[]; method: Method; quotes: PrimeQuote[]; alerts: AlertState; onAlerts: (on: boolean) => void; onPick: (market: string, trigger: Trigger) => void }) {
+export function TradesCard({ scans, sym, method, quotes, alerts, onAlerts, onPick }: { scans: Scan[]; sym: string; method: Show; quotes: PrimeQuote[]; alerts: AlertState; onAlerts: (on: boolean) => void; onPick: (market: string, plan: PlanView) => void }) {
   const [past, setPast] = useState(false)
-  const { open, zone, closed, sum } = scanRows(scans, method)
+  const [more, setMore] = useState(false)
+  const { open, zone, wait, closed, sum } = scanRows(scans, method)
+  const here = wait.filter((r) => r.market === sym)
+  const waiting = more ? [...here, ...wait.filter((r) => r.market !== sym)] : here
   const bad = scans.filter((s) => s.error)
   const mark = (r: ScanRow) => { const q = quotes.find((x) => x.id === r.market); return q && q.kind === r.kind ? q.price : r.price }
-  const row = (r: ScanRow, kind: 'open' | 'zone' | 'closed') => {
+  const row = (r: ScanRow, kind: 'open' | 'zone' | 'wait' | 'closed') => {
     const { plan } = r
     const t = plan.trade
+    const s = plan.signal
     const price = (n: number) => formatPrice(r.market, n)
     const now = kind === 'closed' ? resultR(t!) : kind === 'open' && t ? openR(t, mark(r)) : null
-    const s = plan.signal
     return (
-      <button key={`${r.market}:${plan.key}`} data-trade={kind} data-trade-market={r.market} onClick={() => onPick(r.market, r.trigger)} className={`block w-full rounded-xl bg-[#101826] px-3 py-2 text-left text-xs ${kind === 'open' ? 'ring-1 ring-white/20' : ''}`}>
+      <button key={`${r.market}:${plan.key}`} data-trade={kind} data-trade-market={r.market} onClick={() => onPick(r.market, plan)} className={`block w-full rounded-xl bg-[#101826] px-3 py-2 text-left text-xs ${kind === 'open' ? 'ring-1 ring-white/20' : ''}`}>
         <span className="flex items-center gap-2">
           <span className="font-semibold">{r.market}</span>
-          <span className={`font-semibold ${kind === 'zone' ? 'text-[#FFB800]' : tone(nameOf(r))}`}>{kind === 'zone' ? `WAITING TO ${plan.idea.side > 0 ? 'BUY' : 'SELL'}` : nameOf(r)}</span>
-          <span className={`text-[11px] ${MUTED}`}>{r.trigger === 'safe' ? 'Safer' : 'Early'}</span>
+          <span className={`font-semibold ${!s ? 'text-[#FFB800]' : tone(nameOf(r))}`}>{!s ? `WAITING TO ${plan.idea.side > 0 ? 'BUY' : 'SELL'}` : nameOf(r)}</span>
+          <span className={`text-[11px] ${MUTED}`}>{kind === 'wait' ? '' : r.both ? 'Early + safer' : r.trigger === 'safe' ? 'Safer' : 'Early'}</span>
           <span className={`num ml-auto font-semibold ${now == null ? MUTED : resultTone(now)}`}>{now == null ? '' : signedR(now)}</span>
         </span>
         {s ? (
@@ -47,26 +50,29 @@ export function TradesCard({ scans, method, quotes, alerts, onAlerts, onPick }: 
             <span className={`num block text-[11px] ${MUTED}`}>Targets {price(s.tp1)}, {price(s.tp2)}</span>
             <span className={`num block text-[11px] ${MUTED}`}>{kind === 'closed' ? `Closed ${when(t!.closed!)}` : t ? `Activated ${when(t.opened)}` : 'Activated now, filling at about this price'}</span>
           </>
-        ) : <span className={`num mt-1 block text-[11px] ${MUTED}`}>Needs a 15m close {plan.idea.side > 0 ? 'above' : 'below'} {price(plan.needs!)}</span>}
+        ) : <span className={`num mt-1 block text-[11px] ${MUTED}`}>{kind === 'zone' ? `Needs a 15m close ${plan.idea.side > 0 ? 'above' : 'below'} ${price(plan.needs!)}` : `If price comes to ${price(plan.idea.bottom)}–${price(plan.idea.top)}`}</span>}
+        <span className={`block text-[11px] ${MUTED}`}>{FAMILY[plan.idea.family]}</span>
       </button>
     )
   }
   return (
     <section data-trades="1" data-read={scans.length - bad.length} className="rounded-2xl border border-white/20 bg-[#0B1220] p-3">
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold">All strategy trades</h2>
+        <h2 className="text-sm font-semibold">All PRIME trades and plans</h2>
         <span className="rounded-md bg-[#FFB800]/12 px-1.5 py-0.5 text-[10px] font-semibold text-[#FFB800]">PAPER ONLY</span>
       </div>
       <p className={`mt-1 text-[11px] ${MUTED}`}>{scans.length < TOTAL ? `Reading markets, ${scans.length} of ${TOTAL}…` : `Watching ${TOTAL - bad.length} of ${TOTAL} markets.`}{bad.length ? ` Not watched: ${bad.map((s) => s.market).join(', ')}.` : ''}</p>
-      <div className="mt-2 space-y-1">
+      <div className="mt-2 max-h-[28rem] space-y-1 overflow-y-auto p-px">
         {open.map((r) => row(r, 'open'))}
         {!open.length && scans.length ? <p data-none-open="1" className="rounded-xl bg-[#101826] px-3 py-2 text-xs">No trade is open now.{closed[0] ? ` The last one was ${closed[0].market} ${nameOf(closed[0])}, closed ${when(closed[0].plan.trade!.closed!)}.` : ''}</p> : null}
         {zone.map((r) => row(r, 'zone'))}
+        {waiting.map((r) => row(r, 'wait'))}
       </div>
+      {wait.length > here.length ? <button data-more-plans="1" aria-expanded={more} onClick={() => setMore((v) => !v)} className="mt-2 h-10 w-full rounded-xl bg-[#171E2B] text-xs">{more ? 'Hide the other markets' : `Show ${wait.length - here.length} waiting plans on other markets`}</button> : null}
       {closed.length ? (
         <>
           <button data-past-trades="1" aria-expanded={past} onClick={() => setPast((v) => !v)} className="mt-2 flex h-10 w-full items-center justify-between rounded-xl bg-[#171E2B] px-3 text-xs">
-            <span>{past ? 'Hide' : 'Show'} {closed.length} closed, last 14 days</span>
+            <span>{past ? 'Hide' : 'Show'} {closed.length} closed in 14 days</span>
             <span className={`num font-semibold ${resultTone(sum)}`}>{signedR(sum)}</span>
           </button>
           {past ? <div className="mt-1 max-h-80 space-y-1 overflow-y-auto">{closed.map((r) => row(r, 'closed'))}</div> : null}

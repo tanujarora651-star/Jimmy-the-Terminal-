@@ -26,7 +26,7 @@ export interface OverlayDrawFlags {
   volProfile: boolean
   ema: boolean
   /** Separate switches. With them every layer is drawn on its own, and none takes the place of another. */
-  each?: { ema9: boolean; ema20: boolean; vwap: boolean; dayprofile: boolean; fib: boolean; channel: boolean }
+  each?: { ema9: boolean; ema20: boolean; vwap: boolean; dayprofile: boolean; fib: boolean; channel: boolean; plans: boolean }
 }
 
 const EMPTY_FLAGS: OverlayDrawFlags = {
@@ -250,6 +250,13 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
             ctx.stroke()
           }
           pill('BOX', left + 4 * hpr, y1 + h / 2, tapX != null ? color : '#FFFFFF')
+        }
+      }
+      if (flags.each?.plans) {
+        for (const p of model.plans ?? []) {
+          const [fill, stroke] = p.side === 'bull' ? ['rgba(0,245,160,0.04)', '#00F5A0'] : ['rgba(255,59,107,0.04)', '#FF3B6B']
+          if (p.open) ray(p.top, stroke, p.label, [8, 4])
+          else band(p.top, p.bottom, p.time, fill, stroke, p.label)
         }
       }
       if (flags.each?.fib) {

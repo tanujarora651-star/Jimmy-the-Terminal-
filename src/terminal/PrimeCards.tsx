@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { govern, liquidationPrice } from '../core/governor'
 import { closedTrades, dollars as cash, riskState, type Book, type Entry } from '../core/prime/journal'
-import { decide, isOpen, mainPlan, methodOf, type Evidence, type Method, type PlanView, type PrimeView } from '../core/prime/live'
+import { decide, inShow, isOpen, mainPlan, type Evidence, type PlanView, type PrimeView, type Show } from '../core/prime/live'
 import type { LiquidityRow } from '../core/prime/liquidity'
 import RESULTS from '../core/prime/results.json'
 import V4 from '../core/prime/results-v4.json'
@@ -41,15 +41,15 @@ export function TriggerPick({ trigger, onPick }: { trigger: Trigger; onPick: (t:
 }
 
 /** Which set of rules to look at. Both keep running on paper whichever is shown. */
-export function MethodPick({ method, onPick }: { method: Method; onPick: (m: Method) => void }) {
+export function MethodPick({ method, onPick }: { method: Show; onPick: (m: Show) => void }) {
   return (
     <section data-method={method} className={card}>
-      <div className="grid grid-cols-2 gap-2">
-        {([['fib', 'Fib retest'], ['first', 'First rules']] as const).map(([id, name]) => (
+      <div className="grid grid-cols-3 gap-2">
+        {([['all', 'All rules'], ['fib', 'Fib retest'], ['first', 'First rules']] as const).map(([id, name]) => (
           <button key={id} data-method-pick={id} aria-pressed={method === id} onClick={() => onPick(id)} className={`h-10 rounded-xl text-xs font-semibold ${method === id ? 'bg-[#F3F6FA] text-[#05070D]' : 'bg-[#101826] text-[#8A94A6]'}`}>{name}</button>
         ))}
       </div>
-      <p className={`mt-2 text-[11px] ${MUTED}`}>{method === 'fib'
+      <p className={`mt-2 text-[11px] ${MUTED}`}>{method === 'all' ? 'Every plan and trade of both sets of rules, with the early and the safer entry. Tap one below to draw it on the chart.' : method === 'fib'
         ? 'Side from the last 4H break, then the 0.5–0.618 zone of the 1H or 4H swing, then a closed 15m candle. Our own reading of a public Trading Junction live stream. Not its terminal, whose logic is private.'
         : 'Trend, breakout, sweep and Black Box rules. Jimmy’s own.'}</p>
     </section>
@@ -149,18 +149,18 @@ export function EvidenceCard({ view, trigger }: { view: PrimeView | null; trigge
   )
 }
 
-export function PlansCard({ sym, view, trigger, now }: { sym: string; view: PrimeView | null; trigger: Trigger; now: number }) {
+export function PlansCard({ sym, view, trigger, now, main, onPick }: { sym: string; view: PrimeView | null; trigger: Trigger | 'both'; now: number; main: PlanView | null; onPick?: (p: PlanView) => void }) {
   const [ended, setEnded] = useState(false)
-  const main = view ? mainPlan(view, trigger) : null
-  const live = view?.plans.filter((p) => p.trigger === trigger) ?? []
-  const past = view?.ended.filter((p) => p.trigger === trigger && p.log.at(-1)!.time >= view.asOf - 14 * 86_400_000) ?? []
+  const mine = (p: PlanView) => trigger === 'both' || p.trigger === trigger
+  const live = [...(view?.ended.filter((p) => mine(p) && isOpen(p)) ?? []), ...(view?.plans.filter(mine) ?? [])]
+  const past = view?.ended.filter((p) => mine(p) && !isOpen(p) && p.log.at(-1)!.time >= view.asOf - 14 * 86_400_000) ?? []
   const shown = ended ? past.slice(0, 25) : live
   const price = (n: number) => formatPrice(sym, n)
   return (
     <section data-plans="1" className="rounded-2xl border border-white/20 bg-[#0B1220] p-3">
       <h2 className="text-sm font-semibold">All plans</h2>
       <div className="mt-2 grid grid-cols-2 gap-2">
-        {([[false, 'Being watched', live.length], [true, 'Ended, last 14 days', past.length]] as const).map(([id, name, count]) => (
+        {([[false, 'Open and waiting', live.length], [true, 'Ended, last 14 days', past.length]] as const).map(([id, name, count]) => (
           <button key={name} data-ended={id ? '1' : '0'} aria-pressed={ended === id} onClick={() => setEnded(id)} className={`rounded-xl px-3 py-2 text-left ${ended === id ? 'bg-[#171E2B] ring-1 ring-white/20' : 'bg-[#101826]'}`}>
             <span className={`block text-[11px] ${MUTED}`}>{name}</span>
             <span className="num text-lg font-bold">{count}</span>
@@ -170,10 +170,10 @@ export function PlansCard({ sym, view, trigger, now }: { sym: string; view: Prim
       {ended ? <p className="mt-2 text-[11px] text-[#FFB800]">Replayed from past prices. Only the journal holds plans this device saw in advance.</p> : null}
       <div className="mt-2 space-y-1">
         {shown.map((p) => (
-          <div key={p.key} className={`rounded-xl bg-[#101826] px-3 py-2 text-xs ${p === main ? 'ring-1 ring-white/20' : ''}`}>
+          <div key={p.key} data-plan={p.key} onClick={!ended && onPick ? () => onPick(p) : undefined} className={`rounded-xl bg-[#101826] px-3 py-2 text-xs ${!ended && onPick ? 'cursor-pointer' : ''} ${p === main ? 'ring-1 ring-white/20' : ''}`}>
             <div className="flex items-center gap-2">
               <span className={`font-semibold ${tone(sideOf(p.idea.side))}`}>{buySell(p.idea.side)}</span>
-              <span className={`text-[11px] ${MUTED}`}>{FAMILY[p.idea.family]}</span>
+              <span className={`text-[11px] ${MUTED}`}>{FAMILY[p.idea.family]}{trigger === 'both' ? `, ${p.trigger === 'safe' ? 'safer' : 'early'}` : ''}</span>
               <span className={`num ml-auto font-semibold ${p.trade && p.stage !== 'MISSED' ? resultTone(resultR(p.trade)) : MUTED}`}>{p.trade && p.trade.closed != null && p.stage !== 'MISSED' ? signedR(resultR(p.trade)) : ''}</span>
             </div>
             <div className={`num mt-1 flex justify-between gap-2 text-[11px] ${MUTED}`}>
@@ -343,12 +343,13 @@ function EntryRow({ e }: { e: Entry }) {
   )
 }
 
-export function PrimeJournal({ book, trigger, method, now }: { book: Book; trigger: Trigger; method: Method; now: number }) {
+export function PrimeJournal({ book, trigger, method, now }: { book: Book; trigger: Trigger | 'both'; method: Show; now: number }) {
   const [all, setAll] = useState(false)
-  const mine = book.entries.filter((e) => e.trigger === trigger && methodOf(e.rule) === method)
-  const closed = closedTrades(book, trigger).filter((e) => methodOf(e.rule) === method)
+  const triggers: Trigger[] = trigger === 'both' ? ['safe', 'early'] : [trigger]
+  const mine = book.entries.filter((e) => (trigger === 'both' || e.trigger === trigger) && inShow(e.rule, method))
+  const closed = triggers.flatMap((t) => closedTrades(book, t)).filter((e) => inShow(e.rule, method))
+  const accounts = triggers.map((t) => `$${riskState(book, t, now).equity.toFixed(0)}`).join(' · ')
   const running = mine.filter((e) => e.trade && e.trade.closed == null && !e.lost)
-  const state = riskState(book, trigger, now)
   const total = closed.reduce((n, e) => n + resultR(e.trade!), 0)
   const won = closed.filter((e) => resultR(e.trade!) > 0).length
   const list = [...(all ? mine : mine.filter((e) => e.trade))].sort((a, b) => (b.log.at(-1)?.time ?? b.recorded) - (a.log.at(-1)?.time ?? a.recorded)).slice(0, 80)
@@ -359,15 +360,15 @@ export function PrimeJournal({ book, trigger, method, now }: { book: Book; trigg
         <span className={`text-[11px] ${MUTED}`}>saved on this device</span>
       </div>
       <div className="mt-2 grid grid-cols-3 gap-2">
-        {([['Open', String(running.length), ''], ['Closed', String(closed.length), closed.length ? signedR(total) : ''], ['Paper account', `$${state.equity.toFixed(0)}`, '']] as const).map(([name, value, extra]) => (
+        {([['Open', String(running.length), ''], ['Closed', String(closed.length), closed.length ? signedR(total) : ''], [trigger === 'both' ? 'Safer · early' : 'Paper account', accounts, '']] as const).map(([name, value, extra]) => (
           <div key={name} className="rounded-xl bg-[#101826] px-3 py-2">
             <div className={`text-[11px] ${MUTED}`}>{name}</div>
-            <div className="num text-sm font-bold">{value}</div>
+            <div className={`num font-bold ${value.length > 8 ? 'text-[11px]' : 'text-sm'}`}>{value}</div>
             {extra ? <div className={`num text-[11px] ${resultTone(total)}`}>{extra}</div> : null}
           </div>
         ))}
       </div>
-      <p className={`mt-2 text-[11px] ${MUTED}`}>{closed.length ? `${won} won, ${closed.length - won} lost, after fees and slippage. ` : ''}Only plans seen before they were confirmed count. The paper account is shared by both sets of rules, and so are its loss limits. Plans are added while this tab has the market open. This is an experiment with rules that failed their tests.</p>
+      <p className={`mt-2 text-[11px] ${MUTED}`}>{closed.length ? `${won} won, ${closed.length - won} lost, after fees and slippage. ` : ''}Only plans seen before they were confirmed count. The paper account is shared by both sets of rules, and so are its loss limits. Plans on every market are added while PRIME is open. This is an experiment with rules that failed their tests.</p>
       <div className="mt-2 grid grid-cols-2 gap-2">
         {([[false, 'Trades'], [true, 'Every plan']] as const).map(([id, name]) => <button key={name} data-journal={id ? 'all' : 'trades'} aria-pressed={all === id} onClick={() => setAll(id)} className={`h-10 rounded-xl text-xs font-semibold ${all === id ? 'bg-[#171E2B] ring-1 ring-white/20' : 'bg-[#101826] text-[#8A94A6]'}`}>{name}</button>)}
       </div>

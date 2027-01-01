@@ -4,12 +4,12 @@ import { ema } from '../math.ts'
 import { buildOverlayModel, type OverlayModel } from '../overlays.ts'
 import { bucketOf } from './bars.ts'
 import { tfName } from './market.ts'
-import type { PrimeView } from './live.ts'
+import { isOn, type PlanView, type PrimeView } from './live.ts'
 import { profileFromCandles } from './profile.ts'
-import type { Trigger } from './rules.ts'
+import { FAMILY, type Trigger } from './rules.ts'
 
 /** PRIME's own levels in the shape the shared chart already draws. `candles` are the closed ones on the chart. */
-export function primeOverlay(v: PrimeView, candles: Candle[], tf: number, trigger: Trigger, vwap: number[] = []): OverlayModel {
+export function primeOverlay(v: PrimeView, candles: Candle[], tf: number, trigger: Trigger, vwap: number[] = [], main: PlanView | null = null): OverlayModel {
   const shared = buildOverlayModel(candles)
   const first = candles[0]?.time ?? 0
   const last = candles.at(-1)?.time ?? 0
@@ -43,6 +43,19 @@ export function primeOverlay(v: PrimeView, candles: Candle[], tf: number, trigge
     const away = candles.filter((c) => c.time >= t1).map((c) => (down ? c.low : c.high) - on(c.time))
     return { t1, p1: a!.price, t2, p2: b!.price, offset: down ? Math.min(...away) : Math.max(...away) }
   }
+  // The early and the safer trigger wait at the same zone, so each zone is drawn once.
+  const plans = (): NonNullable<OverlayModel['plans']> => {
+    const out = new Map<string, NonNullable<OverlayModel['plans']>[number]>()
+    const side = (p: PlanView) => (p.idea.side > 0 ? 'bull' as const : 'bear' as const)
+    const entry = (p: PlanView) => p.trade?.entry ?? p.signal!.ref
+    // The main trade has its own drawing beside the last candle. Both triggers can hold the very same entry.
+    for (const p of v.ended) if (isOn(p, v.asOf) && !(main?.signal && main.idea.side === p.idea.side && entry(main) === entry(p))) {
+      const price = entry(p)
+      out.set(`open${p.idea.side}${price}`, { side: side(p), top: price, bottom: price, time: first, open: true, label: `${p.idea.side > 0 ? 'LONG' : 'SHORT'} open · ${FAMILY[p.idea.family]}` })
+    }
+    for (const p of v.plans) out.set([p.idea.side, p.idea.top, p.idea.bottom].join(), { side: side(p), top: p.idea.top, bottom: p.idea.bottom, time: at(p.idea.from), open: false, label: `${p.idea.side > 0 ? 'BUY' : 'SELL'} plan · ${FAMILY[p.idea.family]}` })
+    return [...out.values()]
+  }
   const pools = v.pools.filter((p) => p.used == null)
   const closes = candles.map((c) => c.close)
   const profile = profileFromCandles(candles)
@@ -58,6 +71,7 @@ export function primeOverlay(v: PrimeView, candles: Candle[], tf: number, trigge
     trends: [...line('high'), ...line('low')],
     fibs: v.swings.map((s) => ({ side: s.side > 0 ? 'bull' as const : 'bear' as const, top: s.top, bottom: s.bottom, time: at(s.to), label: `${tfName(s.tf)} fib 0.5–0.618 ${s.side > 0 ? 'buy' : 'sell'}${s.side === v.lean ? '' : ', against 4H'}` })),
     channel: channel(),
+    plans: plans(),
     pattern: null,
     structure: v.breaks.map((b) => ({ kind: b.kind, time: at(b.known - 1), price: b.price, side: b.side > 0 ? 'bull' : 'bear' })),
     liquidity: [

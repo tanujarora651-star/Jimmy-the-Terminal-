@@ -5,7 +5,7 @@ import { PRIME_MARKETS, findSource, historyStart } from '../../venues/prime.ts'
 import { M15, MINUTE } from './bars.ts'
 import { MAX_RISK, closedTrades, emptyBook, record, riskState, type Book } from './journal.ts'
 import { liquidityMap } from './liquidity.ts'
-import { LIVE_RULES, decide, isOpen, mainPlan, methodOf, only, runPrime, type PrimeView } from './live.ts'
+import { LIVE_RULES, decide, focusPlan, isOn, isOpen, mainPlan, methodOf, only, runPrime, solo, type PrimeView } from './live.ts'
 import { primeOverlay } from './overlay.ts'
 import { PERP_COSTS } from './rules.ts'
 import { resultR } from './trade.ts'
@@ -235,4 +235,28 @@ test('the chart shows the fib zones of both swings and a channel that holds its 
     for (const x of chart.filter((k) => k.time >= c.t1)) assert.ok(c.offset < 0 ? x.low >= on(x.time) + c.offset - 1e-6 : x.high <= on(x.time) + c.offset + 1e-6)
   }
   assert.ok(channels > 0)
+})
+
+test('with all rules shown there is a plan in focus whenever any rule has one, and the cards follow it', () => {
+  for (const v of passes.filter((_, i) => i % 5 === 0)) {
+    const live = [...v.plans, ...v.ended.filter((p) => isOn(p, v.asOf))]
+    const focus = focusPlan(v)
+    assert.equal(Boolean(focus), live.length > 0)
+    if (!focus) continue
+    if (v.ended.some(isOpen)) assert.ok(isOpen(focus))
+    for (const p of live) {
+      assert.equal(focusPlan(v, p.key), p)
+      const one = solo(v, p)
+      assert.equal(mainPlan(one, p.trigger), p)
+      assert.equal(decide(one, p.trigger, []).word, 'NO TRADE')
+      assert.equal(decide(one, p.trigger, []).side, p.idea.side)
+    }
+    // Every waiting zone and every other open trade is on the chart, on any timeframe.
+    for (const tf of [M15, 16 * M15]) {
+      const drawn = primeOverlay(v, rows.slice(1900, 2000), tf, focus.trigger, [], focus).plans!
+      for (const p of v.plans) assert.ok(drawn.some((d) => !d.open && d.top === p.idea.top && d.bottom === p.idea.bottom))
+      const entry = (p: typeof focus) => p.trade?.entry ?? p.signal!.ref
+      for (const p of v.ended.filter((x) => isOn(x, v.asOf))) assert.ok((focus.signal && entry(focus) === entry(p)) || drawn.some((d) => d.open && d.top === entry(p)))
+    }
+  }
 })
