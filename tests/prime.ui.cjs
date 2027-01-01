@@ -616,6 +616,7 @@ async function runTrades(browser, device) {
     await standIn(context, Date.parse(time))
     await context.addInitScript(() => {
       localStorage.setItem('jimmy.place', 'prime')
+      localStorage.setItem('jimmy.prime.follow', 'all')
       window.sent = []
       window.Notification = class { static permission = 'default'; static async requestPermission() { return (window.Notification.permission = 'granted') } constructor(title, o) { window.sent.push([title, o.body]) } }
     })
@@ -660,6 +661,7 @@ async function runTrades(browser, device) {
       await page.locator('[data-sheet="indicators"]').click()
       const plan = page.locator('[data-indicator-sheet] [data-indicator="plan"]')
       const look = () => page.locator('[data-workspace="prime"] [data-chart-pane]').evaluate((e) => [...e.querySelectorAll('canvas')].map((c) => c.toDataURL()).join())
+      const labels = () => page.locator('[data-workspace="prime"] [data-chart-pane]').evaluate((e) => e.dataset.planLabels ?? '')
       for (const id of ['1m', '5m', '15m', '1h', '4h', '1d']) {
         await page.locator(`[data-workspace="prime"] [data-tf="${id}"]`).first().click()
         await page.locator('[data-workspace="prime"] [data-chart-pane]').waitFor()
@@ -667,6 +669,7 @@ async function runTrades(browser, device) {
         await page.evaluate(() => window.scrollTo(0, 0))
         await page.locator('[data-workspace="prime"] [data-chart-pane]').scrollIntoViewIfNeeded()
         await shot(page, `${device}-12-plans-${id}`)
+        assert.match(await labels(), /^(PLAN )?(BUY|SELL).*STOP.*TARGET/, `no levels on ${id}`)
         const shown = await look()
         await plan.click()
         await page.waitForTimeout(400)
@@ -674,6 +677,18 @@ async function runTrades(browser, device) {
         await plan.click()
         await page.waitForTimeout(200)
       }
+      // Zoomed out until no space is left beside the last candle, the levels are still there.
+      await page.evaluate(() => {
+        const s = JSON.parse(localStorage.getItem('jimmy.layout.prime'))
+        Object.assign(s.charts.BTC, { tf: '5m', views: { '5m': { bars: 180, right: 0 } } })
+        window.addEventListener('pagehide', () => localStorage.setItem('jimmy.layout.prime', JSON.stringify(s)))
+      })
+      await page.reload()
+      await page.locator('[data-trades][data-read="2"]').waitFor({ timeout: 40_000 })
+      await page.waitForFunction(() => /(BUY|SELL).*STOP.*TARGET/.test(document.querySelector('[data-workspace="prime"] [data-chart-pane]')?.dataset.planLabels ?? ''), null, { timeout: 8000 })
+      const [from, to] = (await page.locator('[data-workspace="prime"] [data-chart-pane]').getAttribute('data-logical-range')).split(':').map(Number)
+      assert.ok(to - from > 170 && to < 182, `${from} ${to}`)
+      await shot(page, `${device}-13-zoomed-out`)
       // Another plan can be put on the chart.
       const other = card.locator('[data-trade-market="BTC"]').last()
       const words = (await other.innerText()).split('\n').at(-1).trim()
@@ -704,6 +719,92 @@ async function runTrades(browser, device) {
   ])
 }
 
+/** The published trend strategies on Bitcoin. They need years of daily candles, so this runs on the archived ones only. */
+async function runLegends(browser, device) {
+  const phone = device === 'iPhone'
+  const t = (name) => `${device}: ${name}`
+  const start = async (time, follow) => {
+    const context = await browser.newContext({ ...(phone ? devices['iPhone 12'] : { viewport: { width: 1440, height: 900 } }), serviceWorkers: 'block' })
+    await standIn(context, Date.parse(time))
+    if (follow) await context.addInitScript(() => localStorage.setItem('jimmy.prime.follow', 'all'))
+    await context.addInitScript(() => {
+      localStorage.setItem('jimmy.place', 'prime')
+      localStorage.setItem('jimmy.prime.alerts', '1')
+      window.sent = []
+      window.Notification = class { static permission = 'granted'; constructor(title, o) { window.sent.push([title, o.body]) } }
+    })
+    const page = await context.newPage()
+    const errors = []
+    page.on('pageerror', (e) => errors.push(e.message))
+    await page.goto(`http://localhost:${PORT}/`)
+    const card = page.locator('[data-legends="ready"]')
+    await card.waitFor({ timeout: 40_000 })
+    return { context, page, errors, card }
+  }
+  await Promise.all([
+    check(t('the top trader strategies show their trade or their waiting orders, and draw them on the chart'), async () => {
+      const { context, page, errors, card } = await start('2026-12-15T20:07:00Z')
+      const rows = card.locator('[data-legend-row]')
+      // One setup is the usual setting, and the others are one tap away.
+      assert.equal(await rows.count(), 1)
+      const best = await rows.innerText()
+      assert.match(best, /Best setup[\s\S]*SHORT[\s\S]*Entry [\d,]+[\s\S]*Exit if price reaches [\d,]+[\s\S]*Half was banked at \+1R[\s\S]*position is \d+\.\d% of your capital/)
+      assert.match(await card.innerText(), /about 9 trades a year, 53% won/)
+      await card.scrollIntoViewIfNeeded()
+      await shot(page, `${device}-14-best-setup`)
+      await card.locator('[data-follow="all"]').click()
+      assert.equal(await rows.count(), 4)
+      for (const text of await rows.allInnerTexts()) assert.match(text, /(LONG|SHORT)[\s\S]*ntry [\d,]+[\s\S]*Exit|WAITING[\s\S]*(BUY above [\d,]+[\s\S]*SELL below [\d,]+|Buys when|tomorrow)/)
+      assert.match(await card.innerText(), /PAPER ONLY[\s\S]*Three of them lose more often than they win/)
+      // Both Turtle systems were short since October and November.
+      assert.equal(await card.locator('[data-legend-row^="turtle"][data-state="SHORT"]').count(), 2)
+      await page.waitForFunction(() => { const e = document.querySelector('[data-prime-call]'); return e && !e.textContent.includes('LOADING') }, null, { timeout: 40_000 })
+      await page.locator('[data-workspace="prime"] [data-tf="1d"]').first().click()
+      await page.waitForTimeout(1500)
+      const look = () => page.locator('[data-workspace="prime"] [data-chart-pane]').evaluate((e) => [...e.querySelectorAll('canvas')].map((c) => c.toDataURL()).join())
+      const shown = await look()
+      await shot(page, `${device}-14-legends-chart`)
+      await card.locator('[data-legend-draw]').click()
+      await page.waitForTimeout(500)
+      assert.notEqual(await look(), shown)
+      await card.locator('[data-legend-draw="off"]').click()
+      await card.locator('[data-legend-past]').click()
+      assert.match(await card.innerText(), /LONG [\d,]+ to [\d,]+/)
+      await card.scrollIntoViewIfNeeded()
+      await shot(page, `${device}-15-legends`)
+      await fits(page)
+      if (phone) await page.locator('[data-workspace="prime"] [data-tab="tests"]').click()
+      const table = page.locator('[data-legend-results]')
+      assert.equal((await table.innerText()).match(/(Passed|Failed)$/gm)?.length ?? 0, 11)
+      await table.scrollIntoViewIfNeeded()
+      await shot(page, `${device}-16-legend-results`)
+      await fits(page)
+      if (phone) { await page.locator('[data-workspace="prime"] [data-tab="chart"]').click(); await page.locator('[data-workspace="prime"] [data-market-button]').click(); await page.locator('[data-workspace="prime"] [data-market-list] [data-market="ETH"]').click() } else await page.locator('[data-workspace="prime"] header [data-market="ETH"]').click()
+      await page.waitForFunction(() => !document.querySelector('[data-legends]'), null, { timeout: 5000 })
+      assert.deepEqual(errors, [])
+      await context.close()
+    }),
+    check(t('with the best setup only, PRIME plans and the other strategies send no alert'), async () => {
+      const { context, page, errors } = await start('2026-12-30T23:59:30Z')
+      await page.locator('[data-trades][data-read="2"]').waitFor({ timeout: 40_000 })
+      await page.waitForTimeout(95_000)
+      assert.deepEqual(await page.evaluate(() => window.sent), [])
+      assert.deepEqual(errors, [])
+      await context.close()
+    }),
+    check(t('a top trader trade that opens while the app is open sends one alert'), async () => {
+      const { context, page, errors } = await start('2026-12-30T23:59:30Z', true)
+      assert.equal(await page.evaluate(() => window.sent.filter(([x]) => x.startsWith('Top trader')).length), 0)
+      await page.waitForFunction(() => window.sent.some(([x]) => x.startsWith('Top trader BTC LONG')), null, { timeout: 110_000, polling: 500 })
+      const sent = (await page.evaluate(() => window.sent)).filter(([x]) => x === 'Top trader BTC LONG (paper)')
+      assert.equal(sent.length, 1)
+      assert.match(sent[0][1], /Trend ensemble: entry [\d,]+, exit now at [\d,]+\. Paper only/)
+      assert.deepEqual(errors, [])
+      await context.close()
+    }),
+  ])
+}
+
 ;(async () => {
   const dist = path.join(__dirname, '..', 'dist')
   const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.webmanifest': 'application/manifest+json' }
@@ -719,7 +820,7 @@ async function runTrades(browser, device) {
     const only = process.env.ONLY
     const want = (part) => !only || only === part
     if (only === 'trades' && !process.env.PRIME_DATA) throw new Error('ONLY=trades needs PRIME_DATA')
-    await Promise.all(['iPhone', 'Desktop'].flatMap((d) => [...(want('main') ? [run(browser, d)] : []), ...(want('layout') ? [runLayout(browser, d)] : []), ...(want('trades') && process.env.PRIME_DATA ? [runTrades(browser, d)] : [])]))
+    await Promise.all(['iPhone', 'Desktop'].flatMap((d) => [...(want('main') ? [run(browser, d)] : []), ...(want('layout') ? [runLayout(browser, d)] : []), ...(want('trades') && process.env.PRIME_DATA ? [runTrades(browser, d)] : []), ...(want('legends') && process.env.PRIME_DATA ? [runLegends(browser, d)] : [])]))
   } finally {
     await browser.close()
     server.close()
