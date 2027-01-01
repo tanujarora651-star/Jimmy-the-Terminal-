@@ -689,6 +689,16 @@ async function runTrades(browser, device) {
       const [from, to] = (await page.locator('[data-workspace="prime"] [data-chart-pane]').getAttribute('data-logical-range')).split(':').map(Number)
       assert.ok(to - from > 170 && to < 182, `${from} ${to}`)
       await shot(page, `${device}-13-zoomed-out`)
+      // The black box has a strip of its own, and its switch takes both the strip and the drawing away.
+      const strip = page.locator('[data-black-boxes]')
+      assert.match(await strip.innerText(), /Black box[\s\S]*(BUY|SELL) [\d,.]+ to [\d,.]+[\s\S]*(wait for tap|15m close|confirmed|trade open|target 1)/)
+      const drawn = await look()
+      if (!(await page.locator('[data-indicator-sheet]').count())) await page.locator('[data-sheet="indicators"]').click()
+      await page.locator('[data-indicator-sheet] [data-indicator="blackbox"]').click()
+      await page.waitForTimeout(500)
+      assert.equal(await strip.count(), 0)
+      assert.notEqual(await look(), drawn)
+      await page.locator('[data-indicator-sheet] [data-indicator="blackbox"]').click()
       // Another plan can be put on the chart.
       const other = card.locator('[data-trade-market="BTC"]').last()
       const words = (await other.innerText()).split('\n').at(-1).trim()

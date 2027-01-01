@@ -209,6 +209,8 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
         ctx.fill()
       }
 
+      // PRIME's boxes get their label first and are painted last, so that no other zone covers them.
+      const late: (() => void)[] = []
       if (flags.blackbox) {
         this.owner.hits = []
         const edgeX = flags.plan ? Math.min(width, (xOf(last.time) ?? width) + 14 * hpr) : width
@@ -219,6 +221,39 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
           if (y1 == null || y2 == null) continue
           const color = box.state === 'BUY' ? '#00F5A0' : '#FF3B6B'
           const picked = this.owner.pickedBox === box.id
+          if (box.status) {
+            const from = Math.max(0, xOf(box.from) ?? 0)
+            const tall = Math.max(8 * vpr, y2 - y1)
+            const [low, high] = [(TOOLBAR_PX + 12) * vpr, height - 52 * vpr]
+            const middle = y1 + tall / 2
+            const number = (n: number) => n.toLocaleString('en-US', n >= 1000 ? { maximumFractionDigits: 0 } : { maximumSignificantDigits: 5 })
+            // Out of sight, or too close to the edge for any label, it is pointed at with its prices.
+            let labelY = Math.min(high, Math.max(low, middle))
+            // Two boxes close together: the second label goes below the first instead of being dropped.
+            while (placedAt.some((p) => Math.abs(p.y - labelY) < 17 * vpr) && labelY + 18 * vpr <= high) labelY += 18 * vpr
+            const off = y1 + tall < low ? '↑' : y1 > high ? '↓' : ''
+            pill(off ? `BLACK BOX ${box.state} ${number(box.bottom)}–${number(box.top)} ${off}` : `BLACK BOX ${box.state} · ${box.status.split(',')[0]}`, 8 * hpr, labelY, '#FFFFFF')
+            this.owner.hits.push({ id: box.id, left: from / hpr, right: width / hpr, top: y1 / vpr, bottom: (y1 + tall) / vpr })
+            late.push(() => {
+              // See-through enough that the candles reacting inside it can be read.
+              ctx.fillStyle = 'rgba(0,0,0,0.62)'
+              ctx.fillRect(from, y1, width - from, tall)
+              ctx.strokeStyle = '#FFFFFF'
+              ctx.lineWidth = (picked ? 3.5 : 2) * hpr
+              ctx.strokeRect(from, y1, width - from, tall)
+              // The edge that price reaches first carries the side's colour.
+              ctx.fillStyle = color
+              ctx.fillRect(from, (box.state === 'BUY' ? y1 : y1 + tall) - 2 * vpr, width - from, 4 * vpr)
+              const tapX = box.tapTime == null ? null : xOf(box.tapTime)
+              if (tapX == null) return
+              ctx.beginPath()
+              ctx.arc(tapX, box.state === 'BUY' ? y1 : y1 + tall, 6 * hpr, 0, Math.PI * 2)
+              ctx.fill()
+              ctx.strokeStyle = '#FFFFFF'
+              ctx.stroke()
+            })
+            continue
+          }
           for (const zone of box.zones) {
             const zt = yOf(zone.top)
             const zb = yOf(zone.bottom)
@@ -257,6 +292,8 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
       if (flags.each?.plans) {
         for (const p of model.plans ?? []) {
           const [fill, stroke] = p.side === 'bull' ? ['rgba(0,245,160,0.04)', '#00F5A0'] : ['rgba(255,59,107,0.04)', '#FF3B6B']
+          // The black box already stands for its own plan.
+          if (!p.open && flags.blackbox && model.boxes.some((b) => b.status && (b.state === 'BUY') === (p.side === 'bull') && b.top === p.top && b.bottom === p.bottom)) continue
           if (p.open) ray(p.top, stroke, p.label, [8, 4])
           else band(p.top, p.bottom, p.time, fill, stroke, p.label)
         }
@@ -288,6 +325,7 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
           )
         }
       }
+      for (const paint of late) paint()
       if (flags.each) {
         const own = (volume: boolean, limit: number) => nearest(model.levels.filter((row) => Boolean(row.volume) === volume), (row) => row.price, price, limit)
         for (const lvl of [...(flags.levels ? own(false, 4) : []), ...(flags.each.dayprofile ? own(true, 3) : [])]) ray(lvl.price, '#FFB800', `${lvl.label} ${px(lvl.price, 1)}`, [5, 4])
