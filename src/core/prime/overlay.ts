@@ -28,7 +28,11 @@ export function primeOverlay(v: PrimeView, candles: Candle[], tf: number, trigge
   const fresh = (touches: number) => (touches ? 'tested' : 'fresh')
   const line = (kind: 'high' | 'low') => {
     const [a, b] = v.pivots.filter((p) => p.kind === kind).slice(-2)
-    return a && b && at(a.time) < at(b.time) ? [{ t1: at(a.time), p1: a.price, t2: at(b.time), p2: b.price, kind: kind === 'high' ? 'resistance' as const : 'support' as const }] : []
+    if (!a || !b || at(b.time) <= first || at(a.time) >= at(b.time)) return []
+    // When it begins before the chart does, it enters at the price it has there, so that its slope stays true.
+    const t1 = at(a.time)
+    const p1 = a.time < first ? b.price - ((b.price - a.price) * (at(b.time) - first)) / (at(b.time) - a.time) : a.price
+    return [{ t1, p1, t2: at(b.time), p2: b.price, kind: kind === 'high' ? 'resistance' as const : 'support' as const }]
   }
   // The line follows falling highs, or else rising lows. The other one is moved to the furthest wick since it began.
   const channel = () => {
@@ -73,10 +77,11 @@ export function primeOverlay(v: PrimeView, candles: Candle[], tf: number, trigge
     channel: channel(),
     plans: plans(),
     pattern: null,
-    structure: v.breaks.map((b) => ({ kind: b.kind, time: at(b.known - 1), price: b.price, side: b.side > 0 ? 'bull' : 'bear' })),
+    // Marks of older candles keep their own time, so they are not put on the first candle of the chart.
+    structure: v.breaks.map((b) => ({ kind: b.kind, time: Math.min(last, bucketOf(b.known - 1, tf)), price: b.price, side: b.side > 0 ? 'bull' : 'bear' })),
     liquidity: [
       ...pools.map((p) => ({ kind: p.kind === 'high' ? 'EQH' as const : 'EQL' as const, time: at(p.time), price: p.price, label: `${p.label} stops?` })),
-      ...v.pools.filter((p) => p.breached != null && p.used != null).map((p) => ({ kind: 'SWEEP' as const, time: at(p.used! - 1), price: p.price, label: `${p.label} swept` })),
+      ...v.pools.filter((p) => p.breached != null && p.used != null).map((p) => ({ kind: 'SWEEP' as const, time: Math.min(last, bucketOf(p.used! - 1, tf)), price: p.price, label: `${p.label} swept` })),
     ],
     ema: [9, 20].map((period) => ({ period, values: ema(closes, period) })),
     vwap,

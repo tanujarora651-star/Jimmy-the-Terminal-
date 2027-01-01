@@ -85,7 +85,7 @@ export function PrimeCard({ sym, view, trigger, paused, now, replay, mark }: { s
     ['Zone', `${price(p.idea.bottom)}–${price(p.idea.top)}`],
     ...(p.signal ? [[`Entry, ${when(p.trade?.opened ?? p.signal.decided)}`, price(level.entry)]] : [[p.needs ? `Needs a 15m close ${p.idea.side > 0 ? 'above' : 'below'}` : 'First price has to reach', price(p.needs ?? (p.idea.side > 0 ? p.idea.top : p.idea.bottom))]]) as [string, string][],
     [p.signal ? 'Stop' : 'Stop, if confirmed now', price(p.trade?.stop ?? level.stop)],
-    ['Target 1 (half)', price(level.tp1)],
+    [p.stage === 'TP1' ? 'Target 1 (half), done' : 'Target 1 (half)', price(level.tp1)],
     ['Target 2 (rest)', price(level.tp2)],
     ...(p.draft ? [['Reward for 1 risked, after costs', p.draft.net.toFixed(2)]] : []) as [string, string][],
     ...(p.expires ? [[p.stage === 'TAPPED' ? 'Confirmation runs out in' : 'Plan runs out in', left(p.expires, now)]] : []) as [string, string][],

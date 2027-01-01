@@ -47,7 +47,7 @@ export function TradesCard({ scans, sym, method, quotes, alerts, onAlerts, onPic
         {s ? (
           <>
             <span className={`num mt-1 block text-[11px] ${MUTED}`}>Entry {price(t?.entry ?? s.ref)} · Stop {price(kind === 'open' && t ? t.stop : s.stop)}</span>
-            <span className={`num block text-[11px] ${MUTED}`}>Targets {price(s.tp1)}, {price(s.tp2)}</span>
+            <span className={`num block text-[11px] ${MUTED}`}>{kind === 'open' && plan.stage === 'TP1' ? `Target 1 done, target 2 ${price(s.tp2)}` : `Targets ${price(s.tp1)}, ${price(s.tp2)}`}</span>
             <span className={`num block text-[11px] ${MUTED}`}>{kind === 'closed' ? `Closed ${when(t!.closed!)}` : t ? `Activated ${when(t.opened)}` : 'Activated now, filling at about this price'}</span>
           </>
         ) : <span className={`num mt-1 block text-[11px] ${MUTED}`}>{kind === 'zone' ? `Needs a 15m close ${plan.idea.side > 0 ? 'above' : 'below'} ${price(plan.needs!)}` : `If price comes to ${price(plan.idea.bottom)}–${price(plan.idea.top)}`}</span>}

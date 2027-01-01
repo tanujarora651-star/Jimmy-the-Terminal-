@@ -43,9 +43,11 @@ function planOf(p: PlanView | null, price: number | undefined): PlanSpec | null 
   const level = p?.signal ? { entry: p.trade?.entry ?? p.signal.ref, stop: p.trade?.stop ?? p.signal.stop, tp1: p.signal.tp1, tp2: p.signal.tp2 } : p?.draft
   if (!p || !level || !price) return null
   const long = p.idea.side > 0
+  const half = p.stage === 'TP1'
   return {
+    always: true, half,
     side: long ? 'LONG' : 'SHORT', // Before the tap the entry is the zone. Afterwards it is one price outside it, and the risk runs from there.
-    zone: p.stage === 'WATCHING' || p.stage === 'CREATED' ? [p.idea.bottom, p.idea.top] : [level.entry, level.entry], entry: level.entry, stop: level.stop, target: level.tp1, target2: level.tp2, price, mode: isOpen(p) ? 'HOLD' : 'PLAN',
+    zone: p.stage === 'WATCHING' || p.stage === 'CREATED' ? [p.idea.bottom, p.idea.top] : [level.entry, level.entry], entry: level.entry, stop: level.stop, target: half ? level.tp2 : level.tp1, target2: half ? undefined : level.tp2, price, mode: isOpen(p) ? 'HOLD' : 'PLAN',
     note: p.needs ? `if 15m closes ${long ? 'above' : 'below'}` : 'after tap and close,',
   }
 }
@@ -257,7 +259,7 @@ export default function PrimeTerminal() {
     </section>
   )
   const call = <PrimeCard sym={sym} view={single} trigger={trigger} paused={paused} now={until ?? now} replay={until != null} mark={snap?.last} />
-  const trades = <TradesCard scans={scans} sym={sym} method={show} quotes={one.quotes} alerts={alerts} onAlerts={(on) => void switchAlerts(on).then(setAlerts)} onPick={(id, p) => { if (id !== sym) pickMarket(id); setPicked(p.key); change((s) => ({ ...s, trigger: p.trigger })); window.scrollTo({ top: 0, behavior: 'smooth' }) }} />
+  const trades = <TradesCard scans={scans} sym={sym} method={show} quotes={one.quotes} alerts={alerts} onAlerts={(on) => void switchAlerts(on).then(setAlerts)} onPick={(id, p) => { if (id !== sym) pickMarket(id); setPicked(p.key); setMoved((n) => n + 1); change((s) => ({ ...s, trigger: p.trigger })); window.scrollTo({ top: 0, behavior: 'smooth' }) }} />
   const evidence = <EvidenceCard view={single} trigger={trigger} />
   const trigs = <><MethodPick method={show} onPick={(m) => { setPicked(''); change((s) => ({ ...s, show: m })) }} />{all ? null : <TriggerPick trigger={trigger} onPick={(t) => change((s) => ({ ...s, trigger: t }))} />}</>
   const plans = <PlansCard sym={sym} view={view} trigger={both} now={until ?? now} main={focus} onPick={all ? (p) => { setPicked(p.key); change((s) => ({ ...s, tab: 'chart' })); window.scrollTo({ top: 0, behavior: 'smooth' }) } : undefined} />

@@ -21,6 +21,10 @@ export interface PlanSpec {
   mode: 'ENTER' | 'HOLD' | 'PLAN'
   /** For a plan, what has to happen first, in a few words. */
   note: string
+  /** Draw it over the candles when there is no free space beside the last one. Without this it is left out there. */
+  always?: boolean
+  /** Half was sold at the first target, so `target` is the second one. */
+  half?: boolean
 }
 
 class PlanRenderer implements IPrimitivePaneRenderer {
@@ -45,9 +49,11 @@ class PlanRenderer implements IPrimitivePaneRenderer {
       const lastX = chart.timeScale().logicalToCoordinate(lastIndex as never)
       if (lastX == null) return
       // The plan belongs to the future, so it is drawn to the right of the last candle.
-      const left = lastX * hpr + 6 * hpr
-      const room = width - left
-      if (room < 60 * hpr) return
+      const free = width - lastX * hpr - 6 * hpr
+      const over = free < 60 * hpr
+      if (over && !spec.always) return
+      const room = over ? Math.min(width, 150 * hpr) : free
+      const left = width - room
       const long = spec.side === 'LONG'
       const entering = spec.mode === 'ENTER'
       const planned = spec.mode === 'PLAN'
@@ -59,6 +65,7 @@ class PlanRenderer implements IPrimitivePaneRenderer {
       const goal = y(spec.target)
       const shown = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: n >= 1000 ? 0 : n >= 20 ? 2 : n >= 1 ? 3 : 5 })
       const band = (a: number, b: number, fill: string) => {
+        if (over) return
         ctx.fillStyle = fill
         ctx.fillRect(left, Math.min(a, b), room, Math.max(2 * vpr, Math.abs(a - b)))
       }
@@ -92,6 +99,7 @@ class PlanRenderer implements IPrimitivePaneRenderer {
       ctx.font = `600 ${Math.round(10 * vpr)}px Inter, sans-serif`
       ctx.textBaseline = 'middle'
       const used: number[] = []
+      const said: string[] = []
       const label = (text: string, at: number, color: string) => {
         const gap = 14 * vpr
         const spot = [0, gap, -gap, 2 * gap, -2 * gap]
@@ -107,15 +115,18 @@ class PlanRenderer implements IPrimitivePaneRenderer {
         ctx.fillRect(x, spot - 7 * vpr, w, 14 * vpr)
         ctx.fillStyle = color
         ctx.fillText(text, x + 4 * hpr, spot)
+        said.push(text)
       }
       const word = long ? 'BUY' : 'SELL'
       const at = entering ? zoneTop + h / 2 : y(spec.entry)
       const start = entering ? `${word} ZONE ${shown(spec.zone[0])}–${shown(spec.zone[1])}${far(at)}` : planned ? `PLAN ${word} · ${spec.note} ${shown(spec.entry)}${far(at)}` : `${word} FROM ${shown(spec.entry)}${far(at)}`
       label(start, edge(at), white)
-      label(`${planned ? 'PLANNED ' : ''}STOP ${shown(spec.stop)}${far(stop)}`, edge(stop), red)
-      label(`${planned ? 'PLANNED ' : ''}TARGET${spec.target2 ? ' 1' : ''} ${shown(spec.target)}${far(goal)}`, edge(goal), green)
+      label(`${planned ? 'PLANNED ' : ''}STOP ${shown(spec.stop)}${spec.mode === 'HOLD' && spec.half && spec.stop === spec.entry ? ' = ENTRY' : ''}${far(stop)}`, edge(stop), red)
+      label(`${planned ? 'PLANNED ' : ''}TARGET${spec.target2 ? ' 1' : spec.half ? ' 2' : ''} ${shown(spec.target)}${far(goal)}`, edge(goal), green)
       if (spec.target2) label(`${planned ? 'PLANNED ' : ''}TARGET 2 ${shown(spec.target2)}${far(y(spec.target2))}`, edge(y(spec.target2)), green)
       ctx.restore()
+      const pane = chart.chartElement().closest('[data-chart-pane]')
+      if (pane instanceof HTMLElement) pane.dataset.planLabels = said.join('|')
     })
   }
 }

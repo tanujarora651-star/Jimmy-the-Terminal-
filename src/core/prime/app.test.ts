@@ -260,3 +260,21 @@ test('with all rules shown there is a plan in focus whenever any rule has one, a
     }
   }
 })
+
+test('lines keep their slope and old marks keep their time when they begin before the chart does', () => {
+  let cut = 0
+  for (const v of passes.filter((_, i) => i % 5 === 0)) {
+    const end = rows.findIndex((c) => c.time + M15 > v.asOf)
+    const long = primeOverlay(v, rows.slice(end - 900, end), M15, 'safe')
+    const short = primeOverlay(v, rows.slice(end - 60, end), M15, 'safe')
+    const from = rows[end - 60]!.time
+    const slope = (t: (typeof long.trends)[number]) => (t.p2 - t.p1) / (t.t2 - t.t1)
+    for (const t of short.trends) {
+      const whole = long.trends.find((x) => x.kind === t.kind)!
+      assert.ok(Math.abs(slope(t) - slope(whole)) <= Math.abs(slope(whole)) * 1e-6 + 1e-12)
+      if (t.t1 > whole.t1) cut++
+    }
+    for (const b of v.breaks.filter((x) => x.known <= from)) assert.ok(short.structure.some((s) => s.price === b.price && s.time < from))
+  }
+  assert.ok(cut > 0)
+})

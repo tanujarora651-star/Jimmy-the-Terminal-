@@ -252,6 +252,8 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
           pill('BOX', left + 4 * hpr, y1 + h / 2, tapX != null ? color : '#FFFFFF')
         }
       }
+      // A zone that is nearly the same as a waiting plan is not painted over it again.
+      const planned = (top: number, bottom: number) => Boolean(flags.each?.plans && model.plans?.some((p) => !p.open && Math.min(top, p.top) - Math.max(bottom, p.bottom) > 0.7 * (top - bottom)))
       if (flags.each?.plans) {
         for (const p of model.plans ?? []) {
           const [fill, stroke] = p.side === 'bull' ? ['rgba(0,245,160,0.04)', '#00F5A0'] : ['rgba(255,59,107,0.04)', '#FF3B6B']
@@ -260,7 +262,7 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
         }
       }
       if (flags.each?.fib) {
-        for (const f of model.fibs ?? []) band(f.top, f.bottom, f.time, f.side === 'bull' ? 'rgba(0,245,160,0.10)' : 'rgba(255,59,107,0.10)', f.side === 'bull' ? '#00F5A0' : '#FF3B6B', f.label)
+        for (const f of model.fibs ?? []) if (!planned(f.top, f.bottom)) band(f.top, f.bottom, f.time, f.side === 'bull' ? 'rgba(0,245,160,0.10)' : 'rgba(255,59,107,0.10)', f.side === 'bull' ? '#00F5A0' : '#FF3B6B', f.label)
       }
       if (flags.each?.channel && model.channel) {
         const { t1, p1, t2, p2, offset } = model.channel
@@ -268,6 +270,7 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
       }
       if (flags.zones) {
         for (const z of nearest(model.zones, (row) => (row.top + row.bottom) / 2, price, 2)) {
+          if (planned(z.top, z.bottom)) continue
           const buy = z.kind === 'buy'
           band(z.top, z.bottom, z.time, buy ? 'rgba(0,245,160,0.12)' : 'rgba(255,59,107,0.12)', buy ? '#00F5A0' : '#FF3B6B', z.label)
         }

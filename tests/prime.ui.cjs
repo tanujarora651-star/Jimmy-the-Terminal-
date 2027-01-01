@@ -660,6 +660,7 @@ async function runTrades(browser, device) {
       await page.locator('[data-sheet="indicators"]').click()
       const plan = page.locator('[data-indicator-sheet] [data-indicator="plan"]')
       const look = () => page.locator('[data-workspace="prime"] [data-chart-pane]').evaluate((e) => [...e.querySelectorAll('canvas')].map((c) => c.toDataURL()).join())
+      const labels = () => page.locator('[data-workspace="prime"] [data-chart-pane]').evaluate((e) => e.dataset.planLabels ?? '')
       for (const id of ['1m', '5m', '15m', '1h', '4h', '1d']) {
         await page.locator(`[data-workspace="prime"] [data-tf="${id}"]`).first().click()
         await page.locator('[data-workspace="prime"] [data-chart-pane]').waitFor()
@@ -667,6 +668,7 @@ async function runTrades(browser, device) {
         await page.evaluate(() => window.scrollTo(0, 0))
         await page.locator('[data-workspace="prime"] [data-chart-pane]').scrollIntoViewIfNeeded()
         await shot(page, `${device}-12-plans-${id}`)
+        assert.match(await labels(), /^(PLAN )?(BUY|SELL).*STOP.*TARGET/, `no levels on ${id}`)
         const shown = await look()
         await plan.click()
         await page.waitForTimeout(400)
@@ -674,6 +676,18 @@ async function runTrades(browser, device) {
         await plan.click()
         await page.waitForTimeout(200)
       }
+      // Zoomed out until no space is left beside the last candle, the levels are still there.
+      await page.evaluate(() => {
+        const s = JSON.parse(localStorage.getItem('jimmy.layout.prime'))
+        Object.assign(s.charts.BTC, { tf: '5m', views: { '5m': { bars: 180, right: 0 } } })
+        window.addEventListener('pagehide', () => localStorage.setItem('jimmy.layout.prime', JSON.stringify(s)))
+      })
+      await page.reload()
+      await page.locator('[data-trades][data-read="2"]').waitFor({ timeout: 40_000 })
+      await page.waitForFunction(() => /(BUY|SELL).*STOP.*TARGET/.test(document.querySelector('[data-workspace="prime"] [data-chart-pane]')?.dataset.planLabels ?? ''), null, { timeout: 8000 })
+      const [from, to] = (await page.locator('[data-workspace="prime"] [data-chart-pane]').getAttribute('data-logical-range')).split(':').map(Number)
+      assert.ok(to - from > 170 && to < 182, `${from} ${to}`)
+      await shot(page, `${device}-13-zoomed-out`)
       // Another plan can be put on the chart.
       const other = card.locator('[data-trade-market="BTC"]').last()
       const words = (await other.innerText()).split('\n').at(-1).trim()
