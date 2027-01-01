@@ -31,3 +31,19 @@ Coinbase BTC-USD, daily, 20 July 2015 to 31 December 2026, after 0.05% fee and 0
 - On the same days in random order with the drift removed, the Turtle rules lose 0.2R to 0.3R a trade, as they should. No profit comes from the test itself.
 - The app's engine (`src/core/legends.ts`) is separate code in another language. Every trade of the three strategies is the same over all 4,183 days. A part of that is repeated in the unit tests with `fixture.json`.
 - After a first look at the numbers, one flaw was corrected: the skip rule could use something learned later the same day. The results hardly moved (126 trades in place of 127, +0.93R in place of +0.92R).
+
+## Second round: fewer trades that win more often
+
+Rules and marks: [PREREGISTRATION-2.md](PREREGISTRATION-2.md), committed first. Numbers: [results-2.json](results-2.json), from `variants.py`.
+
+| Variant | Trades a year | Won | Average | 95% range | 2023 to 2026 | Perpetual, 2020 to 2026 | Result |
+|---|---|---|---|---|---|---|---|
+| Turtle 20, trend | 8.4 | 46% | +0.95R | +0.44 to +1.54 | +0.78R | +0.70R, 43% won | pass |
+| **Turtle 20, trend, half at +1R** | 8.6 | **53%** | +0.47R | +0.15 to +0.83 | +0.44R (−0.06 to +1.04) | +0.38R, 48% won | **pass** |
+| Turtle 55, trend | 6.2 | 41% | +1.88R | +0.36 to +4.45 | +0.88R | +2.16R, 50% won | pass |
+| Turtle 55, trend, half at +1R | 6.4 | 51% | +0.86R | +0.05 to +2.13 | +0.50R | +1.10R, 57% won | fail: p after correction |
+
+- The app follows the bold one by default, because it is the only one that both passed and won more than half, as the owner asked.
+- **That is a choice for comfort, not for profit.** By the rule written beforehand the strongest is the ensemble, which has about 67 part-trades a year. Banking half wins more often but cuts the average trade from +0.95R to +0.47R.
+- On the perpetual it won 48%, a little under half. Since 2023 its range includes a loss.
+- It is a second look at the same prices, so weaker evidence than the first round.

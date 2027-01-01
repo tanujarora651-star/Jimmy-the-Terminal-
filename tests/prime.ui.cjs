@@ -616,6 +616,7 @@ async function runTrades(browser, device) {
     await standIn(context, Date.parse(time))
     await context.addInitScript(() => {
       localStorage.setItem('jimmy.place', 'prime')
+      localStorage.setItem('jimmy.prime.follow', 'all')
       window.sent = []
       window.Notification = class { static permission = 'default'; static async requestPermission() { return (window.Notification.permission = 'granted') } constructor(title, o) { window.sent.push([title, o.body]) } }
     })
@@ -722,9 +723,10 @@ async function runTrades(browser, device) {
 async function runLegends(browser, device) {
   const phone = device === 'iPhone'
   const t = (name) => `${device}: ${name}`
-  const start = async (time) => {
+  const start = async (time, follow) => {
     const context = await browser.newContext({ ...(phone ? devices['iPhone 12'] : { viewport: { width: 1440, height: 900 } }), serviceWorkers: 'block' })
     await standIn(context, Date.parse(time))
+    if (follow) await context.addInitScript(() => localStorage.setItem('jimmy.prime.follow', 'all'))
     await context.addInitScript(() => {
       localStorage.setItem('jimmy.place', 'prime')
       localStorage.setItem('jimmy.prime.alerts', '1')
@@ -740,12 +742,20 @@ async function runLegends(browser, device) {
     return { context, page, errors, card }
   }
   await Promise.all([
-    check(t('the three top trader strategies show their trade or their waiting orders, and draw them on the chart'), async () => {
+    check(t('the top trader strategies show their trade or their waiting orders, and draw them on the chart'), async () => {
       const { context, page, errors, card } = await start('2026-12-15T20:07:00Z')
       const rows = card.locator('[data-legend-row]')
-      assert.equal(await rows.count(), 3)
+      // One setup is the usual setting, and the others are one tap away.
+      assert.equal(await rows.count(), 1)
+      const best = await rows.innerText()
+      assert.match(best, /Best setup[\s\S]*SHORT[\s\S]*Entry [\d,]+[\s\S]*Exit if price reaches [\d,]+[\s\S]*Half was banked at \+1R[\s\S]*position is \d+\.\d% of your capital/)
+      assert.match(await card.innerText(), /about 9 trades a year, 53% won/)
+      await card.scrollIntoViewIfNeeded()
+      await shot(page, `${device}-14-best-setup`)
+      await card.locator('[data-follow="all"]').click()
+      assert.equal(await rows.count(), 4)
       for (const text of await rows.allInnerTexts()) assert.match(text, /(LONG|SHORT)[\s\S]*ntry [\d,]+[\s\S]*Exit|WAITING[\s\S]*(BUY above [\d,]+[\s\S]*SELL below [\d,]+|Buys when|tomorrow)/)
-      assert.match(await card.innerText(), /PAPER ONLY[\s\S]*lose more often than they win/)
+      assert.match(await card.innerText(), /PAPER ONLY[\s\S]*Three of them lose more often than they win/)
       // Both Turtle systems were short since October and November.
       assert.equal(await card.locator('[data-legend-row^="turtle"][data-state="SHORT"]').count(), 2)
       await page.waitForFunction(() => { const e = document.querySelector('[data-prime-call]'); return e && !e.textContent.includes('LOADING') }, null, { timeout: 40_000 })
@@ -765,7 +775,7 @@ async function runLegends(browser, device) {
       await fits(page)
       if (phone) await page.locator('[data-workspace="prime"] [data-tab="tests"]').click()
       const table = page.locator('[data-legend-results]')
-      assert.equal((await table.innerText()).match(/(Passed|Failed)$/gm)?.length ?? 0, 7)
+      assert.equal((await table.innerText()).match(/(Passed|Failed)$/gm)?.length ?? 0, 11)
       await table.scrollIntoViewIfNeeded()
       await shot(page, `${device}-16-legend-results`)
       await fits(page)
@@ -774,8 +784,16 @@ async function runLegends(browser, device) {
       assert.deepEqual(errors, [])
       await context.close()
     }),
-    check(t('a top trader trade that opens while the app is open sends one alert'), async () => {
+    check(t('with the best setup only, PRIME plans and the other strategies send no alert'), async () => {
       const { context, page, errors } = await start('2026-12-30T23:59:30Z')
+      await page.locator('[data-trades][data-read="2"]').waitFor({ timeout: 40_000 })
+      await page.waitForTimeout(95_000)
+      assert.deepEqual(await page.evaluate(() => window.sent), [])
+      assert.deepEqual(errors, [])
+      await context.close()
+    }),
+    check(t('a top trader trade that opens while the app is open sends one alert'), async () => {
+      const { context, page, errors } = await start('2026-12-30T23:59:30Z', true)
       assert.equal(await page.evaluate(() => window.sent.filter(([x]) => x.startsWith('Top trader')).length), 0)
       await page.waitForFunction(() => window.sent.some(([x]) => x.startsWith('Top trader BTC LONG')), null, { timeout: 110_000, polling: 500 })
       const sent = (await page.evaluate(() => window.sent)).filter(([x]) => x === 'Top trader BTC LONG (paper)')

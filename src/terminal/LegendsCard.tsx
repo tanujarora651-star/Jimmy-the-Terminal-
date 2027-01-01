@@ -13,6 +13,10 @@ const usd = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: 0 
 const day = (t: number) => when(t).split(',')[0]
 type Id = keyof typeof results
 const FROM: Record<Id, [string, string]> = {
+  steady: [LEGEND_NAME.steady, 'Turtle System 1, only with the 200-day trend, half banked at +1R'],
+  turtle20trend: ['Turtles, 20 days, with the trend', 'The same without banking half'],
+  turtle55trend: ['Turtles, 55 days, with the trend', 'Turtle System 2, only with the 200-day trend'],
+  turtle55half: ['Turtles, 55 days, trend and half', 'The same, half banked at +1R'],
   turtle20: [LEGEND_NAME.turtle20, 'Richard Dennis’s Turtle traders, System 1'],
   turtle55: [LEGEND_NAME.turtle55, 'Richard Dennis’s Turtle traders, System 2'],
   ensemble: [LEGEND_NAME.ensemble, 'Donchian channels, published by Zarattini, Pagani and Barbon'],
@@ -31,19 +35,21 @@ export function legendLines(states: LegendState[]): NonNullable<OverlayModel['pl
     out.set(key, { side: side > 0 ? 'bull' : 'bear', top: price, bottom: price, time: 0, open: true, label: old ? `${old.label} + ${text}` : text })
   }
   for (const s of states) {
-    const name = s.id === 'turtle20' ? 'Turtle 20' : s.id === 'turtle55' ? 'Turtle 55' : 'Ensemble'
+    const name = s.id === 'steady' ? 'Best setup' : s.id === 'turtle20' ? 'Turtle 20' : s.id === 'turtle55' ? 'Turtle 55' : 'Ensemble'
     const t = sumUp(s)
     if (t) {
       add(t.side, t.entry, `${name} ${t.side > 0 ? 'LONG' : 'SHORT'} from ${usd(t.entry)}`)
       add(-t.side, t.side > 0 ? t.exits[1] : t.exits[0], `${name} ${t.n > 1 ? 'first exit' : 'exit'} ${usd(t.side > 0 ? t.exits[1] : t.exits[0])}`)
     }
+    for (const x of s.open) if (x.target) add(x.side, x.target, `${name} bank half ${usd(x.target)}`)
     for (const o of s.orders) add(o.side, o.price, `${name} ${o.side > 0 ? 'BUY above' : 'SELL below'} ${usd(o.price)}`)
   }
   return [...out.values()]
 }
 
-export function LegendsCard({ states, error, few, drawn, onDraw }: { states: LegendState[] | null; error: string; few: boolean; drawn: boolean; onDraw: (on: boolean) => void }) {
+export function LegendsCard({ states: every, error, few, all, onAll, drawn, onDraw }: { all: boolean; onAll: (all: boolean) => void; states: LegendState[] | null; error: string; few: boolean; drawn: boolean; onDraw: (on: boolean) => void }) {
   const [past, setPast] = useState(false)
+  const states = every?.filter((s) => all || s.id === 'steady')
   const closed = (states ?? []).flatMap((s) => s.closed.map((t) => ({ ...t, id: s.id }))).filter((t) => t.closed! > Date.now() - 180 * 86_400_000).sort((a, b) => b.closed! - a.closed!)
   return (
     <section data-legends={states ? 'ready' : ''} className={card}>
@@ -51,7 +57,9 @@ export function LegendsCard({ states, error, few, drawn, onDraw }: { states: Leg
         <h3 className="text-sm font-semibold">Top trader strategies · BTC</h3>
         <span className="rounded-md bg-[#FFB800]/15 px-2 py-1 text-[10px] font-semibold text-[#FFB800]">PAPER ONLY</span>
       </div>
-      <p className={`mt-1 ${MUTED}`}>Famous published trend rules on daily candles. They passed their Bitcoin test, yet lose more often than they win.</p>
+      <p className={`mt-1 ${MUTED}`}>{all ? 'Four trend rules on daily candles that passed their Bitcoin test. Three of them lose more often than they win.' : `One setup to follow: about ${Math.round(results.steady.perYear)} trades a year, ${Math.round(results.steady.won * 100)}% won in the test. Weeks can pass without a trade.`}</p>
+      <div className="mt-2 grid grid-cols-2 gap-1">{([[false, 'Best setup only'], [true, 'All four']] as const).map(([v, name]) => <button key={name} data-follow={v ? 'all' : 'one'} aria-pressed={all === v} onClick={() => onAll(v)} className={`h-10 rounded-xl font-semibold ${all === v ? 'bg-[#F3F6FA] text-[#05070D]' : 'bg-[#101826] text-[#8A94A6]'}`}>{name}</button>)}</div>
+      <p className={`mt-1 text-[11px] ${MUTED}`}>{all ? 'You get alerts for these four and for all PRIME plans.' : 'Only this setup sends you alerts. PRIME plans stay in their list without alerts.'}</p>
       {error && !states ? <p className="mt-2 text-[#FFB800]">{error}</p> : few ? <p className="mt-2 text-[#FFB800]">These need 500 daily candles without a gap. This price source gave fewer.</p> : !states ? <p className={`mt-2 ${MUTED}`}>Reading daily candles…</p> : null}
       <div className="mt-2 space-y-1">
         {states?.map((s) => {
@@ -68,11 +76,13 @@ export function LegendsCard({ states, error, few, drawn, onDraw }: { states: Leg
                 <>
                   <div className="num mt-1 flex justify-between gap-2"><span>{t.n > 1 ? 'Average entry' : 'Entry'} {usd(t.entry)}</span><span className={resultTone(t.r)}>{signedR(t.r)}</span></div>
                   <div className="num mt-0.5">{s.id === 'ensemble' ? `Exits after a daily close below ${t.exits[0] === t.exits[1] ? usd(t.exits[0]) : `${usd(t.exits[1])} (first) to ${usd(t.exits[0])} (last)`}` : `Exit if price reaches ${usd(t.exits[0])}`}</div>
-                  <div className={`mt-0.5 ${MUTED}`}>Open since {day(t.since)}. No fixed target: the exit follows the price.</div>
+                  <div className={`mt-0.5 ${MUTED}`}>Open since {day(t.since)}. {s.id === 'steady' ? (s.open[0]!.target ? `Bank half at ${usd(s.open[0]!.target)}. ` : 'Half was banked at +1R. ') : ''}The exit follows the price.</div>
+                  {s.id === 'steady' ? <div className="mt-0.5">To risk 0.5%, the position is {((0.5 * s.open[0]!.entry) / Math.abs(s.open[0]!.entry - s.open[0]!.stop)).toFixed(1)}% of your capital.</div> : null}
                 </>
               ) : s.orders.length ? (
                 <div className="num mt-1 flex flex-wrap gap-x-4">{s.orders.map((o) => <span key={o.side} className={o.side > 0 ? 'text-[#00F5A0]' : 'text-[#FF3B6B]'}>{o.side > 0 ? 'BUY above' : 'SELL below'} {usd(o.price)}</span>)}</div>
               ) : <div className={`mt-1 ${MUTED}`}>{s.id === 'ensemble' ? 'Buys when a day closes at a new high of 5 to 360 days.' : 'A trade closed today. New orders start tomorrow.'}</div>}
+              {!t && s.id === 'steady' && s.orders.length ? <div className={`mt-0.5 ${MUTED}`}>Bitcoin is {s.orders[0]!.side > 0 ? 'above' : 'below'} its 200-day average, so only {s.orders[0]!.side > 0 ? 'buys' : 'sells'} are taken.</div> : null}
               <div className={`mt-1 text-[11px] ${MUTED}`}>Test since 2015: {Math.round(r.won * 100)}% won, average {signedR(r.avg)}. Since 2023: {signedR(r.recent.avg)}. Up to {r.losingRun} losses in a row.</div>
             </div>
           )
@@ -103,7 +113,7 @@ export function LegendResults() {
   return (
     <section data-legend-results="1" className={card}>
       <h3 className="text-sm font-semibold">Top trader strategies on BTC</h3>
-      <p className={`mt-1 ${MUTED}`}>Seven published strategies with their own settings, daily candles from 2015 to 2026, after costs. Pass marks were written down first. Three passed.</p>
+      <p className={`mt-1 ${MUTED}`}>Seven published strategies with their own settings, and four variants made here with fewer trades. Daily candles from 2015 to 2026, after costs. Pass marks were written down first. {Object.values(results).filter((r) => r.passed).length} of {Object.keys(results).length} passed.</p>
       <div className="mt-2 space-y-1">
         {(Object.keys(FROM) as Id[]).map((id) => {
           const r = results[id]

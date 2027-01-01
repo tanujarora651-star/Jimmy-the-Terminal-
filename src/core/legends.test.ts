@@ -33,7 +33,7 @@ test('a trade does not change when later days arrive, and it was a waiting order
     const quiet: Day = { time: today.time, open: today.open, high: today.open, low: today.open, close: today.open }
     const waiting = legends([...days.slice(0, n), quiet])!
     const after = legends(days.slice(0, n + 1))!
-    for (const i of [0, 1]) {
+    for (const i of [0, 1, 2]) {
       const t = [...after[i]!.open, ...after[i]!.closed].find((x) => x.opened === today.time)
       if (!t || waiting[i]!.open.length) continue
       const order = waiting[i]!.orders.find((o) => o.side === t.side)!

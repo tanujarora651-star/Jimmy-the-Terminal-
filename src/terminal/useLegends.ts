@@ -5,10 +5,10 @@ import { fetchHistoricalKlines } from '../lib/market'
 type MarketKind = Parameters<typeof fetchHistoricalKlines>[2]
 
 const DAY = 86_400_000
-export const LEGEND_NAME: Record<LegendState['id'], string> = { turtle20: 'Turtles, 20 days', turtle55: 'Turtles, 55 days', ensemble: 'Trend ensemble' }
+export const LEGEND_NAME: Record<LegendState['id'], string> = { steady: 'Best setup: Turtles with the trend', turtle20: 'Turtles, 20 days', turtle55: 'Turtles, 55 days', ensemble: 'Trend ensemble' }
 
 /** The published trend strategies on Bitcoin's daily candles. `say` is called when a trade opens or closes while the app is open. */
-export function useLegends(kind: MarketKind | null, price: number | undefined, say: (title: string, text: string, id: string) => void) {
+export function useLegends(kind: MarketKind | null, price: number | undefined, all: boolean, say: (title: string, text: string, id: string) => void) {
   const [got, setGot] = useState<{ kind: MarketKind; days: Day[] } | null>(null)
   const [error, setError] = useState('')
   useEffect(() => {
@@ -38,19 +38,23 @@ export function useLegends(kind: MarketKind | null, price: number | undefined, s
   const before = useRef<{ kind: MarketKind; keys: Set<string> } | null>(null)
   useEffect(() => {
     if (!states || !kind) return
-    const all = states.flatMap((s) => [...s.open.map((t) => ({ s, t, key: `${s.id}:${t.part ?? ''}:${t.opened}` })), ...s.closed.map((t) => ({ s, t, key: `${s.id}:${t.part ?? ''}:${t.opened}:closed` }))])
+    // Everything is remembered, also what is not followed, so that a later change of mind does not announce old trades.
+    const seen = states.flatMap((s) => [...[...s.open, ...s.closed].filter((t) => t.half).map((t) => ({ s, t, key: `${s.id}:${t.part ?? ''}:${t.opened}:half` })), ...s.open.map((t) => ({ s, t, key: `${s.id}:${t.part ?? ''}:${t.opened}` })), ...s.closed.map((t) => ({ s, t, key: `${s.id}:${t.part ?? ''}:${t.opened}:closed` }))])
     const old = before.current
-    before.current = { kind, keys: new Set([...(old?.kind === kind ? old.keys : []), ...all.map((x) => x.key)]) }
+    before.current = { kind, keys: new Set([...(old?.kind === kind ? old.keys : []), ...seen.map((x) => x.key)]) }
     if (!old || old.kind !== kind) return
     // Several parts of the ensemble can change at the same open. They are told as one.
     const told = new Set<string>()
-    for (const { s, t, key } of all) {
-      const word = `${s.id}:${t.side}:${t.closed == null}`
+    for (const { s, t, key } of seen) {
+      if (!all && s.id !== 'steady') continue
+      const half = key.endsWith(':half')
+      const word = `${s.id}:${t.side}:${t.closed == null}:${half}`
       if (old.keys.has(key) || told.has(word)) continue
       told.add(word)
       const side = t.side > 0 ? 'LONG' : 'SHORT'
       const n = (x: number) => Math.round(x).toLocaleString('en-US')
-      if (t.closed == null) say(`Top trader BTC ${side} (paper)`, `${LEGEND_NAME[s.id]}: entry ${n(t.entry)}, exit now at ${n(s.open.find((o) => o.opened === t.opened && o.part === t.part)!.exit)}. Paper only.`, key)
+      if (half) say(`Top trader BTC ${side}: bank half (paper)`, `${LEGEND_NAME[s.id]}: +1R reached. From tomorrow the stop of the rest is ${n(t.entry)}. Paper only.`, key)
+      else if (t.closed == null) say(`Top trader BTC ${side} (paper)`, `${LEGEND_NAME[s.id]}: entry ${n(t.entry)}, exit now at ${n(s.open.find((o) => o.opened === t.opened && o.part === t.part)!.exit)}. Paper only.`, key)
       else say(`Top trader BTC ${side} closed (paper)`, `${LEGEND_NAME[s.id]}: ${t.r >= 0 ? '+' : '−'}${Math.abs(t.r).toFixed(2)}R. Paper only.`, key)
     }
   }, [states])

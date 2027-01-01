@@ -1,4 +1,92 @@
 {
+ "steady": {
+  "passed": true,
+  "trades": 94,
+  "won": 0.532,
+  "avg": 0.473,
+  "low": 0.15,
+  "high": 0.829,
+  "perYear": 8.6,
+  "losingRun": 5,
+  "buys": 0.731,
+  "sells": 0.075,
+  "recent": {
+   "trades": 34,
+   "avg": 0.443,
+   "low": -0.055,
+   "high": 1.043
+  },
+  "perp": {
+   "trades": 54,
+   "avg": 0.38
+  }
+ },
+ "turtle20trend": {
+  "passed": true,
+  "trades": 91,
+  "won": 0.462,
+  "avg": 0.948,
+  "low": 0.439,
+  "high": 1.541,
+  "perYear": 8.4,
+  "losingRun": 7,
+  "buys": 1.351,
+  "sells": 0.332,
+  "recent": {
+   "trades": 34,
+   "avg": 0.783,
+   "low": 0.03,
+   "high": 1.721
+  },
+  "perp": {
+   "trades": 54,
+   "avg": 0.704
+  }
+ },
+ "turtle55trend": {
+  "passed": true,
+  "trades": 66,
+  "won": 0.409,
+  "avg": 1.882,
+  "low": 0.365,
+  "high": 4.453,
+  "perYear": 6.2,
+  "losingRun": 4,
+  "buys": 3.43,
+  "sells": -0.093,
+  "recent": {
+   "trades": 25,
+   "avg": 0.875,
+   "low": 0.005,
+   "high": 1.914
+  },
+  "perp": {
+   "trades": 36,
+   "avg": 2.156
+  }
+ },
+ "turtle55half": {
+  "passed": false,
+  "trades": 68,
+  "won": 0.515,
+  "avg": 0.861,
+  "low": 0.054,
+  "high": 2.129,
+  "perYear": 6.4,
+  "losingRun": 4,
+  "buys": 1.664,
+  "sells": -0.157,
+  "recent": {
+   "trades": 25,
+   "avg": 0.5,
+   "low": -0.092,
+   "high": 1.182
+  },
+  "perp": {
+   "trades": 37,
+   "avg": 1.1
+  }
+ },
  "turtle20": {
   "passed": true,
   "trades": 126,
