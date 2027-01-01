@@ -37,3 +37,12 @@ Data: Binance perpetuals of BTC, ETH, SOL, BNB, XRP, 2020 (or listing) to 2026. 
 - Not an untouched holdout: these years were seen here before, and the choice of strategies and of these five coins, which survived, is made in hindsight. A pass is a reason to follow it on paper, not proof.
 - Gold, silver and oil perpetuals have about a year of data and cannot pass or fail.
 - Whatever the result, no strategy wins every trade. The share won is reported.
+
+## Change before any result: BTC only
+
+The owner wants this for BTC alone. Everything above about other coins is dropped. No result had been computed when this was written.
+
+- **Main series:** Coinbase BTC-USD daily from 2015-07-20 to 2026 (longest clean source reachable), with 0.05% fee and 0.02% slippage a fill, buys and sells. Inside a day only the daily candle is known, so the worse order counts.
+- **Check series:** Binance BTC perpetual 2020 to 2026, 1-minute order of events, real funding.
+- Marks 1, 2, 3, 4, 6, 7, 8 are judged on the main series, with at least 30 trades in place of 100, because daily rules on one market trade rarely. Marks 5 and 9 become: positive on the perpetual, and positive in the last four years (2023 to 2026) of the main series.
+- Also reported: share won, trades a year, longest losing run, open trade today.
