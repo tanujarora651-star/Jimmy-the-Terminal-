@@ -98,6 +98,11 @@ export class Planner {
     const edge = side > 0 ? idea.top : idea.bottom
     const far = side > 0 ? idea.bottom : idea.top
     if ((c.close - far) * side < 0) {
+      // It went straight through: that was a touch too, and a failed one.
+      if (p.tapped == null) {
+        p.tapped = end
+        p.atr = m.atr
+      }
       this.move(p, 'INVALIDATED', end, 'ZONE_BROKEN')
       return null
     }

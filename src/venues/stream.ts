@@ -35,14 +35,14 @@ export function futuresStreamUrls(symbol: string, tf: Timeframe): { market: stri
   }
 }
 
-interface ManagedSocket {
+export interface ManagedSocket {
   close: () => void
   reopenIfSilent: (now: number) => void
   wake: () => void
 }
 
 /** Keeps one socket open, rotating through urls and backing off after each drop. */
-function keepOpen(urls: string[], onMessage: (data: unknown) => void, subscribe?: string): ManagedSocket {
+export function keepOpen(urls: string[], onMessage: (data: unknown) => void, subscribe?: string): ManagedSocket {
   let ws: WebSocket | null = null
   let stopped = false
   let failures = 0
@@ -116,7 +116,7 @@ function keepOpen(urls: string[], onMessage: (data: unknown) => void, subscribe?
   }
 }
 
-function handleBinanceFrame(raw: unknown, tf: Timeframe, live: () => boolean, handlers: StreamHandlers, markLive: (eventTime: number) => void) {
+export function handleBinanceFrame(raw: unknown, tf: Timeframe, live: () => boolean, handlers: StreamHandlers, markLive: (eventTime: number) => void) {
   if (!live()) return
   const msg = raw as { data?: Record<string, unknown> } & Record<string, unknown>
   const data = (msg.data ?? msg) as Record<string, unknown>

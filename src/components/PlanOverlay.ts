@@ -14,6 +14,8 @@ export interface PlanSpec {
   entry: number
   stop: number
   target: number
+  /** A second target, when half is sold at the first. */
+  target2?: number
   price: number
   /** ENTER: open to enter now. HOLD: already running. PLAN: nothing has happened yet, so it is drawn faint and grey. */
   mode: 'ENTER' | 'HOLD' | 'PLAN'
@@ -83,6 +85,7 @@ class PlanRenderer implements IPrimitivePaneRenderer {
       }
       line(stop, red)
       line(goal, green)
+      if (spec.target2) line(y(spec.target2), green)
       if (!entering) line(y(spec.entry), white)
 
       ctx.setLineDash([])
@@ -110,7 +113,8 @@ class PlanRenderer implements IPrimitivePaneRenderer {
       const start = entering ? `${word} ZONE ${shown(spec.zone[0])}–${shown(spec.zone[1])}${far(at)}` : planned ? `PLAN ${word} · ${spec.note} ${shown(spec.entry)}${far(at)}` : `${word} FROM ${shown(spec.entry)}${far(at)}`
       label(start, edge(at), white)
       label(`${planned ? 'PLANNED ' : ''}STOP ${shown(spec.stop)}${far(stop)}`, edge(stop), red)
-      label(`${planned ? 'PLANNED ' : ''}TARGET ${shown(spec.target)}${far(goal)}`, edge(goal), green)
+      label(`${planned ? 'PLANNED ' : ''}TARGET${spec.target2 ? ' 1' : ''} ${shown(spec.target)}${far(goal)}`, edge(goal), green)
+      if (spec.target2) label(`${planned ? 'PLANNED ' : ''}TARGET 2 ${shown(spec.target2)}${far(y(spec.target2))}`, edge(y(spec.target2)), green)
       ctx.restore()
     })
   }

@@ -1,0 +1,56 @@
+import type { BlackBox } from '../blackbox'
+import type { Candle } from '../events'
+import { ema } from '../math.ts'
+import { buildOverlayModel, type OverlayModel } from '../overlays.ts'
+import { bucketOf } from './bars.ts'
+import { tfName } from './market.ts'
+import type { PrimeView } from './live.ts'
+import { profileFromCandles } from './profile.ts'
+import type { Trigger } from './rules.ts'
+
+/** PRIME's own levels in the shape the shared chart already draws. `candles` are the closed ones on the chart. */
+export function primeOverlay(v: PrimeView, candles: Candle[], tf: number, trigger: Trigger): OverlayModel {
+  const shared = buildOverlayModel(candles)
+  const first = candles[0]?.time ?? 0
+  const last = candles.at(-1)?.time ?? 0
+  // Zones start on other timeframes, so they are moved to the chart candle that contains that moment.
+  const at = (time: number) => Math.min(last, Math.max(first, bucketOf(time, tf)))
+  const boxes = v.plans.filter((p) => p.trigger === trigger && p.idea.family === 'D' && p.idea.parts.length === 2).map((p): BlackBox => {
+    const { idea } = p
+    const zone = (x: (typeof idea.parts)[number]) => ({ side: idea.side, top: x.top, bottom: x.bottom, from: at(x.from), known: 0, kind: x.kind, scale: 'chart' as const })
+    return {
+      id: idea.id, state: idea.side > 0 ? 'BUY' : 'SELL', top: idea.top, bottom: idea.bottom, from: at(idea.from), zones: [zone(idea.parts[0]!), zone(idea.parts[1]!)],
+      signalTime: idea.created, signalIndex: 0, tapIndex: null, tapTime: p.log.find((l) => l.stage === 'TAPPED') ? at(p.log.find((l) => l.stage === 'TAPPED')!.time - 1) : null,
+      entry: p.draft!.entry, stop: p.draft!.stop, target: p.draft!.tp1,
+    }
+  })
+  const near = (side: 1 | -1) => boxes.filter((b) => (b.state === 'BUY') === side > 0).sort((a, b) => Math.abs(a.entry - v.price) - Math.abs(b.entry - v.price)).slice(0, 1)
+  const fresh = (touches: number) => (touches ? 'tested' : 'fresh')
+  const line = (kind: 'high' | 'low') => {
+    const [a, b] = v.pivots.filter((p) => p.kind === kind).slice(-2)
+    return a && b && at(a.time) < at(b.time) ? [{ t1: at(a.time), p1: a.price, t2: at(b.time), p2: b.price, kind: kind === 'high' ? 'resistance' as const : 'support' as const }] : []
+  }
+  const pools = v.pools.filter((p) => p.used == null)
+  const closes = candles.map((c) => c.close)
+  const profile = profileFromCandles(candles)
+  return {
+    ...shared,
+    boxes: [...near(1), ...near(-1)],
+    zones: v.zones.filter((z) => z.kind === 'OB').map((z) => ({ kind: z.side > 0 ? 'buy' : 'sell', top: z.top, bottom: z.bottom, time: at(z.from), label: `${tfName(z.tf)} ${z.side > 0 ? 'demand' : 'supply'} · ${fresh(z.touches)}` })),
+    gaps: v.zones.filter((z) => z.kind === 'FVG').map((z) => ({ side: z.side > 0 ? 'bull' : 'bear', top: z.top, bottom: z.bottom, time: at(z.from), fill: z.fill > 0 ? 'partial' : 'fresh' })),
+    levels: [
+      ...pools.map((p) => ({ price: p.price, label: p.label.replace('Previous ', 'Prev ').replace(' session', ''), strength: 1 })),
+      ...(v.profile ? [{ price: v.profile.poc, label: 'Prev day POC est.', strength: 1 }, { price: v.profile.vah, label: 'Prev day VAH est.', strength: 1 }, { price: v.profile.val, label: 'Prev day VAL est.', strength: 1 }] : []),
+    ],
+    trends: [...line('high'), ...line('low')],
+    pattern: null,
+    structure: v.breaks.map((b) => ({ kind: b.kind, time: at(b.known - 1), price: b.price, side: b.side > 0 ? 'bull' : 'bear' })),
+    liquidity: [
+      ...pools.map((p) => ({ kind: p.kind === 'high' ? 'EQH' as const : 'EQL' as const, time: at(p.time), price: p.price, label: `${p.label} stops?` })),
+      ...v.pools.filter((p) => p.breached != null && p.used != null).map((p) => ({ kind: 'SWEEP' as const, time: at(p.used! - 1), price: p.price, label: `${p.label} swept` })),
+    ],
+    ema: [9, 20].map((period) => ({ period, values: ema(closes, period) })),
+    profile: profile?.bins ?? [],
+    poc: profile?.poc ?? 0,
+  }
+}

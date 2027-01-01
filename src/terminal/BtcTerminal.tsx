@@ -146,7 +146,7 @@ export function BtcTerminal({ onOld }: { onOld: () => void }) {
 
   return (
     <div data-btc-terminal="1" className="min-h-dvh w-full max-w-[100vw] overflow-x-hidden pb-[calc(5rem+env(safe-area-inset-bottom))] text-[#F3F6FA] lg:pb-4">
-      <header className="sticky top-0 z-20 border-b border-[rgba(148,163,184,0.14)] bg-[#05070D]/80 px-3 pb-2 pt-[calc(0.5rem+env(safe-area-inset-top))] backdrop-blur-xl">
+      <header className="sticky top-0 z-20 border-b border-[rgba(148,163,184,0.14)] bg-[#05070D]/80 px-3 pb-2 pt-2 backdrop-blur-xl">
         <div className="flex h-11 items-center gap-2">
           <span className="text-sm font-semibold">BTC/USDT</span>
           <span data-live-price="1" className="num text-sm">{snap ? formatPrice('BTC', snap.last) : '—'}</span>

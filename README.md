@@ -70,11 +70,23 @@ Optional: paste an LLM API key in Settings for a natural-language narration. The
 
 ## 1% strategy (experimental, failed its tests)
 
-The app opens on one strategy for BTC only. The older coins, strategies and the paper ticket are behind `Test results` → `Open the old terminal`.
+The app opens on one strategy for BTC only. The older coins, strategies and the paper ticket are in the `Terminal` tab at the top.
 
 It follows a published 4-hour Bitcoin candle strategy on paper: decision, entry trigger, stop, 4R target, second entry, expiry and a journal. The published rules failed all six checks, and a version with a 200-day trend filter passed one, so the app marks both `EXPERIMENTAL` and `NOT VALIDATED`. It has no loss multiplier, no high leverage and no way to send an order.
 
 The full back-test, including what failed, is in [research/one-percent/REPORT.md](research/one-percent/REPORT.md).
+
+## PRIME (experimental, failed its tests)
+
+The `PRIME` tab at the top is a second workspace beside the 1% strategy. Switching tabs keeps the chart, the chosen timeframe and the scroll position of both.
+
+It waits for price to reach a zone, react, and close a 15m candle that confirms the move. Four setups are followed: trend retest, breakout retest, sweep and reclaim, and the Black Box. Each has an early and a safer trigger, a stop, two targets, an expiry and a list of reasons for and against. It also has a replay, a risk calculator, a checklist, a liquidity map and a paper journal.
+
+None of its 29 tested rules passed, so its answer is always **NO TRADE** and its plans are paper only. There is no way to send an order. Gold is the Binance `XAUUSDT` perpetual. It is not spot XAUUSD, and PAXG is listed separately.
+
+The rules are Jimmy's own, not a copy of anyone's indicator. See the [report](research/prime/REPORT.md), the [audit](research/prime/AUDIT.md) and the [rules written down before testing](research/prime/PREREGISTRATION.md).
+
+Browser test, which needs Playwright: `npm run build && npm run test:ui`.
 
 ## Optional Binance Futures backend
 

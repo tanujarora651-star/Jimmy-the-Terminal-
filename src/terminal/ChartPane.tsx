@@ -18,7 +18,7 @@ import type { SetupRecord } from '../core/setup'
 import { SetupZones } from '../components/SetupZones'
 import { PlanOverlay, type PlanSpec } from '../components/PlanOverlay'
 import { ChartOverlays } from '../components/ChartOverlays'
-import { buildOverlayModel } from '../core/overlays'
+import { buildOverlayModel, type OverlayModel } from '../core/overlays'
 import { sanitizeCandles } from '../venues/bars'
 import { formatPrice, priceDigits } from '../venues/tfguard'
 
@@ -65,7 +65,10 @@ export function ChartPane({
   plan,
   planStatus,
   trades,
+  model: given,
 }: {
+  /** Levels worked out elsewhere, for the closed candles. Without it the chart finds its own. */
+  model?: OverlayModel | null
   /** Past entries and exits, marked on their candles. */
   trades?: TradeMark[]
   plan: PlanSpec | null
@@ -366,7 +369,7 @@ export function ChartPane({
   }, [chartSym, showSubPanes])
 
   // The plan sits to the right of the last candle and moves only when the plan or the last candle does.
-  const planKey = planShown ? [planShown.side, ...planShown.zone, planShown.stop, planShown.target, planShown.mode].join('|') : ''
+  const planKey = planShown ? [planShown.side, ...planShown.zone, planShown.stop, planShown.target, planShown.target2 ?? '', planShown.mode].join('|') : ''
   useEffect(() => {
     planRef.current?.setPlan(planShown, sanitizeCandles(candles).length - 1)
   }, [planKey, planShown?.price, candles.length, candles.at(-1)?.time, chartKey, showSubPanes])
@@ -495,7 +498,7 @@ export function ChartPane({
     const overlayTimer = window.setTimeout(() => {
     try {
       const settled = clean.length > 1 ? clean.slice(0, -1) : clean
-      const model = buildOverlayModel(settled)
+      const model = given ?? buildOverlayModel(settled)
       overlayRef.current?.setModel(model, { ...overlays, plan: Boolean(planSpecRef.current) }, settled)
       const times = new Set(clean.map((c) => Math.floor(c.time / 1000)))
       const markers = overlays.patterns
@@ -521,7 +524,7 @@ export function ChartPane({
     }
     }, 0)
     return () => window.clearTimeout(overlayTimer)
-  }, [drawKey, overlays, chartSym, showSubPanes, hasPlan])
+  }, [drawKey, overlays, chartSym, showSubPanes, hasPlan, given])
 
   return (
     <div className="relative h-full w-full min-w-0 max-w-full overflow-hidden">
@@ -573,7 +576,7 @@ function zoomChart(chart: IChartApi | null, factor: number) {
   const span = (range.to - range.from) * factor
   chart.timeScale().setVisibleLogicalRange({ from: range.to - span, to: range.to })
   const next = chart.timeScale().getVisibleLogicalRange()
-  const wrap = document.querySelector('[data-chart-pane]')
+  const wrap = chart.chartElement().closest('[data-chart-pane]')
   if (next && wrap instanceof HTMLElement) wrap.dataset.logicalRange = `${next.from.toFixed(2)}:${next.to.toFixed(2)}`
 }
 

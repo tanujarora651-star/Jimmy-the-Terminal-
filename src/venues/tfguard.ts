@@ -27,7 +27,7 @@ export function candlesAreStale(candles: { time: number }[], tf: Timeframe, now 
   return !last || now - last.time > TIMEFRAME_MS[tf] * 2
 }
 
-const DIGITS: Record<string, number> = { ETH: 2, XAU: 2, BNB: 2, SOL: 3, AVAX: 3, LINK: 3, DOT: 4, XRP: 4, ADA: 5, DOGE: 5 }
+const DIGITS: Record<string, number> = { ETH: 2, XAU: 2, PAXG: 2, XAG: 3, CL: 2, BNB: 2, SOL: 3, AVAX: 3, LINK: 3, DOT: 4, XRP: 4, ADA: 5, DOGE: 5 }
 
 export function priceDigits(sym: string): number {
   return DIGITS[sym] ?? 1
