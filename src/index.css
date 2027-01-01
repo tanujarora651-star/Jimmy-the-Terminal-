@@ -23,6 +23,11 @@ html, body, #root {
   overflow-x: hidden;
 }
 
+/* Hidden makes a scroll box of its own, in which a sticky header never sticks. */
+body, #root {
+  overflow-x: clip;
+}
+
 body {
   margin: 0;
   font-family: Inter, sans-serif;

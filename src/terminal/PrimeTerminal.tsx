@@ -24,6 +24,7 @@ import { LayoutSheet, PrimeChips, PrimeIndicators } from './PrimeLayout'
 import { TradesCard } from './PrimeTrades'
 import { BookPanel, MtfStrip, TFS } from './shared'
 import { alertState, notify, switchAlerts } from './tradeAlerts'
+import { SetupBar } from './SetupBar'
 import { useLegends } from './useLegends'
 import { useLayout } from './useLayout'
 import { usePrime } from './usePrime'
@@ -166,7 +167,11 @@ export default function PrimeTerminal() {
   const last = until != null ? view?.price : snap?.last
   // Bitcoin only. They are about today, so a replay does not show them.
   const btc = sym === 'BTC' && until == null
-  const legend = useLegends(btc && source ? (source.kind === 'PERP' ? 'perp' : 'spot') : null, btc ? snap?.last : undefined, follow, (title, text, id) => {
+  // The setup is watched on every market, so that its status and its alert are not missed while another one is open.
+  const quoted = one.quotes.find((q) => q.id === 'BTC')
+  const btcKind = sym === 'BTC' ? source?.kind : quoted?.kind
+  const btcPrice = sym === 'BTC' ? snap?.last : quoted?.price
+  const legend = useLegends(btcKind === 'PERP' ? 'perp' : btcKind === 'SPOT' ? 'spot' : null, btcPrice, follow, (title, text, id) => {
     setToast(`${title}. ${text}`)
     void notify(title, text, id)
     window.clearTimeout(timer.current)
@@ -239,7 +244,7 @@ export default function PrimeTerminal() {
             overlays={overlays}
             model={drawn ?? EMPTY}
             plan={planOf(plan, last)}
-            planStatus={view ? statusOf(single, trigger, paused) : 'READING CANDLES…'}
+            planStatus={view ? `${btc && !follow ? 'PRIME PLAN: ' : ''}${statusOf(single, trigger, paused)}` : 'READING CANDLES…'}
             boxStatus=""
             trades={on.trades ? marks : NONE}
           />
@@ -294,7 +299,8 @@ export default function PrimeTerminal() {
   const toggle = (id: 'indicators' | 'layout') => setSheet((now) => (now === id ? '' : id))
 
   return (
-    <div data-prime="1" className="min-h-dvh w-full max-w-[100vw] overflow-x-hidden pb-[calc(5rem+env(safe-area-inset-bottom))] text-[#F3F6FA] lg:pb-4">
+    <div data-prime="1" className="min-h-dvh w-full max-w-[100vw] overflow-x-clip pb-[calc(5rem+env(safe-area-inset-bottom))] text-[#F3F6FA] lg:pb-4">
+      <div data-pinned="1" className="sticky top-[calc(45px+env(safe-area-inset-top))] z-20">
       <header className="sticky top-0 z-20 border-b border-[rgba(148,163,184,0.14)] bg-[#05070D]/80 px-3 pb-2 pt-2 backdrop-blur-xl lg:px-4">
         <div className="flex h-11 items-center gap-2 lg:hidden">
           <button data-market-button="1" className="glass flex min-w-0 items-center gap-2 rounded-xl px-3 py-2" onClick={() => setMarketOpen(true)}>
@@ -328,6 +334,15 @@ export default function PrimeTerminal() {
           </div>
         </div>
       </header>
+      <div className="border-b border-[rgba(148,163,184,0.14)] bg-[#05070D]/80 px-3 pb-2 backdrop-blur-xl lg:px-4">
+        <SetupBar state={legend.states?.find((s) => s.id === 'steady')} price={btcPrice} problem={legend.error || (legend.few ? 'Too few daily candles from this price source.' : '')} now={now} onOpen={() => {
+          if (sym !== 'BTC') pickMarket('BTC')
+          setUntil(null)
+          change((s) => ({ ...s, tab: 'chart' }))
+          window.setTimeout(() => document.querySelector('[data-legends]')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 250)
+        }} />
+      </div>
+      </div>
 
       {wide ? (
         <div className="grid gap-3 px-4 pt-3 lg:grid-cols-[minmax(0,1.6fr)_minmax(240px,0.5fr)_minmax(280px,0.62fr)]">

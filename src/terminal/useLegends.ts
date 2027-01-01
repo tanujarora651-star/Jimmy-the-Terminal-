@@ -54,8 +54,8 @@ export function useLegends(kind: MarketKind | null, price: number | undefined, a
       const side = t.side > 0 ? 'LONG' : 'SHORT'
       const n = (x: number) => Math.round(x).toLocaleString('en-US')
       if (half) say(`Top trader BTC ${side}: bank half (paper)`, `${LEGEND_NAME[s.id]}: +1R reached. From tomorrow the stop of the rest is ${n(t.entry)}. Paper only.`, key)
-      else if (t.closed == null) say(`Top trader BTC ${side} (paper)`, `${LEGEND_NAME[s.id]}: entry ${n(t.entry)}, exit now at ${n(s.open.find((o) => o.opened === t.opened && o.part === t.part)!.exit)}. Paper only.`, key)
-      else say(`Top trader BTC ${side} closed (paper)`, `${LEGEND_NAME[s.id]}: ${t.r >= 0 ? '+' : '−'}${Math.abs(t.r).toFixed(2)}R. Paper only.`, key)
+      else if (t.closed == null) say(s.id === 'steady' ? `BTC setup confirmed: ${side} active (paper)` : `Top trader BTC ${side} (paper)`, `${LEGEND_NAME[s.id]}: entry ${n(t.entry)}, exit now at ${n(s.open.find((o) => o.opened === t.opened && o.part === t.part)!.exit)}. Paper only.`, key)
+      else say(s.id === 'steady' ? `BTC setup: ${side} closed (paper)` : `Top trader BTC ${side} closed (paper)`, `${LEGEND_NAME[s.id]}: ${t.r >= 0 ? '+' : '−'}${Math.abs(t.r).toFixed(2)}R. Paper only.`, key)
     }
   }, [states])
   return { states, error, few: Boolean(days && !states) }
