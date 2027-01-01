@@ -1,0 +1,216 @@
+{
+ "riskPct": 0.25,
+ "versions": {
+  "A": {
+   "validated": false,
+   "sources": [
+    {
+     "source": "bitstamp",
+     "from": "2017-01-01",
+     "to": "2026-12-31",
+     "returnPct": 18.86,
+     "perYearPct": 1.74,
+     "maxDrawdownPct": 5.85,
+     "setups": 1488,
+     "winRate": 28.9,
+     "profitFactor": 1.14,
+     "expectancyR": 0.048,
+     "low95": -0.002,
+     "high95": 0.099,
+     "losingStreak": 15
+    },
+    {
+     "source": "binance_spot",
+     "from": "2017-08-17",
+     "to": "2026-12-31",
+     "returnPct": 4.23,
+     "perYearPct": 0.44,
+     "maxDrawdownPct": 5.79,
+     "setups": 1362,
+     "winRate": 26.9,
+     "profitFactor": 1.04,
+     "expectancyR": 0.014,
+     "low95": -0.031,
+     "high95": 0.061,
+     "losingStreak": 18
+    },
+    {
+     "source": "bybit_perp",
+     "from": "2020-03-25",
+     "to": "2025-12-05",
+     "returnPct": 8.79,
+     "perYearPct": 1.49,
+     "maxDrawdownPct": 3.52,
+     "setups": 806,
+     "winRate": 28.8,
+     "profitFactor": 1.13,
+     "expectancyR": 0.043,
+     "low95": -0.022,
+     "high95": 0.113,
+     "losingStreak": 19
+    },
+    {
+     "source": "binance_perp",
+     "from": "2024-01-01",
+     "to": "2026-06-07",
+     "returnPct": 1.03,
+     "perYearPct": 0.42,
+     "maxDrawdownPct": 3.52,
+     "setups": 295,
+     "winRate": 29.2,
+     "profitFactor": 1.04,
+     "expectancyR": 0.015,
+     "low95": -0.071,
+     "high95": 0.114,
+     "losingStreak": 18
+    }
+   ],
+   "checks": [
+    {
+     "name": "Average trade above zero with 95% confidence on every price source",
+     "pass": false
+    },
+    {
+     "name": "Walk-forward years above zero with 95% confidence",
+     "pass": false
+    },
+    {
+     "name": "Better than 95% of coin flips for the direction",
+     "pass": false
+    },
+    {
+     "name": "Better than holding Bitcoin at the same risk",
+     "pass": false
+    },
+    {
+     "name": "Made money in the last 365 days on both current price sources",
+     "pass": false
+    },
+    {
+     "name": "Made money in at least 70% of rolling years on every price source",
+     "pass": false
+    }
+   ],
+   "coinFlip": 54
+  },
+  "B": {
+   "validated": false,
+   "sources": [
+    {
+     "source": "bitstamp",
+     "from": "2017-01-01",
+     "to": "2026-12-31",
+     "returnPct": 27.24,
+     "perYearPct": 2.44,
+     "maxDrawdownPct": 4.78,
+     "setups": 1387,
+     "winRate": 28,
+     "profitFactor": 1.19,
+     "expectancyR": 0.071,
+     "low95": 0.015,
+     "high95": 0.13,
+     "losingStreak": 18
+    },
+    {
+     "source": "binance_spot",
+     "from": "2017-08-17",
+     "to": "2026-12-31",
+     "returnPct": 4.82,
+     "perYearPct": 0.5,
+     "maxDrawdownPct": 6.59,
+     "setups": 1257,
+     "winRate": 26.6,
+     "profitFactor": 1.04,
+     "expectancyR": 0.016,
+     "low95": -0.033,
+     "high95": 0.067,
+     "losingStreak": 19
+    },
+    {
+     "source": "bybit_perp",
+     "from": "2020-03-25",
+     "to": "2025-12-05",
+     "returnPct": 5.74,
+     "perYearPct": 0.98,
+     "maxDrawdownPct": 3.69,
+     "setups": 732,
+     "winRate": 27.7,
+     "profitFactor": 1.08,
+     "expectancyR": 0.032,
+     "low95": -0.032,
+     "high95": 0.102,
+     "losingStreak": 20
+    },
+    {
+     "source": "binance_perp",
+     "from": "2024-01-01",
+     "to": "2026-06-07",
+     "returnPct": -0.4,
+     "perYearPct": -0.16,
+     "maxDrawdownPct": 3.83,
+     "setups": 252,
+     "winRate": 28.2,
+     "profitFactor": 0.98,
+     "expectancyR": -0.005,
+     "low95": -0.109,
+     "high95": 0.124,
+     "losingStreak": 19
+    }
+   ],
+   "checks": [
+    {
+     "name": "Average trade above zero with 95% confidence on every price source",
+     "pass": false
+    },
+    {
+     "name": "Walk-forward years above zero with 95% confidence",
+     "pass": false
+    },
+    {
+     "name": "Better than 95% of coin flips for the direction",
+     "pass": false
+    },
+    {
+     "name": "Better than holding Bitcoin at the same risk",
+     "pass": false
+    },
+    {
+     "name": "Made money in the last 365 days on both current price sources",
+     "pass": false
+    },
+    {
+     "name": "Made money in at least 70% of rolling years on every price source",
+     "pass": false
+    }
+   ],
+   "coinFlip": 30
+  }
+ },
+ "fifty": {
+  "starts": 109,
+  "lost": 103,
+  "days": 124
+ },
+ "ruin": {
+  "bitstamp": {
+   "starts": 109,
+   "wipedOut": 26,
+   "medianReturnPct": 332.8895114113517
+  },
+  "binance_spot": {
+   "starts": 101,
+   "wipedOut": 26,
+   "medianReturnPct": 214.29592890134722
+  },
+  "bybit_perp": {
+   "starts": 57,
+   "wipedOut": 24,
+   "medianReturnPct": 154.92369571983753
+  },
+  "binance_perp": {
+   "starts": 18,
+   "wipedOut": 8,
+   "medianReturnPct": 15.652946009814817
+  }
+ }
+}

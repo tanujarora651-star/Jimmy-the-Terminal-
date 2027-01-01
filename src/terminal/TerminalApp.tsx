@@ -1,6 +1,6 @@
 import { px } from '../core/math'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { BrainCircuit, CandlestickChart, Radar, Settings as SettingsIcon, SlidersHorizontal, Wallet, ArrowLeftRight } from 'lucide-react'
+import { BrainCircuit, CandlestickChart, FlaskConical, Radar, Settings as SettingsIcon, SlidersHorizontal, Wallet, ArrowLeftRight } from 'lucide-react'
 import type { Sym } from '../core/events'
 import { classifyRegime } from '../core/regime'
 import { buildLevels, estimatedLiquidationLadder } from '../core/levels'
@@ -29,6 +29,7 @@ import { CallCard } from './CallCard'
 import type { PlanSpec } from '../components/PlanOverlay'
 import { BrainCard } from './BrainCard'
 import { TradesCard } from './TradesCard'
+import { OnePercentCard } from './OnePercentCard'
 import { activeTrades, isFresh, sideWord, stepFor, stepText, type CallKey, type Calls, type CoinCall } from '../core/steps'
 import { RULES, type RuleId } from '../core/call'
 import { ErrorBoundary } from '../components/ErrorBoundary'
@@ -64,8 +65,8 @@ const TFS: { id: Timeframe; label: string }[] = [
   { id: '4h', label: '4H' },
   { id: '1d', label: '1D' },
 ]
-const MOBILE_TABS = ['Chart', 'Signals', 'Trade', 'Positions', 'AI Brain'] as const
-const TAB_NAMES: Partial<Record<(typeof MOBILE_TABS)[number], string>> = { Signals: 'All trades', Trade: 'Paper ticket' }
+const MOBILE_TABS = ['Chart', 'Signals', '1%', 'Trade', 'Positions', 'AI Brain'] as const
+const TAB_NAMES: Partial<Record<(typeof MOBILE_TABS)[number], string>> = { Signals: 'All trades', '1%': '1% test', Trade: 'Paper ticket' }
 const DESK_TABS = ['Positions', 'Backtest Lab', 'History', 'AI Council'] as const
 
 interface Settings {
@@ -1101,6 +1102,7 @@ export default function TerminalApp() {
             {tradesCard}
           </div>
         )}
+        {mobileTab === '1%' && <OnePercentCard />}
         {mobileTab === 'Trade' && (
           <div className="space-y-3">
             <TradeTicket side={ticketSide} setSide={setTicketSide} lev={ticketLev} setLev={setTicketLev} risk={ticketRisk} setRisk={setTicketRisk} entry={ticketEntry} setEntry={setTicketEntry} sl={ticketSl} setSl={setTicketSl} tp={ticketTp} setTp={setTicketTp} setup={setup} equity={book.equity} maxLev={settings.maxLev} riskGuard={settings.riskGuard} liveMark={snap ? formatPrice(sym, snap.last) : '—'} onOpen={openTicket} />
@@ -1159,6 +1161,7 @@ export default function TerminalApp() {
           {callCard}
           {brainCard}
           {tradesCard}
+          <OnePercentCard />
           <BookPanel snap={snap} ladder={ladder} />
         </div>
         <div className="space-y-3">
@@ -1167,9 +1170,9 @@ export default function TerminalApp() {
       </div> : null}
 
       <nav className="bottom-nav fixed inset-x-0 bottom-0 z-30 lg:hidden">
-        <div className="grid h-14 grid-cols-5" data-bottom-nav="1">
+        <div className="grid h-14 grid-cols-6" data-bottom-nav="1">
           {MOBILE_TABS.map((tab) => (
-            <button key={tab} onClick={() => goTo(tab)} className={`relative flex flex-col items-center justify-center gap-1 text-[10px] ${mobileTab === tab ? 'text-[#00F5A0]' : 'text-[#8A94A6]'}`}>
+            <button key={tab} onClick={() => goTo(tab)} className={`relative flex flex-col items-center justify-center gap-1 whitespace-nowrap text-[10px] ${mobileTab === tab ? 'text-[#00F5A0]' : 'text-[#8A94A6]'}`}>
               {mobileTab === tab ? <span className="absolute inset-x-5 top-0 h-0.5 rounded-full bg-[#00F5A0]" /> : null}
               <TabIcon tab={tab} />
               {TAB_NAMES[tab] ?? tab}
@@ -1586,7 +1589,7 @@ function DualBrainCenter({ setup, council, audit, busy, equity, sprint, onAudit 
   )
 }
 
-const TAB_ICONS = { Chart: CandlestickChart, Signals: Radar, Trade: ArrowLeftRight, Positions: Wallet, 'AI Brain': BrainCircuit } as const
+const TAB_ICONS = { Chart: CandlestickChart, Signals: Radar, '1%': FlaskConical, Trade: ArrowLeftRight, Positions: Wallet, 'AI Brain': BrainCircuit } as const
 
 function TabIcon({ tab }: { tab: keyof typeof TAB_ICONS }) {
   const Icon = TAB_ICONS[tab]
