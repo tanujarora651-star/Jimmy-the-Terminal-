@@ -77,6 +77,21 @@ export async function loadPrimeChart(m: PrimeMarket, s: Source, tf: Timeframe): 
   return { ...snap, label: s.label }
 }
 
+/** Open interest and funding as Binance reports them for this very contract. Empty when it does not answer. */
+export async function loadPrimeHistory(s: Source, tf: Timeframe): Promise<{ oi: { time: number; value: number }[]; funding: { time: number; value: number }[] }> {
+  if (s.kind !== 'PERP') return { oi: [], funding: [] }
+  const host = s.base.replace('/fapi/v1', '')
+  const [oi, funding] = await Promise.all([
+    tf === '1m' ? [] : getJson<{ timestamp: number; sumOpenInterest: string }[]>(`${host}/futures/data/openInterestHist?symbol=${s.symbol}&period=${tf}&limit=200`, 6000).catch(() => []),
+    getJson<{ fundingTime: number; fundingRate: string }[]>(`${s.base}/fundingRate?symbol=${s.symbol}&limit=600`, 6000).catch(() => []),
+  ])
+  const clean = (rows: { time: number; value: number }[], low: number) => rows.filter((p) => p.time > 0 && Number.isFinite(p.value) && p.value > low)
+  return {
+    oi: clean((Array.isArray(oi) ? oi : []).map((r) => ({ time: Number(r.timestamp), value: Number(r.sumOpenInterest) })), 0),
+    funding: clean((Array.isArray(funding) ? funding : []).map((r) => ({ time: Number(r.fundingTime), value: r.fundingRate === '' ? NaN : Number(r.fundingRate) })), -Infinity),
+  }
+}
+
 /** Live prices from the same instrument as the candles, and nothing else. */
 export function primeStream(s: Source, tf: Timeframe, handlers: StreamHandlers, onForced: (row: Liquidation) => void): () => void {
   const x = s.symbol.toLowerCase()

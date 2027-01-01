@@ -84,6 +84,10 @@ It waits for price to reach a zone, react, and close a 15m candle that confirms 
 
 None of its 29 tested rules passed, so its answer is always **NO TRADE** and its plans are paper only. There is no way to send an order. Gold is the Binance `XAUUSDT` perpetual. It is not spot XAUUSD, and PAXG is listed separately.
 
+**Indicators.** Each of the 19 has its own switch, and none of them affects another or the plans. One that cannot be drawn says why, for example open interest on a spot market. RSI, volume and CVD come from the exchange's candles. Names with "est." are estimates from candles.
+
+**Layout.** Each market keeps its timeframe, indicators, panel sizes, zoom and scroll on this device. Zoom is counted in candles from the newest one, so no price or time is stored, and a replay always reopens as live. You can also save named layouts, and export or import them. A layout never changes the trigger, the risk or the journal. The stretch of the price scale is not kept. The 1% strategy and the older terminal keep their own controls.
+
 The rules are Jimmy's own, not a copy of anyone's indicator. See the [report](research/prime/REPORT.md), the [audit](research/prime/AUDIT.md) and the [rules written down before testing](research/prime/PREREGISTRATION.md).
 
 Browser test, which needs Playwright: `npm run build && npm run test:ui`.

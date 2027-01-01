@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { BookOpen, CandlestickChart, FlaskConical, ListOrdered, ShieldCheck, SlidersHorizontal } from 'lucide-react'
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { BookOpen, CandlestickChart, FlaskConical, LayoutTemplate, ListOrdered, ShieldCheck, SlidersHorizontal } from 'lucide-react'
 import { ErrorBoundary } from '../components/ErrorBoundary'
 import type { PlanSpec } from '../components/PlanOverlay'
 import type { Candle } from '../core/events'
-import { DAY, H4, HOUR, M15, aggregate } from '../core/prime/bars'
+import { chartOf, toMarket, viewFor, withChart, withView } from '../core/layout'
+import { DAY, H4, HOUR, M15, MINUTE, aggregate } from '../core/prime/bars'
+import { ABOUT, PANES, onCandles, rsi, sessionVwap, whyNot, type Available, type IndicatorId, type IndicatorSet, type PaneId } from '../core/prime/indicators'
 import { riskState } from '../core/prime/journal'
 import { decide, isOpen, mainPlan, type PlanView, type PrimeView } from '../core/prime/live'
 import { liquidityMap } from '../core/prime/liquidity'
@@ -14,9 +16,11 @@ import { when } from '../core/steps'
 import type { Timeframe } from '../venues/fetch'
 import { PRIME_MARKETS, costsOf } from '../venues/prime'
 import { TIMEFRAME_MS, candlesAreStale, formatPrice } from '../venues/tfguard'
-import { ChartPane, type OverlayFlags, type TradeMark } from './ChartPane'
+import { ChartPane, type OverlayFlags, type OwnLayout, type TradeMark } from './ChartPane'
 import { EvidenceCard, LiquidityCard, PASSED, PlansCard, PrimeCard, PrimeJournal, PrimeResults, RiskCard, TriggerPick } from './PrimeCards'
-import { BookPanel, IndicatorSheet, MtfStrip, OverlayChips, TFS } from './shared'
+import { LayoutSheet, PrimeChips, PrimeIndicators } from './PrimeLayout'
+import { BookPanel, MtfStrip, TFS } from './shared'
+import { useLayout } from './useLayout'
 import { usePrime } from './usePrime'
 
 const TABS = [
@@ -26,35 +30,10 @@ const TABS = [
   { id: 'journal', label: 'Journal', icon: BookOpen },
   { id: 'tests', label: 'Test results', icon: FlaskConical },
 ] as const
-type Tab = (typeof TABS)[number]['id']
 
-const OVERLAY_KEY = 'jimmy.prime.overlays'
-const SETUP_KEY = 'jimmy.prime.view'
-function loadOverlays(): OverlayFlags {
-  const phone = window.innerWidth < 1024
-  const defaults: OverlayFlags = { blackbox: true, zones: !phone, fvg: false, levels: !phone, trendlines: false, patterns: false, liquidity: false, volProfile: false, ema: true, setup: false, plan: true }
-  try {
-    return { ...defaults, ...(JSON.parse(localStorage.getItem(OVERLAY_KEY) || '{}') as Partial<OverlayFlags>) }
-  } catch {
-    return defaults
-  }
-}
-function loadChoice(): { market: string; tf: Timeframe; trigger: Trigger } {
-  const fallback = { market: 'BTC', tf: '15m' as const, trigger: 'safe' as const }
-  try {
-    const saved = { ...fallback, ...(JSON.parse(localStorage.getItem(SETUP_KEY) || '{}') as Partial<typeof fallback>) }
-    return PRIME_MARKETS.some((m) => m.id === saved.market && !m.missing) && TFS.some((t) => t.id === saved.tf) ? saved : fallback
-  } catch {
-    return fallback
-  }
-}
-const save = (key: string, value: unknown) => {
-  try {
-    localStorage.setItem(key, JSON.stringify(value))
-  } catch {
-    /* storage is optional */
-  }
-}
+const TITLES = Object.fromEntries(PANES.map((id) => [id, ABOUT[id].label])) as Record<PaneId, string>
+
+const NONE: never[] = []
 
 function planOf(p: PlanView | null, price: number | undefined): PlanSpec | null {
   const level = p?.signal ? { entry: p.trade?.entry ?? p.signal.ref, stop: p.trade?.stop ?? p.signal.stop, tp1: p.signal.tp1, tp2: p.signal.tp2 } : p?.draft
@@ -92,13 +71,14 @@ const BIAS = { up: 'Bull', down: 'Bear', range: 'Flat' } as const
 const READS: Partial<Record<Timeframe, number>> = { '15m': M15, '1h': HOUR, '4h': H4, '1d': DAY }
 
 export default function PrimeTerminal() {
-  const [choice, setChoice] = useState(loadChoice)
-  const { tf, trigger } = choice
-  const market = PRIME_MARKETS.find((m) => m.id === choice.market)!
-  const [tab, setTab] = useState<Tab>('chart')
-  const [overlays, setOverlays] = useState(loadOverlays)
-  const [indicatorsOpen, setIndicatorsOpen] = useState(false)
-  const [showSub, setShowSub] = useState(false)
+  const { store, change, problem, latest } = useLayout()
+  const { trigger, tab } = store
+  const saved = chartOf(store)
+  const { tf, on } = saved
+  const market = PRIME_MARKETS.find((m) => m.id === store.market)!
+  const setOn = (fn: (on: IndicatorSet) => IndicatorSet) => change((s) => withChart(s, { on: fn(chartOf(s).on) }))
+  const [sheet, setSheet] = useState<'' | 'indicators' | 'layout'>('')
+  const [moved, setMoved] = useState(0)
   const [marketOpen, setMarketOpen] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const [until, setUntil] = useState<number | null>(null)
@@ -113,16 +93,14 @@ export default function PrimeTerminal() {
   const { snap, view, history, source, now } = one
   const sym = market.id
 
-  useEffect(() => save(OVERLAY_KEY, overlays), [overlays])
-  useEffect(() => save(SETUP_KEY, choice), [choice])
   useEffect(() => {
     const size = () => setWide(window.innerWidth >= 1024)
     window.addEventListener('resize', size)
     return () => window.removeEventListener('resize', size)
   }, [])
-  const pick = (next: Partial<typeof choice>) => {
-    if (next.market && next.market !== choice.market) setUntil(null)
-    setChoice((c) => ({ ...c, ...next }))
+  const pickMarket = (id: string) => {
+    if (id !== sym) setUntil(null)
+    change((s) => toMarket(s, id))
   }
 
   const step = TIMEFRAME_MS[tf]
@@ -134,42 +112,80 @@ export default function PrimeTerminal() {
   }, [until, history === null, step])
   const candles: Candle[] = past ?? snap?.candles ?? []
   const closed = candles.slice(0, -1)
-  const model = useMemo(() => (view && closed.length > 20 ? primeOverlay(view, closed, until != null ? Math.max(step, M15) : step, trigger) : null), [view, closed.at(-1)?.time, closed.length, step, trigger])
+  // VWAP starts at midnight, which is often earlier than the first candle shown, so it is added up from the longer history.
+  const base = history ? (step < M15 ? { rows: history.fine, step: MINUTE } : { rows: history.rows, step: M15 }) : null
+  const whole = base?.rows.filter((c) => c.time + base.step <= history!.at)
+  const vwap = useMemo(() => (whole && base ? sessionVwap(whole, base.step, closed, step) : []), [whole?.at(-1)?.time, whole?.length, closed[0]?.time, closed.at(-1)?.time, step])
+  const model = useMemo(() => (view && closed.length > 20 ? primeOverlay(view, closed, until != null ? Math.max(step, M15) : step, trigger, vwap) : null), [view, closed.at(-1)?.time, closed.length, step, trigger, vwap])
   const last = until != null ? view?.price : snap?.last
   const plan = view?.feed.ok ? mainPlan(view, trigger) : null
   const paused = riskState(one.book, trigger, now).pause
   const marks = useMemo(() => marksOf(view, trigger, step), [view, trigger, step])
+  const stateOf = (rows: { time: number }[] | undefined) => (rows == null ? 'loading' as const : rows.length ? 'ok' as const : 'none' as const)
+  const oi = useMemo(() => (one.reported ? onCandles(one.reported.oi, candles, step) : undefined), [one.reported, candles.at(-1)?.time, candles.length, step])
+  const funding = useMemo(() => (one.reported ? onCandles(one.reported.funding, candles, step) : undefined), [one.reported, candles.at(-1)?.time, candles.length, step])
+  const have: Available = {
+    kind: source?.kind ?? null, step, closed: candles.length ? closed.length : 180, sides: !candles.length || candles.some((c) => (c.buyVolume ?? 0) > 0),
+    oi: stateOf(oi), funding: stateOf(funding), replay: until != null, yesterday: view ? Boolean(view.profile) : null,
+  }
+  const shown = (id: IndicatorId) => on[id] && !whyNot(id, have)
+  const panes = useMemo(() => {
+    const out: OwnLayout['panes'] = {}
+    const tint = (up: boolean) => (up ? 'rgba(0,245,160,0.5)' : 'rgba(255,59,107,0.5)')
+    if (shown('volume')) out.volume = candles.map((c) => ({ time: c.time, value: c.volume, color: tint(c.close >= c.open) }))
+    if (shown('rsi')) {
+      const values = rsi(closed.map((c) => c.close))
+      out.rsi = closed.flatMap((c, i) => (Number.isFinite(values[i]) ? [{ time: c.time, value: values[i]! }] : []))
+    }
+    if (shown('cvd')) {
+      let sum = 0
+      out.cvd = candles.map((c) => ({ time: c.time, value: (sum += c.buyVolume == null ? 0 : 2 * c.buyVolume - c.volume) }))
+    }
+    if (shown('oi')) out.oi = oi
+    if (shown('funding')) out.funding = funding?.map((p) => ({ ...p, color: tint(p.value >= 0) }))
+    return out
+  }, [candles, on, oi, funding, have.kind, have.replay, have.sides])
+  const overlays = useMemo((): OverlayFlags => ({
+    plan: on.plan, blackbox: on.blackbox, zones: on.zones, fvg: on.fvg, levels: on.levels, trendlines: on.trendlines, patterns: on.structure, liquidity: on.liquidity, volProfile: on.profile, ema: false, setup: false,
+  }), [on])
+  const each = useMemo(() => ({ ema9: on.ema9, ema20: on.ema20, vwap: on.vwap, dayprofile: on.dayprofile }), [on])
+  const where = `${sym}|${tf}${until != null ? ':replay' : ''}`
   const liquidity = view && last ? liquidityMap(last, view.pools, view.asOf, snap && until == null ? { bids: snap.bids, asks: snap.asks, time: snap.ts } : null, until == null ? one.forced : []) : []
   const quote = (id: string) => one.quotes.find((q) => q.id === id)
   const trends = TFS.map((t) => {
     const found = view?.trends.find((x) => x.tf === READS[t.id])
     return { tf: t.id, bias: found ? BIAS[found.trend] : ('…' as const), score: null }
   })
-  const pickTf = (next: Timeframe) => pick({ tf: next })
+  const pickTf = (next: Timeframe) => change((s) => withChart(s, { tf: next }))
   const blocked = (id: Timeframe) => until != null && TIMEFRAME_MS[id] < M15
 
   const chart = (
-    <div className={`glass min-w-0 overflow-hidden ${expanded ? 'fixed inset-x-0 top-0 z-50 h-dvh pb-[env(safe-area-inset-bottom)] lg:relative lg:z-auto' : 'relative h-[50dvh] min-h-[340px] rounded-2xl'} lg:h-[calc(100dvh-320px)] lg:min-h-[420px]`}>
+    <div className={`glass min-w-0 overflow-hidden ${expanded ? 'fixed inset-x-0 top-0 z-50 h-dvh pb-[env(safe-area-inset-bottom)] lg:relative lg:z-auto' : `relative rounded-2xl ${saved.tall ? 'h-[74dvh] min-h-[460px]' : 'h-[50dvh] min-h-[340px]'}`} ${saved.tall ? 'lg:h-[calc(100dvh-130px)]' : 'lg:h-[calc(100dvh-320px)]'} lg:min-h-[420px]`}>
       {candles.length && (past || snap?.tf === tf) ? (
-        <ErrorBoundary label="chart" onReload={() => pick({})}>
+        <ErrorBoundary label="chart" onReload={() => setMoved((n) => n + 1)}>
           <ChartPane
             chartKey={`prime:${source?.label}:${tf}${until != null ? ':replay' : ''}`}
             chartSym={sym}
-            showSubPanes={showSub && until == null}
+            showSubPanes={false}
             expanded={expanded}
             onExpand={() => setExpanded((v) => !v)}
             candles={candles}
             setup={null}
             liqPrices={[]}
-            cvd={candles.reduce<number[]>((a, c) => [...a, (a.at(-1) ?? 0) + (c.buyVolume == null ? 0 : 2 * c.buyVolume - c.volume)], [])}
-            oi={snap?.oi ? [{ time: candles.at(-1)!.time, value: snap.oi }] : []}
-            funding={snap?.funding ? [{ time: candles.at(-1)!.time, value: snap.funding }] : []}
+            cvd={NONE}
+            oi={NONE}
+            funding={NONE}
+            own={{
+              each, panes, titles: TITLES, sizes: saved.sizes, grid: saved.grid, log: saved.log, where, view: viewFor(saved, until != null), moved,
+              onSizes: (sizes) => change((s) => withChart(s, { sizes })),
+              onView: (at, v) => change((s) => withView(s, at, v)),
+            }}
             overlays={overlays}
             model={model ?? EMPTY}
             plan={planOf(plan, last)}
             planStatus={view ? statusOf(view, trigger, paused) : 'READING CANDLES…'}
             boxStatus=""
-            trades={marks}
+            trades={on.trades ? marks : NONE}
           />
         </ErrorBoundary>
       ) : <div className="flex h-full items-center justify-center px-4 text-center text-sm text-[#8A94A6]">{one.error || `Loading ${market.name}…`}</div>}
@@ -203,21 +219,21 @@ export default function PrimeTerminal() {
   )
   const call = <PrimeCard sym={sym} view={view} trigger={trigger} paused={paused} now={until ?? now} replay={until != null} mark={snap?.last} />
   const evidence = <EvidenceCard view={view} trigger={trigger} />
-  const trigs = <TriggerPick trigger={trigger} onPick={(t) => pick({ trigger: t })} />
+  const trigs = <TriggerPick trigger={trigger} onPick={(t) => change((s) => ({ ...s, trigger: t }))} />
   const plans = <PlansCard sym={sym} view={view} trigger={trigger} now={until ?? now} />
   const map = <LiquidityCard sym={sym} rows={liquidity} perp={source?.kind === 'PERP'} />
   const risk = <RiskCard key={`${sym}:${trigger}`} sym={sym} view={view} trigger={trigger} book={one.book} costs={costsOf(source?.kind ?? 'PERP')} now={now} onRisk={one.setRisk} />
   const journal = <PrimeJournal book={one.book} trigger={trigger} now={now} />
   const live = until == null && snap?.live
-  const change = snap && Number.isFinite(snap.changePct) ? `${snap.changePct.toFixed(2)}%` : '—'
-  const legend = overlays.ema || overlays.blackbox ? (
-    <p data-legend="1" className="text-[11px] text-[#8A94A6]">
-      {overlays.ema ? <><span className="text-[#00D9FF]">9 average</span> · <span className="text-[#00F5A0]">20 average</span> · dashed: VWAP. </> : null}
-      {overlays.blackbox ? 'Black: two zones overlap. ' : null}
-      {overlays.fvg ? 'Cyan and violet: gaps. ' : null}
-      {overlays.levels ? 'Amber: day, week, session and estimated volume levels.' : null}
-    </p>
-  ) : null
+  const move24 = snap && Number.isFinite(snap.changePct) ? `${snap.changePct.toFixed(2)}%` : '—'
+  const words: [IndicatorId, ReactNode][] = [
+    ['ema9', <span className="text-[#00D9FF]">EMA 9</span>], ['ema20', <span className="text-[#00F5A0]">EMA 20</span>], ['vwap', 'dashed: VWAP since 00:00 UTC'], ['blackbox', 'black: two zones overlap'], ['fvg', 'cyan and violet: gaps'],
+    ['levels', <span className="text-[#FFB800]">amber: day, week and session levels</span>], ['dayprofile', <span className="text-[#FFB800]">amber “est.”: volume levels estimated from candles</span>], ['profile', 'bars on the right: estimated volume by price'], ['liquidity', 'dotted: where stops may rest, a guess'],
+  ]
+  const key = words.filter(([id]) => shown(id))
+  const legend = key.length ? <p data-legend="1" className="text-[11px] text-[#8A94A6]">{key.map(([id, text], i) => <Fragment key={id}>{i ? ' · ' : ''}{text}</Fragment>)}</p> : null
+  const sheets = sheet === 'indicators' ? <PrimeIndicators on={on} setOn={setOn} have={have} /> : sheet === 'layout' ? <LayoutSheet store={store} change={change} latest={latest} problem={problem} phone={!wide} replay={until != null} move={() => setMoved((n) => n + 1)} /> : null
+  const toggle = (id: 'indicators' | 'layout') => setSheet((now) => (now === id ? '' : id))
 
   return (
     <div data-prime="1" className="min-h-dvh w-full max-w-[100vw] overflow-x-hidden pb-[calc(5rem+env(safe-area-inset-bottom))] text-[#F3F6FA] lg:pb-4">
@@ -227,7 +243,7 @@ export default function PrimeTerminal() {
             <span className="truncate text-sm font-semibold">{market.name.replace(' perp', '')}</span>
             <span data-live-price="1" className="num text-sm">{last ? formatPrice(sym, last) : '—'}</span>
             <span data-market-badge="1" className="rounded-full bg-[#00D9FF]/12 px-1.5 py-0.5 text-[10px] text-[#00D9FF]">{source?.kind ?? '…'}</span>
-            <span className={`num rounded-full px-2 py-0.5 text-[11px] ${(snap?.changePct ?? 0) >= 0 ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#FF3B6B]/12 text-[#FF3B6B]'}`}>{change}</span>
+            <span className={`num rounded-full px-2 py-0.5 text-[11px] ${(snap?.changePct ?? 0) >= 0 ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#FF3B6B]/12 text-[#FF3B6B]'}`}>{move24}</span>
           </button>
           <span className="ml-auto flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] text-[#8A94A6]">
             <span className={`h-2 w-2 rounded-full ${live ? 'pulse-dot bg-[#00F5A0]' : 'bg-[#8A94A6]'}`} />
@@ -245,7 +261,7 @@ export default function PrimeTerminal() {
               const q = quote(m.id)
               const price = m.id === sym && last ? last : q?.price
               return (
-                <button key={m.id} data-market={m.id} disabled={m.missing} title={m.note} onClick={() => pick({ market: m.id })} className={`shrink-0 rounded-xl px-3 py-2 text-left disabled:opacity-60 ${sym === m.id ? 'bg-[#101826] shadow-[0_0_16px_rgba(0,217,255,0.18)]' : 'glass'}`}>
+                <button key={m.id} data-market={m.id} disabled={m.missing} title={m.note} onClick={() => pickMarket(m.id)} className={`shrink-0 rounded-xl px-3 py-2 text-left disabled:opacity-60 ${sym === m.id ? 'bg-[#101826] shadow-[0_0_16px_rgba(0,217,255,0.18)]' : 'glass'}`}>
                   <div className="text-xs font-semibold">{m.id}</div>
                   <div className="num text-xs text-[#8A94A6]">{price ? formatPrice(m.id, price) : m.missing ? 'no feed' : '—'} <span className="text-[10px] text-[#00D9FF]">{m.id === sym ? source?.kind : q?.kind}</span> <span className={(q?.change ?? 0) >= 0 ? 'text-[#00F5A0]' : 'text-[#FF3B6B]'}>{q?.change == null ? '' : `${q.change.toFixed(2)}%`}</span></div>
                 </button>
@@ -260,9 +276,12 @@ export default function PrimeTerminal() {
           <div className="min-w-0 space-y-3">
             <div className="flex items-center gap-2">
               {TFS.map((item) => <button key={item.id} data-tf={item.id} aria-pressed={tf === item.id} disabled={blocked(item.id)} onClick={() => pickTf(item.id)} className={`rounded-full px-3 py-1.5 text-xs disabled:opacity-40 ${tf === item.id ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'glass text-[#8A94A6]'}`}>{item.label}</button>)}
-              <button className={`rounded-full px-3 py-1.5 text-xs ${showSub ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'glass text-[#8A94A6]'}`} onClick={() => setShowSub((v) => !v)}>Sub-panes</button>
+              <span className="ml-auto flex gap-2">
+                {([['indicators', 'Indicators', SlidersHorizontal], ['layout', 'Layout', LayoutTemplate]] as const).map(([id, label, Icon]) => <button key={id} data-sheet={id} aria-expanded={sheet === id} onClick={() => toggle(id)} className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs ${sheet === id ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'glass text-[#8A94A6]'}`}><Icon size={14} />{label}</button>)}
+              </span>
             </div>
-            <OverlayChips overlays={overlays} setOverlays={setOverlays} />
+            {sheet === 'indicators' ? null : <PrimeChips on={on} setOn={setOn} have={have} />}
+            {sheets}
             <MtfStrip rows={trends} active={tf} onPick={(next) => { if (!blocked(next)) pickTf(next) }} />
             {chart}
             {legend}
@@ -299,9 +318,9 @@ export default function PrimeTerminal() {
                     )
                   })}
                 </div>
-                <button aria-label="Indicators" aria-expanded={indicatorsOpen} className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${indicatorsOpen ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#101826] text-[#8A94A6]'}`} onClick={() => setIndicatorsOpen((v) => !v)}><SlidersHorizontal size={18} /></button>
+                {([['indicators', 'Indicators', SlidersHorizontal], ['layout', 'Chart layout', LayoutTemplate]] as const).map(([id, label, Icon]) => <button key={id} data-sheet={id} aria-label={label} aria-expanded={sheet === id} className={`flex h-11 w-10 shrink-0 items-center justify-center rounded-xl ${sheet === id ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#101826] text-[#8A94A6]'}`} onClick={() => toggle(id)}><Icon size={18} /></button>)}
               </div>
-              {indicatorsOpen ? <IndicatorSheet overlays={overlays} setOverlays={setOverlays} showSub={showSub} setShowSub={setShowSub} /> : null}
+              {sheets}
               {chart}
               {legend}
               {source_line}
@@ -323,7 +342,7 @@ export default function PrimeTerminal() {
       <nav className="bottom-nav fixed inset-x-0 bottom-0 z-30 lg:hidden">
         <div className="grid h-14 grid-cols-5" data-bottom-nav="1">
           {TABS.map(({ id, label, icon: Icon }) => (
-            <button key={id} data-tab={id} aria-pressed={tab === id} onClick={() => { setTab(id); window.scrollTo({ top: 0 }) }} className={`relative flex flex-col items-center justify-center gap-1 whitespace-nowrap text-[10px] ${tab === id ? 'text-[#00F5A0]' : 'text-[#8A94A6]'}`}>
+            <button key={id} data-tab={id} aria-pressed={tab === id} onClick={() => { change((s) => ({ ...s, tab: id })); window.scrollTo({ top: 0 }) }} className={`relative flex flex-col items-center justify-center gap-1 whitespace-nowrap text-[10px] ${tab === id ? 'text-[#00F5A0]' : 'text-[#8A94A6]'}`}>
               {tab === id ? <span className="absolute inset-x-5 top-0 h-0.5 rounded-full bg-[#00F5A0]" /> : null}
               <Icon size={20} strokeWidth={1.8} />
               {label}
@@ -338,7 +357,7 @@ export default function PrimeTerminal() {
             {PRIME_MARKETS.map((m) => {
               const q = quote(m.id)
               return (
-                <button key={m.id} data-market={m.id} disabled={m.missing} className="flex w-full items-center justify-between gap-3 rounded-xl bg-[#171E2B] px-3 py-2.5 text-left disabled:opacity-60" onClick={() => { pick({ market: m.id }); setMarketOpen(false) }}>
+                <button key={m.id} data-market={m.id} disabled={m.missing} className="flex w-full items-center justify-between gap-3 rounded-xl bg-[#171E2B] px-3 py-2.5 text-left disabled:opacity-60" onClick={() => { pickMarket(m.id); setMarketOpen(false) }}>
                   <span className="min-w-0"><span className="block font-semibold">{m.name}</span><span className="block text-[11px] text-[#8A94A6]">{m.note}</span></span>
                   <span className="num shrink-0 text-right text-sm">{q ? formatPrice(m.id, q.price) : m.missing ? 'no feed' : '—'}<span className="block text-[10px] text-[#00D9FF]">{q?.kind ?? ''}</span></span>
                 </button>

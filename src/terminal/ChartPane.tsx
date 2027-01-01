@@ -4,7 +4,9 @@ import {
   ColorType,
   HistogramSeries,
   LineSeries,
+  PriceScaleMode,
   TickMarkType,
+  createTextWatermark,
   createChart,
   createSeriesMarkers,
   type IChartApi,
@@ -19,6 +21,8 @@ import { SetupZones } from '../components/SetupZones'
 import { PlanOverlay, type PlanSpec } from '../components/PlanOverlay'
 import { ChartOverlays } from '../components/ChartOverlays'
 import { buildOverlayModel, type OverlayModel } from '../core/overlays'
+import { PANES, type PaneId } from '../core/prime/indicators'
+import { rangeOf, viewOf, type View } from '../core/layout'
 import { sanitizeCandles } from '../venues/bars'
 import { formatPrice, priceDigits } from '../venues/tfguard'
 
@@ -47,6 +51,28 @@ export interface OverlayFlags {
   plan: boolean
 }
 
+/**
+ * A chart whose parts are all switched on their own, and which remembers how it was left. Only PRIME passes this.
+ * Without it the chart works exactly as the other two workspaces know it.
+ */
+export interface OwnLayout {
+  each: { ema9: boolean; ema20: boolean; vwap: boolean; dayprofile: boolean }
+  /** One entry for each panel to show below the price. */
+  panes: Partial<Record<PaneId, { time: number; value: number; color?: string }[]>>
+  titles: Record<PaneId, string>
+  sizes: Partial<Record<PaneId, number>>
+  onSizes: (sizes: Partial<Record<PaneId, number>>) => void
+  grid: boolean
+  log: boolean
+  /** Which saved view this chart is, and the view itself if there is one. */
+  where: string
+  view: View | null
+  onView: (where: string, view: View | null) => void
+  /** Goes up when a view was chosen elsewhere and the chart has to move to it. */
+  moved: number
+}
+export const PANE_SHARE = 0.22
+
 export function ChartPane({
   chartKey,
   chartSym,
@@ -66,7 +92,9 @@ export function ChartPane({
   planStatus,
   trades,
   model: given,
+  own,
 }: {
+  own?: OwnLayout
   /** Levels worked out elsewhere, for the closed candles. Without it the chart finds its own. */
   model?: OverlayModel | null
   /** Past entries and exits, marked on their candles. */
@@ -112,7 +140,34 @@ export function ChartPane({
   const oiSigRef = useRef('')
   const [resetTick, setResetTick] = useState(0)
   const [picked, setPicked] = useState('')
+  const ownRef = useRef(own)
+  ownRef.current = own
+  const panesRef = useRef(new Map<PaneId, ISeriesApi<'Line'> | ISeriesApi<'Histogram'>>())
+  // Only a hand on the chart makes a view worth keeping. New candles and a new size also move it, but nobody asked for that.
+  const handRef = useRef(0)
+  const pendingRef = useRef<{ where: string; view: View; timer: number } | null>(null)
+  const keepView = () => {
+    const p = pendingRef.current
+    if (!p) return
+    window.clearTimeout(p.timer)
+    pendingRef.current = null
+    ownRef.current?.onView(p.where, p.view)
+  }
+  const noteView = () => {
+    const range = chartRef.current?.timeScale().getVisibleLogicalRange()
+    const now = ownRef.current
+    if (!range || !now || Date.now() > handRef.current || !renderedTimesRef.current.size) return
+    if (pendingRef.current) window.clearTimeout(pendingRef.current.timer)
+    pendingRef.current = { where: now.where, view: viewOf(range, renderedTimesRef.current.size), timer: window.setTimeout(keepView, 250) }
+  }
   const showLatest = (chart: IChartApi, count: number) => {
+    handRef.current = 0
+    const view = ownRef.current?.view
+    if (view) {
+      chart.timeScale().setVisibleLogicalRange(rangeOf(view, count))
+      chart.priceScale('right').applyOptions({ autoScale: true })
+      return
+    }
     // 180 bars on a phone are about 1.5px wide each, so open on the most recent ones.
     if (window.innerWidth < 1024 && count > 70) chart.timeScale().setVisibleLogicalRange(planSpecRef.current ? { from: count - 46, to: count + 24 } : { from: count - 64, to: count + 5 })
     else chart.timeScale().fitContent()
@@ -210,6 +265,7 @@ export function ChartPane({
       if (logical && wrap.current) wrap.current.dataset.logicalRange = `${logical.from.toFixed(2)}:${logical.to.toFixed(2)}`
     }
     chart.timeScale().subscribeVisibleTimeRangeChange(publishRange)
+    chart.timeScale().subscribeVisibleLogicalRangeChange(noteView)
     chartRef.current = chart
     candleRef.current = candlesSeries
     zonesRef.current = zones
@@ -223,6 +279,9 @@ export function ChartPane({
     oiSigRef.current = ''
     return () => {
       observer.disconnect()
+      keepView()
+      chart.timeScale().unsubscribeVisibleLogicalRangeChange(noteView)
+      panesRef.current.clear()
       chart.timeScale().unsubscribeVisibleTimeRangeChange(publishRange)
       chart.remove()
       chartRef.current = null
@@ -244,6 +303,7 @@ export function ChartPane({
       lastRenderedTimeRef.current = Number(bars[bars.length - 1]?.time ?? 0)
     }
     if (fresh) {
+      handRef.current = 0
       try {
         paintAll()
       } catch {
@@ -347,6 +407,88 @@ export function ChartPane({
     }
   }, [chartKey, candles, cvd, oi, funding, showSubPanes])
 
+  // Panels below the price. Each has its own series, and the candles are not touched when one comes or goes.
+  const paneIds = own ? PANES.filter((id) => own.panes[id]) : []
+  const paneKey = paneIds.join()
+  useEffect(() => {
+    const chart = chartRef.current
+    if (!chart || !own) return
+    for (const series of panesRef.current.values()) chart.removeSeries(series)
+    panesRef.current.clear()
+    for (const id of paneIds) {
+      const at = panesRef.current.size + 1
+      const line = { lineWidth: 1, priceLineVisible: false } as const
+      const bars = { priceLineVisible: false, base: 0 }
+      const series = id === 'volume' ? chart.addSeries(HistogramSeries, { ...bars, priceFormat: { type: 'volume' } }, at)
+        : id === 'funding' ? chart.addSeries(HistogramSeries, { ...bars, priceFormat: { type: 'custom', minMove: 0.000001, formatter: (x: number) => `${(x * 100).toFixed(4)}%` } }, at)
+          : chart.addSeries(LineSeries, id === 'rsi'
+            ? { ...line, color: '#8B5CF6', priceFormat: { type: 'price', precision: 1, minMove: 0.1 }, autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }) }
+            : { ...line, color: id === 'cvd' ? '#00F5A0' : '#8B949E', priceFormat: { type: 'volume' } }, at)
+      for (const price of id === 'rsi' ? [30, 70] : id === 'cvd' ? [0] : []) series.createPriceLine({ price, color: '#8B949E', lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: '' })
+      panesRef.current.set(id, series)
+      if (id === 'rsi') series.priceScale().applyOptions({ scaleMargins: { top: 0.08, bottom: 0.08 } })
+      const pane = chart.panes()[at]!
+      createTextWatermark(pane, { horzAlign: 'left', vertAlign: 'top', lines: [{ text: own.titles[id], color: '#8A94A6', fontSize: 10, fontFamily: 'JetBrains Mono, monospace' }] })
+    }
+  }, [paneKey, own === undefined])
+  useEffect(() => {
+    if (!own) return
+    for (const [id, series] of panesRef.current) series.setData((own.panes[id] ?? []).map((p) => ({ time: Math.floor(p.time / 1000) as UTCTimestamp, value: p.value, ...(p.color ? { color: p.color } : {}) })))
+    if (wrap.current) wrap.current.dataset.panes = paneIds.map((id) => `${id}:${own.panes[id]!.length}`).join()
+  }, [paneKey, own?.panes])
+  const sizeKey = JSON.stringify(own?.sizes ?? {})
+  useEffect(() => {
+    const panes = chartRef.current?.panes() ?? []
+    if (!own) return
+    panes[0]?.setStretchFactor(1)
+    paneIds.forEach((id, i) => panes[i + 1]?.setStretchFactor(own.sizes[id] ?? PANE_SHARE))
+  }, [paneKey, sizeKey])
+  useEffect(() => {
+    if (!own) return
+    chartRef.current?.applyOptions({ layout: { panes: { separatorColor: 'rgba(148,163,184,0.25)', separatorHoverColor: 'rgba(0,217,255,0.2)', enableResize: true } }, grid: { vertLines: { visible: own.grid }, horzLines: { visible: own.grid } } })
+    chartRef.current?.priceScale('right').applyOptions({ mode: own.log ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal })
+  }, [own?.grid, own?.log])
+  useEffect(() => {
+    if (!own?.moved || !chartRef.current || !renderedTimesRef.current.size) return
+    showLatest(chartRef.current, renderedTimesRef.current.size)
+  }, [own?.moved])
+  useEffect(() => {
+    const el = wrap.current
+    if (!el || !own) return
+    const down = () => { handRef.current = Infinity }
+    // A flick keeps rolling for a moment after the finger has left.
+    const up = () => {
+      if (handRef.current !== Infinity) return
+      handRef.current = Date.now() + 1500
+      const now = ownRef.current
+      const panes = chartRef.current?.panes() ?? []
+      const price = panes[0]?.getStretchFactor() ?? 0
+      if (!now || !(price > 0)) return
+      const shares = [...panesRef.current.keys()].map((id, i) => [id, Math.round((panes[i + 1]!.getStretchFactor() / price) * 1000) / 1000] as const)
+      if (shares.some(([id, share]) => Math.abs(share - (now.sizes[id] ?? PANE_SHARE)) > 0.002)) now.onSizes({ ...now.sizes, ...Object.fromEntries(shares) })
+    }
+    const wheel = () => { handRef.current = Date.now() + 500 }
+    const hide = () => keepView()
+    el.addEventListener('mousedown', down, true)
+    el.addEventListener('touchstart', down, { capture: true, passive: true })
+    window.addEventListener('mouseup', up)
+    window.addEventListener('touchend', up)
+    window.addEventListener('touchcancel', up)
+    el.addEventListener('wheel', wheel, { capture: true, passive: true })
+    window.addEventListener('pagehide', hide)
+    document.addEventListener('visibilitychange', hide)
+    return () => {
+      el.removeEventListener('mousedown', down, true)
+      el.removeEventListener('touchstart', down, { capture: true })
+      window.removeEventListener('mouseup', up)
+      window.removeEventListener('touchend', up)
+      window.removeEventListener('touchcancel', up)
+      el.removeEventListener('wheel', wheel, { capture: true })
+      window.removeEventListener('pagehide', hide)
+      document.removeEventListener('visibilitychange', hide)
+    }
+  }, [own === undefined])
+
   // Tapping a black box shows its plan on the chart. Tapping again, or elsewhere, hides it.
   const pickedBox = picked ? (overlayRef.current?.model?.boxes.find((box) => box.id === picked) ?? null) : null
   useEffect(() => setPicked(''), [chartKey, showSubPanes])
@@ -400,11 +542,18 @@ export function ChartPane({
   // Make room for the plan when it first appears on this chart.
   const hasPlan = Boolean(planShown)
   useEffect(() => {
+    if (own?.view || pendingRef.current) return
     if (hasPlan && chartRef.current && candles.length) showLatest(chartRef.current, sanitizeCandles(candles).length)
   }, [hasPlan, chartKey])
 
   useEffect(() => {
     if (resetTick === 0) return
+    if (own) {
+      if (pendingRef.current) window.clearTimeout(pendingRef.current.timer)
+      pendingRef.current = null
+      own.onView(own.where, null)
+      ownRef.current = { ...own, view: null }
+    }
     if (chartRef.current) showLatest(chartRef.current, sanitizeCandles(candles).length)
   }, [resetTick])
 
@@ -499,9 +648,9 @@ export function ChartPane({
     try {
       const settled = clean.length > 1 ? clean.slice(0, -1) : clean
       const model = given ?? buildOverlayModel(settled)
-      overlayRef.current?.setModel(model, { ...overlays, plan: Boolean(planSpecRef.current) }, settled)
+      overlayRef.current?.setModel(model, { ...overlays, plan: Boolean(planSpecRef.current), each: ownRef.current?.each }, settled)
       const times = new Set(clean.map((c) => Math.floor(c.time / 1000)))
-      const markers = overlays.patterns
+      const breaks = overlays.patterns
         ? model.structure.slice(-2).map((s) => ({
             time: Math.floor(s.time / 1000) as UTCTimestamp,
             position: (s.side === 'bull' ? 'belowBar' : 'aboveBar') as 'belowBar' | 'aboveBar',
@@ -509,7 +658,9 @@ export function ChartPane({
             shape: (s.side === 'bull' ? 'arrowUp' : 'arrowDown') as 'arrowUp' | 'arrowDown',
             text: s.kind,
           }))
-        : overlays.liquidity
+        : []
+      // The older chart shows sweeps only while patterns are off. With separate switches both are shown.
+      const sweeps = overlays.liquidity && (ownRef.current || !overlays.patterns)
           ? model.liquidity.filter((m) => m.kind === 'SWEEP').slice(-3).map((m) => ({
               time: Math.floor(m.time / 1000) as UTCTimestamp,
               position: 'aboveBar' as const,
@@ -518,20 +669,26 @@ export function ChartPane({
               text: 'SWEEP',
             }))
           : []
-      markersRef.current?.setMarkers(markers.filter((m) => times.has(Number(m.time))))
+      markersRef.current?.setMarkers([...breaks, ...sweeps].filter((m) => times.has(Number(m.time))).sort((a, b) => Number(a.time) - Number(b.time)))
     } catch {
       overlayRef.current?.setModel(null, overlays, clean)
     }
     }, 0)
     return () => window.clearTimeout(overlayTimer)
-  }, [drawKey, overlays, chartSym, showSubPanes, hasPlan, given])
+  }, [drawKey, overlays, chartSym, showSubPanes, hasPlan, given, own?.each])
+
+  const zoom = (factor: number) => {
+    handRef.current = Date.now() + 500
+    zoomChart(chartRef.current, factor)
+    noteView()
+  }
 
   return (
     <div className="relative h-full w-full min-w-0 max-w-full overflow-hidden">
       <div ref={wrap} data-chart-pane="1" data-chart-sym={chartSym} data-page-pan={pagePan ? '1' : '0'} className="h-full w-full min-w-0 max-w-full overflow-hidden" />
-      {(overlays.plan && planStatus) || (boxStatus && overlays.blackbox) ? (
+      {((own || overlays.plan) && planStatus) || (boxStatus && overlays.blackbox) ? (
         <div data-box-status="1" className={`pointer-events-none absolute left-2 z-10 rounded-md bg-black/75 px-2 py-1 text-[11px] font-semibold leading-tight text-[#F3F6FA] ${expanded ? 'top-[calc(3rem+env(safe-area-inset-top))]' : 'top-12'}`}>
-          {overlays.plan && planStatus ? <div data-plan-status="1">{planStatus}</div> : null}
+          {(own || overlays.plan) && planStatus ? <div data-plan-status="1">{planStatus}</div> : null}
           {boxStatus && overlays.blackbox ? <div className="mt-0.5 font-normal text-[#8A94A6]">{planShown ? 'Box: ' : ''}{boxStatus}</div> : null}
         </div>
       ) : null}
@@ -549,8 +706,8 @@ export function ChartPane({
         </div>
       ) : null}
       <div className={`absolute left-2 z-10 flex gap-1 ${expanded ? 'top-[calc(0.5rem+env(safe-area-inset-top))]' : 'top-2'}`} data-chart-toolbar="1">
-        <button className="glass h-8 w-8 rounded-full text-[14px] text-[#F3F6FA]" onClick={() => zoomChart(chartRef.current, 1.25)} aria-label="Zoom out">−</button>
-        <button className="glass h-8 w-8 rounded-full text-[14px] text-[#F3F6FA]" onClick={() => zoomChart(chartRef.current, 0.75)} aria-label="Zoom in">+</button>
+        <button className="glass h-8 w-8 rounded-full text-[14px] text-[#F3F6FA]" onClick={() => zoom(1.25)} aria-label="Zoom out">−</button>
+        <button className="glass h-8 w-8 rounded-full text-[14px] text-[#F3F6FA]" onClick={() => zoom(0.75)} aria-label="Zoom in">+</button>
         <button className="glass h-8 rounded-full px-3 text-[11px] text-[#8A94A6]" onClick={() => setResetTick((n) => n + 1)}>Reset</button>
         <button className="glass h-8 rounded-full px-3 text-[11px] text-[#8A94A6] lg:hidden" onClick={onExpand}>{expanded ? 'Close' : 'Expand'}</button>
       </div>

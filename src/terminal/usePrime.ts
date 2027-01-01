@@ -5,7 +5,7 @@ import { readBook, record, writeBook, type Alert, type Book } from '../core/prim
 import type { Liquidation } from '../core/prime/liquidity'
 import type { PrimeView, RunOptions } from '../core/prime/live'
 import type { Timeframe, VenueSnapshot } from '../venues/fetch'
-import { candlesFrom, costsOf, findSource, historyStart, loadPrimeChart, loadPrimeQuotes, primeStream, type PrimeMarket, type PrimeQuote, type Source } from '../venues/prime'
+import { candlesFrom, costsOf, findSource, historyStart, loadPrimeChart, loadPrimeHistory, loadPrimeQuotes, primeStream, type PrimeMarket, type PrimeQuote, type Source } from '../venues/prime'
 import { applyCandle, applyTrade, mergeCandles } from '../venues/stream'
 
 interface History { rows: Candle[]; fine: Candle[]; at: number }
@@ -123,6 +123,26 @@ export function usePrime(market: PrimeMarket, tf: Timeframe, until: number | nul
     }
   }, [market, source, tf])
 
+  // Past open interest and funding, for their panels only. The engine never sees them.
+  const [reported, setReported] = useState<{ tf: Timeframe; source: Source; oi: { time: number; value: number }[]; funding: { time: number; value: number }[] } | null>(null)
+  useEffect(() => {
+    if (source?.kind !== 'PERP') return
+    let dead = false
+    const load = () => {
+      if (document.hidden) return
+      void loadPrimeHistory(source, tf).then((next) => {
+        // One failed refresh does not empty a panel that already has figures.
+        if (!dead) setReported((old) => { const same = old?.tf === tf && old.source === source ? old : null; return { tf, source, oi: next.oi.length ? next.oi : same?.oi ?? [], funding: next.funding.length ? next.funding : same?.funding ?? [] } })
+      })
+    }
+    load()
+    const id = window.setInterval(load, 60_000)
+    return () => {
+      dead = true
+      window.clearInterval(id)
+    }
+  }, [source, tf])
+
   useEffect(() => {
     const pull = () => void (document.hidden ? null : loadPrimeQuotes().then(setQuotes))
     pull()
@@ -165,5 +185,5 @@ export function usePrime(market: PrimeMarket, tf: Timeframe, until: number | nul
     setBook(next)
   }
   const span = useMemo(() => (history ? { first: history.rows[0]!.time + M15, last: Math.floor(history.at / M15) * M15 } : null), [history])
-  return { source, history, snap, view, error, forced, quotes, book, setRisk, now, span }
+  return { reported: reported?.tf === tf && reported.source === source ? reported : null, source, history, snap, view, error, forced, quotes, book, setRisk, now, span }
 }

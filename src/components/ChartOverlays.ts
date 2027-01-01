@@ -1,4 +1,4 @@
-import { px } from '../core/math'
+import { px } from '../core/math.ts'
 import type {
   IChartApi,
   IPrimitivePaneRenderer,
@@ -11,7 +11,7 @@ import type {
   UTCTimestamp,
 } from 'lightweight-charts'
 import type { Candle } from '../core/events'
-import { nearest, type OverlayModel } from '../core/overlays'
+import { nearest, type OverlayModel } from '../core/overlays.ts'
 
 export interface OverlayDrawFlags {
   /** A trade plan is drawn to the right of the last candle, so boxes stop there. */
@@ -25,6 +25,8 @@ export interface OverlayDrawFlags {
   liquidity: boolean
   volProfile: boolean
   ema: boolean
+  /** Separate switches. With them every layer is drawn on its own, and none takes the place of another. */
+  each?: { ema9: boolean; ema20: boolean; vwap: boolean; dayprofile: boolean }
 }
 
 const EMPTY_FLAGS: OverlayDrawFlags = {
@@ -132,11 +134,23 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
       }
       // Labels are placed here and painted by LabelRenderer above the candles. One that cannot sit
       // next to its own price is dropped, because a label beside the wrong price is worse than none.
+      const placedAt: { y: number; from: number; to: number }[] = []
       const pill = (text: string, x: number, y: number, color: string) => {
         const gap = 19 * vpr
         const top = TOOLBAR_PX * vpr
         const floor = height - 40 * vpr
         if (y < top || y > floor) return
+        if (flags.each) {
+          // Beside the other label rather than in place of it, and always at its own price.
+          ctx.font = `${Math.round(10 * vpr)}px "JetBrains Mono", monospace`
+          const w = ctx.measureText(text).width + 14 * hpr
+          let from = Math.max(4 * hpr, x)
+          for (let hit; (hit = placedAt.find((p) => Math.abs(p.y - y) < 17 * vpr && from < p.to && from + w > p.from));) from = hit.to
+          if (from + w > width && from > x) return
+          placedAt.push({ y, from, to: from + w })
+          labels.push({ text, x: from, y, color })
+          return
+        }
         const placed = [0, gap * 0.6, -gap * 0.6, gap, -gap].map((d) => y + d).find((at) => at >= top && at <= floor && usedY.every((u) => Math.abs(u - at) >= gap))
         if (placed == null) return
         usedY.push(placed)
@@ -257,7 +271,10 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
           )
         }
       }
-      if (flags.levels) {
+      if (flags.each) {
+        const own = (volume: boolean, limit: number) => nearest(model.levels.filter((row) => Boolean(row.volume) === volume), (row) => row.price, price, limit)
+        for (const lvl of [...(flags.levels ? own(false, 4) : []), ...(flags.each.dayprofile ? own(true, 3) : [])]) ray(lvl.price, '#FFB800', `${lvl.label} ${px(lvl.price, 1)}`, [5, 4])
+      } else if (flags.levels) {
         for (const lvl of nearest(model.levels, (row) => row.price, price, 2)) {
           ray(lvl.price, '#FFB800', `${lvl.label} ${px(lvl.price, 1)} · ${lvl.strength}`, [5, 4])
         }
@@ -304,7 +321,31 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
           if (m.kind === 'SWEEP' && x != null && y != null) pill('SWEEP', x, y, '#FFB800')
         }
       }
-      if (flags.ema) {
+      if (flags.each) {
+        const curve = (values: number[], color: string, dash: number[]) => {
+          ctx.save()
+          ctx.strokeStyle = color
+          ctx.lineWidth = 1.2 * hpr
+          ctx.setLineDash(dash.map((d) => d * hpr))
+          ctx.beginPath()
+          let started = false
+          candles.forEach((c, i) => {
+            const value = values[i]
+            const x = xOf(c.time)
+            const y = value != null && Number.isFinite(value) ? yOf(value) : null
+            if (x == null || y == null) started = false
+            else if (started) ctx.lineTo(x, y)
+            else {
+              ctx.moveTo(x, y)
+              started = true
+            }
+          })
+          ctx.stroke()
+          ctx.restore()
+        }
+        for (const row of model.ema) if (row.period === 9 ? flags.each.ema9 : row.period === 20 && flags.each.ema20) curve(row.values, row.period === 9 ? '#00D9FF' : '#00F5A0', [])
+        if (flags.each.vwap) curve(model.vwap, '#00D9FF', [4, 3])
+      } else if (flags.ema) {
         const colors = ['#00D9FF', '#00F5A0', '#FFB800', '#8B5CF6']
         model.ema.forEach((row, idx) => {
           ctx.strokeStyle = colors[idx] ?? '#00D9FF'

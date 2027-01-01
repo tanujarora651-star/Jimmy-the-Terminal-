@@ -9,7 +9,7 @@ import { profileFromCandles } from './profile.ts'
 import type { Trigger } from './rules.ts'
 
 /** PRIME's own levels in the shape the shared chart already draws. `candles` are the closed ones on the chart. */
-export function primeOverlay(v: PrimeView, candles: Candle[], tf: number, trigger: Trigger): OverlayModel {
+export function primeOverlay(v: PrimeView, candles: Candle[], tf: number, trigger: Trigger, vwap: number[] = []): OverlayModel {
   const shared = buildOverlayModel(candles)
   const first = candles[0]?.time ?? 0
   const last = candles.at(-1)?.time ?? 0
@@ -40,7 +40,7 @@ export function primeOverlay(v: PrimeView, candles: Candle[], tf: number, trigge
     gaps: v.zones.filter((z) => z.kind === 'FVG').map((z) => ({ side: z.side > 0 ? 'bull' : 'bear', top: z.top, bottom: z.bottom, time: at(z.from), fill: z.fill > 0 ? 'partial' : 'fresh' })),
     levels: [
       ...pools.map((p) => ({ price: p.price, label: p.label.replace('Previous ', 'Prev ').replace(' session', ''), strength: 1 })),
-      ...(v.profile ? [{ price: v.profile.poc, label: 'Prev day POC est.', strength: 1 }, { price: v.profile.vah, label: 'Prev day VAH est.', strength: 1 }, { price: v.profile.val, label: 'Prev day VAL est.', strength: 1 }] : []),
+      ...(v.profile ? [{ price: v.profile.poc, label: 'Prev day POC est.', strength: 1, volume: true }, { price: v.profile.vah, label: 'Prev day VAH est.', strength: 1, volume: true }, { price: v.profile.val, label: 'Prev day VAL est.', strength: 1, volume: true }] : []),
     ],
     trends: [...line('high'), ...line('low')],
     pattern: null,
@@ -50,6 +50,7 @@ export function primeOverlay(v: PrimeView, candles: Candle[], tf: number, trigge
       ...v.pools.filter((p) => p.breached != null && p.used != null).map((p) => ({ kind: 'SWEEP' as const, time: at(p.used! - 1), price: p.price, label: `${p.label} swept` })),
     ],
     ema: [9, 20].map((period) => ({ period, values: ema(closes, period) })),
+    vwap,
     profile: profile?.bins ?? [],
     poc: profile?.poc ?? 0,
   }

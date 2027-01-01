@@ -11,19 +11,35 @@ const PLACES = [
 ] as const
 type Place = (typeof PLACES)[number]['id']
 
+const KEY = 'jimmy.place'
+function lastPlace(): Place {
+  try {
+    const saved = localStorage.getItem(KEY)
+    return PLACES.find((p) => p.id === saved)?.id ?? 'one'
+  } catch {
+    return 'one'
+  }
+}
+
 /**
- * The app opens on the 1% strategy. The other workspaces are loaded the first time they are opened and then stay
+ * The app opens on the 1% strategy the first time, and after that on the workspace that was last in use. The 1% strategy
+ * is always loaded, as before. The other workspaces are loaded the first time they are opened and then stay
  * alive in the background at full width, so coming back finds the chart, the tab and the scroll position as they were.
  */
 export function Root() {
-  const [place, setPlace] = useState<Place>('one')
-  const [opened, setOpened] = useState<Place[]>(['one'])
+  const [place, setPlace] = useState<Place>(lastPlace)
+  const [opened, setOpened] = useState<Place[]>(() => [...new Set<Place>(['one', place])])
   const scroll = useRef<Partial<Record<Place, number>>>({})
   const go = (next: Place) => {
     if (next === place) return
     scroll.current[place] = window.scrollY
     setOpened((list) => (list.includes(next) ? list : [...list, next]))
     setPlace(next)
+    try {
+      localStorage.setItem(KEY, next)
+    } catch {
+      /* storage is optional */
+    }
     requestAnimationFrame(() => window.scrollTo({ top: scroll.current[next] ?? 0 }))
   }
   const views: Record<Place, ReactNode> = { one: <BtcTerminal onOld={() => go('old')} />, prime: <PrimeTerminal />, old: <OldTerminal /> }
