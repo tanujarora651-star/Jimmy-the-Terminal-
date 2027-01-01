@@ -24,7 +24,7 @@ import { LayoutSheet, PrimeChips, PrimeIndicators } from './PrimeLayout'
 import { TradesCard } from './PrimeTrades'
 import { BookPanel, MtfStrip, TFS } from './shared'
 import { alertState, notify, switchAlerts } from './tradeAlerts'
-import { SetupBar } from './SetupBar'
+import { SetupBar, setupStatus } from './SetupBar'
 import { useLegends } from './useLegends'
 import { useLayout } from './useLayout'
 import { usePrime } from './usePrime'
@@ -178,7 +178,10 @@ export default function PrimeTerminal() {
     timer.current = window.setTimeout(() => setToast(''), 9000)
   })
   const [draw, setDraw] = useState(() => { try { return localStorage.getItem('jimmy.prime.legends') !== '0' } catch { return true } })
-  const drawn = useMemo(() => (model && btc && draw && legend.states ? { ...model, plans: [...(model.plans ?? []), ...legendLines(legend.states.filter((s) => follow || s.id === 'steady'))] } : model), [model, btc, draw, follow, legend.states])
+  // With one setup followed, the Bitcoin chart draws that setup and the black box. A PRIME plan appears there only after a tap on it.
+  const calm = btc && !follow && !picked
+  const steady = legend.states?.find((s) => s.id === 'steady')
+  const drawn = useMemo(() => (model && btc && ((draw && legend.states) || calm) ? { ...model, boxes: calm ? model.boxes.map(quiet) : model.boxes, plans: [...(calm ? [] : model.plans ?? []), ...(!draw || !legend.states ? [] : legendLines(legend.states.filter((s) => follow || s.id === 'steady')))] } : model), [model, btc, draw, follow, calm, legend.states])
   const plan = view?.feed.ok ? focus : null
   const paused = riskState(one.book, trigger, now).pause
   const marks = useMemo(() => marksOf(view, both, step), [view, both, step])
@@ -243,20 +246,20 @@ export default function PrimeTerminal() {
             }}
             overlays={overlays}
             model={drawn ?? EMPTY}
-            plan={planOf(plan, last)}
-            planStatus={view ? `${btc && !follow ? 'PRIME PLAN: ' : ''}${statusOf(single, trigger, paused)}` : 'READING CANDLES…'}
+            plan={calm ? null : planOf(plan, last)}
+            planStatus={calm ? `BTC SETUP: ${steady ? setupStatus(steady, btcPrice, Math.floor(now / DAY) * DAY).title : '…'} · PAPER` : view ? `${btc && !follow ? 'PRIME PLAN: ' : ''}${statusOf(single, trigger, paused)}` : 'READING CANDLES…'}
             boxStatus=""
-            trades={on.trades ? marks : NONE}
+            trades={on.trades && !calm ? marks : NONE}
           />
         </ErrorBoundary>
       ) : <div className="flex h-full items-center justify-center px-4 text-center text-sm text-[#8A94A6]">{one.error || `Loading ${market.name}…`}</div>}
       {until == null && candles.length && candlesAreStale(candles, tf) ? <div className="pointer-events-none absolute inset-x-0 bottom-10 z-10 text-center text-xs text-[#FFB800]">Updating candles…</div> : null}
     </div>
   )
-  const boxes = view?.feed.ok && on.blackbox ? blackBoxes(view, both) : []
+  const boxes = view?.feed.ok && on.blackbox ? blackBoxes(view, both).map((b) => (calm ? quiet(b) : b)) : []
   const boxLine = view?.feed.ok && on.blackbox ? (
     <section data-black-boxes={boxes.length} className="rounded-2xl border border-white/10 bg-black px-3 py-2 text-xs">
-      <div className="flex items-center justify-between gap-2"><h3 className="font-semibold">Black box</h3><span className="text-[10px] text-[#8A94A6]">Jimmy’s own, failed its test · paper</span></div>
+      <div className="flex items-center justify-between gap-2"><h3 className="font-semibold">Black box</h3><span className="text-[10px] text-[#8A94A6]">{calm ? 'To look at only, failed its test' : 'Jimmy’s own, failed its test · paper'}</span></div>
       {boxes.length ? boxes.map((b) => {
         const away = last ? Math.max(0, b.bottom - last, last - b.top) / last * 100 : null
         return <div key={b.id} data-black-box={b.state} className="num mt-1 flex flex-wrap justify-between gap-x-3"><span><span className={b.state === 'BUY' ? 'text-[#00F5A0]' : 'text-[#FF3B6B]'}>{b.state}</span> {formatPrice(sym, b.bottom)} to {formatPrice(sym, b.top)}</span><span className="text-[#C5CCD8]">{b.status}{away == null ? '' : away === 0 ? ' · price is inside' : ` · ${away.toFixed(1)}% away`}</span></div>
@@ -345,8 +348,9 @@ export default function PrimeTerminal() {
         </div>
       </header>
       <div className="border-b border-[rgba(148,163,184,0.14)] bg-[#05070D] px-3 py-2 lg:px-4">
-        <SetupBar state={legend.states?.find((s) => s.id === 'steady')} price={btcPrice} problem={legend.error || (legend.few ? 'Too few daily candles from this price source.' : '')} now={now} onOpen={() => {
+        <SetupBar state={steady} price={btcPrice} problem={legend.error || (legend.few ? 'Too few daily candles from this price source.' : '')} now={now} onOpen={() => {
           if (sym !== 'BTC') pickMarket('BTC')
+          setPicked('')
           setUntil(null)
           change((s) => ({ ...s, tab: 'chart' }))
           window.setTimeout(() => document.querySelector('[data-legends]')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 250)
@@ -462,4 +466,6 @@ export default function PrimeTerminal() {
 }
 
 /** Until the engine has answered, nothing is drawn. The chart must not fall back to the other workspace's levels. */
+/** A box that is only there to be looked at does not speak of a trade: the trade of the day is the one in the bar at the top. */
+const quiet = <T extends { status?: string }>(b: T): T => ({ ...b, status: b.status === 'wait for tap' ? 'not touched yet' : 'already touched' })
 const EMPTY = { boxes: [], zones: [], gaps: [], levels: [], trends: [], pattern: null, structure: [], liquidity: [], ema: [], vwap: [], profile: [], poc: 0 }
