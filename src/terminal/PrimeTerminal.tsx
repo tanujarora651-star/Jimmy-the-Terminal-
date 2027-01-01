@@ -19,10 +19,12 @@ import { PRIME_MARKETS, costsOf } from '../venues/prime'
 import { TIMEFRAME_MS, candlesAreStale, formatPrice } from '../venues/tfguard'
 import { ChartPane, type OverlayFlags, type OwnLayout, type TradeMark } from './ChartPane'
 import { EvidenceCard, LiquidityCard, MethodPick, PASSED, PlansCard, PrimeCard, PrimeJournal, PrimeResults, RiskCard, TriggerPick } from './PrimeCards'
+import { LegendResults, LegendsCard, legendLines } from './LegendsCard'
 import { LayoutSheet, PrimeChips, PrimeIndicators } from './PrimeLayout'
 import { TradesCard } from './PrimeTrades'
 import { BookPanel, MtfStrip, TFS } from './shared'
 import { alertState, notify, switchAlerts } from './tradeAlerts'
+import { useLegends } from './useLegends'
 import { useLayout } from './useLayout'
 import { usePrime } from './usePrime'
 import { usePrimeScan } from './usePrimeScan'
@@ -159,6 +161,16 @@ export default function PrimeTerminal() {
   const vwap = useMemo(() => (whole && base ? sessionVwap(whole, base.step, closed, step) : []), [whole?.at(-1)?.time, whole?.length, closed[0]?.time, closed.at(-1)?.time, step])
   const model = useMemo(() => (view && closed.length > 20 ? primeOverlay(view, closed, until != null ? Math.max(step, M15) : step, trigger, vwap, focus) : null), [view, closed.at(-1)?.time, closed.length, step, trigger, vwap, focus])
   const last = until != null ? view?.price : snap?.last
+  // Bitcoin only. They are about today, so a replay does not show them.
+  const btc = sym === 'BTC' && until == null
+  const legend = useLegends(btc && source ? (source.kind === 'PERP' ? 'perp' : 'spot') : null, btc ? snap?.last : undefined, (title, text, id) => {
+    setToast(`${title}. ${text}`)
+    void notify(title, text, id)
+    window.clearTimeout(timer.current)
+    timer.current = window.setTimeout(() => setToast(''), 9000)
+  })
+  const [draw, setDraw] = useState(() => { try { return localStorage.getItem('jimmy.prime.legends') !== '0' } catch { return true } })
+  const drawn = useMemo(() => (model && btc && draw && legend.states ? { ...model, plans: [...(model.plans ?? []), ...legendLines(legend.states)] } : model), [model, btc, draw, legend.states])
   const plan = view?.feed.ok ? focus : null
   const paused = riskState(one.book, trigger, now).pause
   const marks = useMemo(() => marksOf(view, both, step), [view, both, step])
@@ -222,7 +234,7 @@ export default function PrimeTerminal() {
               onView: (at, v) => change((s) => withView(s, at, v)),
             }}
             overlays={overlays}
-            model={model ?? EMPTY}
+            model={drawn ?? EMPTY}
             plan={planOf(plan, last)}
             planStatus={view ? statusOf(single, trigger, paused) : 'READING CANDLES…'}
             boxStatus=""
@@ -260,6 +272,7 @@ export default function PrimeTerminal() {
   )
   const call = <PrimeCard sym={sym} view={single} trigger={trigger} paused={paused} now={until ?? now} replay={until != null} mark={snap?.last} />
   const trades = <TradesCard scans={scans} sym={sym} method={show} quotes={one.quotes} alerts={alerts} onAlerts={(on) => void switchAlerts(on).then(setAlerts)} onPick={(id, p) => { if (id !== sym) pickMarket(id); setPicked(p.key); setMoved((n) => n + 1); change((s) => ({ ...s, trigger: p.trigger })); window.scrollTo({ top: 0, behavior: 'smooth' }) }} />
+  const famous = btc ? <LegendsCard {...legend} drawn={draw} onDraw={(on) => { setDraw(on); try { localStorage.setItem('jimmy.prime.legends', on ? '1' : '0') } catch { /* storage is optional */ } }} /> : null
   const evidence = <EvidenceCard view={single} trigger={trigger} />
   const trigs = <><MethodPick method={show} onPick={(m) => { setPicked(''); change((s) => ({ ...s, show: m })) }} />{all ? null : <TriggerPick trigger={trigger} onPick={(t) => change((s) => ({ ...s, trigger: t }))} />}</>
   const plans = <PlansCard sym={sym} view={view} trigger={both} now={until ?? now} main={focus} onPick={all ? (p) => { setPicked(p.key); change((s) => ({ ...s, tab: 'chart' })); window.scrollTo({ top: 0, behavior: 'smooth' }) } : undefined} />
@@ -273,7 +286,7 @@ export default function PrimeTerminal() {
     ['levels', <span className="text-[#FFB800]">amber: day, week and session levels</span>], ['dayprofile', <span className="text-[#FFB800]">amber “est.”: volume levels estimated from candles</span>], ['profile', 'bars on the right: estimated volume by price'], ['liquidity', 'dotted: where stops may rest, a guess'],
   ]
   const key = words.filter(([id]) => shown(id))
-  const legend = key.length ? <p data-legend="1" className="text-[11px] text-[#8A94A6]">{key.map(([id, text], i) => <Fragment key={id}>{i ? ' · ' : ''}{text}</Fragment>)}</p> : null
+  const legendLine = key.length ? <p data-legend="1" className="text-[11px] text-[#8A94A6]">{key.map(([id, text], i) => <Fragment key={id}>{i ? ' · ' : ''}{text}</Fragment>)}</p> : null
   const sheets = sheet === 'indicators' ? <PrimeIndicators on={on} setOn={setOn} have={have} /> : sheet === 'layout' ? <LayoutSheet store={store} change={change} latest={latest} problem={problem} phone={!wide} replay={until != null} move={() => setMoved((n) => n + 1)} /> : null
   const toggle = (id: 'indicators' | 'layout') => setSheet((now) => (now === id ? '' : id))
 
@@ -326,12 +339,13 @@ export default function PrimeTerminal() {
             {sheets}
             <MtfStrip rows={trends} active={tf} onPick={(next) => { if (!blocked(next)) pickTf(next) }} />
             {chart}
-            {legend}
+            {legendLine}
             {source_line}
             {replay}
             {journal}
           </div>
           <div className="space-y-3">
+            {famous}
             {trades}
             {trigs}
             {call}
@@ -342,6 +356,7 @@ export default function PrimeTerminal() {
           <div className="space-y-3">
             {risk}
             {map}
+            <LegendResults />
             <PrimeResults />
           </div>
         </div>
@@ -365,8 +380,9 @@ export default function PrimeTerminal() {
               </div>
               {sheets}
               {chart}
-              {legend}
+              {legendLine}
               {source_line}
+              {famous}
               {trades}
               {trigs}
               {call}
@@ -379,7 +395,7 @@ export default function PrimeTerminal() {
           {tab === 'plans' ? <div className="space-y-3">{trigs}{plans}</div> : null}
           {tab === 'risk' ? risk : null}
           {tab === 'journal' ? <div className="space-y-3">{trigs}{journal}</div> : null}
-          {tab === 'tests' ? <PrimeResults /> : null}
+          {tab === 'tests' ? <div className="space-y-3"><LegendResults /><PrimeResults /></div> : null}
         </div>
       )}
 
