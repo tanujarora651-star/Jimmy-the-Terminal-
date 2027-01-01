@@ -202,9 +202,12 @@ function replay(s: Signal, rows: Candle[], fine: Candle[], costs: Costs): Trade 
 
 export const isOpen = (p: PlanView) => Boolean(p.trade && p.trade.closed == null)
 
+/** Open, or confirmed on the newest close and filling in the next minute. */
+export const isOn = (p: PlanView, asOf: number) => isOpen(p) || (p.stage === 'CONFIRMED' && p.signal?.decided === asOf)
+
 /** One plan per market: the open trade, else the tapped plan, else the nearest one waiting. */
 export function mainPlan(v: PrimeView, trigger: Trigger): PlanView | null {
-  const open = v.ended.find((p) => p.trigger === trigger && isOpen(p))
+  const open = v.ended.find((p) => p.trigger === trigger && isOpen(p)) ?? v.ended.find((p) => p.trigger === trigger && isOn(p, v.asOf))
   if (open) return open
   const far = (p: PlanView) => Math.abs((p.idea.side > 0 ? p.idea.top : p.idea.bottom) - v.price)
   const mine = v.plans.filter((p) => p.trigger === trigger).sort((a, b) => far(a) - far(b))
@@ -229,8 +232,8 @@ export function decide(v: PrimeView | null, trigger: Trigger, passed: string[], 
   if (!plan) return none('NO PLAN', 'No zone is being watched')
   const { side } = plan.idea
   const other = v.plans.find((p) => p.trigger === trigger && p.stage === 'TAPPED' && p.idea.side === -side)
-  if (!isOpen(plan) && plan.stage === 'TAPPED' && other) return none('CONFLICT', 'A buy zone and a sell zone are both being tested')
-  const paper: Word = isOpen(plan) ? (side > 0 ? 'LONG' : 'SHORT') : 'WATCH'
+  if (plan.stage === 'TAPPED' && other) return none('CONFLICT', 'A buy zone and a sell zone are both being tested')
+  const paper: Word = isOn(plan, v.asOf) ? (side > 0 ? 'LONG' : 'SHORT') : 'WATCH'
   const reasons: Evidence[] = []
   const proven = passed.includes(plan.rule)
   if (!proven) reasons.push(ev('NOT PROVEN', `${FAMILY[plan.idea.family]} did not pass its tests`))

@@ -99,7 +99,7 @@ function sized(book: Book, e: Entry, now: number): Pick<Entry, 'risk' | 'riskNot
   return { risk: g.action === 'VETO' ? 0 : g.riskPct, riskNote: g.reasons.join(' ') }
 }
 
-export interface Alert { id: string; text: string }
+export interface Alert { id: string; text: string; entry: Entry }
 
 /**
  * Adds plans seen for the first time and moves known ones forward. Levels are written once and never touched again,
@@ -142,7 +142,7 @@ export function record(book: Book, market: string, source: string, v: PrimeView,
     changed = true
     // Only real steps, only for plans already known, and never for one that simply ran out.
     const last = e.log.at(-1)
-    if (old && last && ['TAPPED', 'CONFIRMED', 'ACTIVE', 'TP1', 'TP2', 'STOP', 'TIMEOUT'].includes(e.stage) && old.stage !== e.stage) alerts.push({ id: `${id}:${e.stage}`, text: alertText(market, e) })
+    if (old && last && (['TAPPED', 'CONFIRMED', 'ACTIVE', 'TP1', 'TP2', 'STOP', 'TIMEOUT'].includes(e.stage) || (old.stage === 'CONFIRMED' && e.stage === 'MISSED' && e.reason)) && old.stage !== e.stage) alerts.push({ id: `${id}:${e.stage}`, text: alertText(market, e), entry: e })
   }
   const seen = new Set([...v.ended, ...v.plans].map((p) => `${source}:${p.key}`))
   entries.forEach((e, i) => {
@@ -166,7 +166,8 @@ function alertText(market: string, e: Entry): string {
   const side = e.side > 0 ? 'buy' : 'sell'
   const kind = e.trigger === 'early' ? 'early ' : ''
   if (e.stage === 'TAPPED') return `${market}: price reached the ${side} zone. Not confirmed`
-  if (e.stage === 'CONFIRMED' || e.stage === 'ACTIVE') return `${market}: ${kind}paper ${side} confirmed`
+  if (e.stage === 'MISSED') return `${market}: ${kind}paper ${side} did not fill, so there is no trade`
+  if (e.stage === 'CONFIRMED' || e.stage === 'ACTIVE') return `${market}: ${kind}paper ${side} activated`
   if (e.stage === 'TP1') return `${market}: paper ${side} reached target 1`
   return `${market}: paper ${side} closed ${resultR(e.trade!).toFixed(2)}R`
 }

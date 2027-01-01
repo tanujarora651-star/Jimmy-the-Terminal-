@@ -77,7 +77,9 @@ export function PrimeCard({ sym, view, trigger, paused, now, replay, mark }: { s
   const d = decide(view, trigger, PASSED, paused)
   const p = view?.feed.ok && d.side ? mainPlan(view, trigger) : null
   const price = (n: number) => formatPrice(sym, n)
-  const color = d.word === 'LONG' || d.word === 'SHORT' ? tone(d.word) : d.word === 'WATCH' ? 'text-[#FFB800]' : MUTED
+  const on = d.paper === 'LONG' || d.paper === 'SHORT'
+  const head = on ? d.paper : p ? `WAITING TO ${buySell(d.side)}` : view?.feed.ok ? 'WAITING FOR A SETUP' : 'NO TRADE'
+  const color = d.paper === 'LONG' || d.paper === 'SHORT' ? tone(d.paper) : p ? 'text-[#FFB800]' : MUTED
   const level = p?.signal ? { entry: p.trade?.entry ?? p.signal.ref, ...p.signal } : p?.draft
   const rows: [string, string][] = p && level ? [
     ['Zone', `${price(p.idea.bottom)}–${price(p.idea.top)}`],
@@ -92,8 +94,9 @@ export function PrimeCard({ sym, view, trigger, paused, now, replay, mark }: { s
   return (
     <section data-prime-call="1" data-word={d.word} data-paper={d.paper} className="rounded-2xl border border-white/20 bg-[#0B1220] p-3">
       <p className={`text-[11px] ${MUTED}`}>{sym}{p ? ` · ${FAMILY[p.idea.family]}` : ''} · {trigger === 'safe' ? 'safer' : 'early'} · paper only</p>
-      <h2 className={`mt-1 text-2xl font-bold ${color}`}>{view ? d.word : 'LOADING…'}</h2>
-      <p className="mt-1 text-xs text-[#C5CCD8]">{!view ? 'Reading about 60 days of candles.' : !PASSED.length ? `None of the ${TRIES} PRIME rules passed its tests, so this tab never says to trade.` : d.reasons[0]?.text}</p>
+      <h2 className={`mt-1 text-2xl font-bold ${color}`}>{view ? head : 'LOADING…'}</h2>
+      <p className="mt-1 text-xs text-[#C5CCD8]">{!view ? 'Reading about 60 days of candles.' : on ? `Paper trade activated ${when(p!.trade?.opened ?? p!.signal!.decided)}.` : p ? `${p.stage === 'TAPPED' ? 'Price is in the zone. It activates on the confirming 15m close.' : 'Price has to come back to the zone first.'}` : d.reasons[0]?.text}</p>
+      {view && !PASSED.length ? <p data-unproven="1" className="mt-1 text-[11px] text-[#FFB800]">Practice only. None of the {TRIES} PRIME rules passed its tests, so this is not a call to use real money.</p> : null}
       {p && view ? (
         <>
           <div data-paper-plan="1" className="mt-3 flex items-center gap-2 rounded-xl bg-[#101826] px-3 py-2 text-xs">
