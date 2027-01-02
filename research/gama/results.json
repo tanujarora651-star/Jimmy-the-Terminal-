@@ -1,0 +1,257 @@
+{
+ "rules": {
+  "channel": 55,
+  "stopPct": 1.5,
+  "targetPct": 2.0,
+  "leverage": 50,
+  "costPct": 0.12
+ },
+ "afterWin": 194.0,
+ "afterLoss": 19.0,
+ "breakEvenPct": 46.3,
+ "growPct": 71.5,
+ "spans": [
+  {
+   "name": "2017 to 2025",
+   "trades": 9079,
+   "wonPct": 41.7,
+   "avgMovePct": -0.16,
+   "runs": 3258,
+   "hits": 0,
+   "under10Pct": 100.0,
+   "profitPct": 0.0,
+   "median": 2.58,
+   "best": 5,
+   "hitStarts": []
+  },
+  {
+   "name": "2026",
+   "trades": 609,
+   "wonPct": 41.9,
+   "avgMovePct": -0.154,
+   "runs": 336,
+   "hits": 5,
+   "under10Pct": 98.5,
+   "profitPct": 1.5,
+   "median": 2.58,
+   "best": 146494,
+   "hitStarts": [
+    "2026-08-06",
+    "2026-08-07",
+    "2026-08-08",
+    "2026-08-09",
+    "2026-08-10"
+   ]
+  },
+  {
+   "name": "2017 to 2026",
+   "trades": 9688,
+   "wonPct": 41.7,
+   "avgMovePct": -0.16,
+   "runs": 3623,
+   "hits": 5,
+   "under10Pct": 99.9,
+   "profitPct": 0.1,
+   "median": 2.58,
+   "best": 146494,
+   "hitStarts": [
+    "2026-08-06",
+    "2026-08-07",
+    "2026-08-08",
+    "2026-08-09",
+    "2026-08-10"
+   ]
+  }
+ ],
+ "byMinute": [
+  {
+   "name": "2017 to 2025",
+   "trades": 9079,
+   "wonPct": 41.8,
+   "avgMovePct": -0.158,
+   "runs": 3258,
+   "hits": 0,
+   "under10Pct": 100.0,
+   "profitPct": 0.0,
+   "median": 2.58,
+   "best": 5,
+   "hitStarts": []
+  },
+  {
+   "name": "2026",
+   "trades": 609,
+   "wonPct": 41.9,
+   "avgMovePct": -0.155,
+   "runs": 336,
+   "hits": 5,
+   "under10Pct": 98.5,
+   "profitPct": 1.5,
+   "median": 2.58,
+   "best": 146494,
+   "hitStarts": [
+    "2026-08-06",
+    "2026-08-07",
+    "2026-08-08",
+    "2026-08-09",
+    "2026-08-10"
+   ]
+  },
+  {
+   "name": "2017 to 2026",
+   "trades": 9688,
+   "wonPct": 41.8,
+   "avgMovePct": -0.158,
+   "runs": 3623,
+   "hits": 5,
+   "under10Pct": 99.9,
+   "profitPct": 0.1,
+   "median": 2.58,
+   "best": 146494,
+   "hitStarts": [
+    "2026-08-06",
+    "2026-08-07",
+    "2026-08-08",
+    "2026-08-09",
+    "2026-08-10"
+   ]
+  }
+ ],
+ "years": [
+  {
+   "name": "2017",
+   "trades": 1648,
+   "wonPct": 42.2,
+   "avgMovePct": -0.142,
+   "runs": 336,
+   "hits": 0,
+   "under10Pct": 100.0,
+   "profitPct": 0.0,
+   "median": 2.58,
+   "best": 5,
+   "hitStarts": []
+  },
+  {
+   "name": "2018",
+   "trades": 1333,
+   "wonPct": 40.4,
+   "avgMovePct": -0.205,
+   "runs": 336,
+   "hits": 0,
+   "under10Pct": 100.0,
+   "profitPct": 0.0,
+   "median": 2.58,
+   "best": 5,
+   "hitStarts": []
+  },
+  {
+   "name": "2019",
+   "trades": 903,
+   "wonPct": 42.0,
+   "avgMovePct": -0.151,
+   "runs": 336,
+   "hits": 0,
+   "under10Pct": 100.0,
+   "profitPct": 0.0,
+   "median": 2.58,
+   "best": 5,
+   "hitStarts": []
+  },
+  {
+   "name": "2020",
+   "trades": 935,
+   "wonPct": 40.6,
+   "avgMovePct": -0.198,
+   "runs": 337,
+   "hits": 0,
+   "under10Pct": 100.0,
+   "profitPct": 0.0,
+   "median": 2.58,
+   "best": 5,
+   "hitStarts": []
+  },
+  {
+   "name": "2021",
+   "trades": 1547,
+   "wonPct": 39.6,
+   "avgMovePct": -0.235,
+   "runs": 336,
+   "hits": 0,
+   "under10Pct": 100.0,
+   "profitPct": 0.0,
+   "median": 2.58,
+   "best": 5,
+   "hitStarts": []
+  },
+  {
+   "name": "2022",
+   "trades": 946,
+   "wonPct": 43.6,
+   "avgMovePct": -0.096,
+   "runs": 336,
+   "hits": 0,
+   "under10Pct": 100.0,
+   "profitPct": 0.0,
+   "median": 2.58,
+   "best": 5,
+   "hitStarts": []
+  },
+  {
+   "name": "2023",
+   "trades": 488,
+   "wonPct": 44.5,
+   "avgMovePct": -0.064,
+   "runs": 336,
+   "hits": 0,
+   "under10Pct": 100.0,
+   "profitPct": 0.0,
+   "median": 2.58,
+   "best": 5,
+   "hitStarts": []
+  },
+  {
+   "name": "2024",
+   "trades": 744,
+   "wonPct": 42.1,
+   "avgMovePct": -0.148,
+   "runs": 337,
+   "hits": 0,
+   "under10Pct": 100.0,
+   "profitPct": 0.0,
+   "median": 2.58,
+   "best": 5,
+   "hitStarts": []
+  },
+  {
+   "name": "2025",
+   "trades": 535,
+   "wonPct": 44.7,
+   "avgMovePct": -0.056,
+   "runs": 336,
+   "hits": 0,
+   "under10Pct": 100.0,
+   "profitPct": 0.0,
+   "median": 2.58,
+   "best": 5,
+   "hitStarts": []
+  },
+  {
+   "name": "2026",
+   "trades": 609,
+   "wonPct": 41.9,
+   "avgMovePct": -0.154,
+   "runs": 336,
+   "hits": 5,
+   "under10Pct": 98.5,
+   "profitPct": 1.5,
+   "median": 2.58,
+   "best": 146494,
+   "hitStarts": [
+    "2026-08-06",
+    "2026-08-07",
+    "2026-08-08",
+    "2026-08-09",
+    "2026-08-10"
+   ]
+  }
+ ]
+}

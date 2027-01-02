@@ -1,10 +1,10 @@
 /**
- * Browser test of the three workspaces on an iPhone-size and a desktop screen.
+ * Browser test of the four workspaces on an iPhone-size and a desktop screen.
  *     npm run build && npm run test:ui
  * The exchange is replaced by a local stand-in, so the result does not depend on the network. By default its prices are
  * made up. With PRIME_DATA=<folder from research/prime/download.ts> it plays back real archived candles instead.
  * Open interest, funding, the order book and the ETH market are made up either way.
- * ONLY=main runs the workspaces, ONLY=layout the indicators and saved layouts.
+ * ONLY=gama runs the GAMA tab alone. ONLY=main runs the workspaces, ONLY=layout the indicators and saved layouts.
  * ONLY=trades runs the trade list and its alerts, which need the archived candles.
  * SHOTS=<folder> saves screenshots. Needs Playwright with Chromium.
  */
@@ -278,6 +278,71 @@ async function run(browser, device) {
     await shot(page, `${device}-7-terminal`)
   })
   await check(t('no script errors'), async () => assert.deepEqual(errors, []))
+  await context.close()
+}
+
+/** The GAMA tab: levels or an open trade, a paper account, its test results, and no way to send an order. */
+async function runGama(browser, device) {
+  const phone = device === 'iPhone'
+  const context = await browser.newContext(phone ? devices['iPhone 14'] : { viewport: { width: 1440, height: 900 }, deviceScaleFactor: SHOTS ? 2 : 1 })
+  const asked = await standIn(context)
+  const page = await context.newPage()
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await page.goto(`http://localhost:${PORT}/`)
+  const gama = workspace(page, 'gama')
+  const top = page.locator('[data-top-nav]')
+  const t = (name) => `${device}: ${name}`
+  const tab = async (id) => { if (phone) await gama.locator(`[data-tab="${id}"]`).click() }
+
+  await check(t('the top bar has four tabs that fit on one line'), async () => {
+    assert.deepEqual(await top.locator('[data-place]').allInnerTexts(), ['1% strategy', 'PRIME', 'GAMA', 'Terminal'])
+    assert.ok(await top.locator('[data-place]').evaluateAll((all) => all.every((e) => e.scrollWidth <= e.clientWidth && e.getBoundingClientRect().height >= 43)))
+    await fits(page)
+  })
+  await check(t('GAMA shows its levels or its open trade, and its paper account'), async () => {
+    await top.locator('[data-place="gama"]').click()
+    await gama.locator('[data-chart-pane]').waitFor({ timeout: 20_000 })
+    await gama.locator('[data-gama-word]').waitFor({ timeout: 30_000 })
+    assert.match(await gama.locator('[data-gama-word]').innerText(), /^(LONG|SHORT|WAITING)$/)
+    if ((await gama.locator('[data-gama-word]').innerText()) === 'WAITING') assert.match(await gama.locator('[data-gama-levels]').innerText(), /closes above [\d.]+\s+SHORT if a 5m candle closes below [\d.]+/)
+    else assert.match(await gama.locator('[data-gama-card]').innerText(), /Stop, 1.5%[\s\S]*Target, 2%/)
+    assert.match(await gama.locator('[data-gama-balance]').innerText(), /^\$[\d,.]+$/)
+    assert.match(await gama.locator('[data-gama-warning]').innerText(), /ended under \$10/)
+    assert.ok(asked.some((u) => u.includes('klines') && u.includes('interval=5m')))
+    await fits(page)
+  })
+  await page.waitForTimeout(1200)
+  await shot(page, `${device}-gama-1`)
+  if (phone) {
+    await page.evaluate(() => document.querySelector('[data-gama-card]').scrollIntoView({ block: 'start' }))
+    await page.evaluate(() => window.scrollBy(0, -130))
+    await page.waitForTimeout(200)
+    await shot(page, `${device}-gama-2`)
+  }
+  await check(t('GAMA lists its trades and its test results, and has no order button'), async () => {
+    await tab('trades')
+    await gama.locator('[data-gama-trades]').waitFor()
+    await fits(page)
+    await shot(page, `${device}-gama-3`)
+    await tab('tests')
+    assert.match(await gama.locator('[data-gama-span="2026"]').innerText(), /5 of 336 reached/)
+    assert.match(await gama.locator('[data-gama-span="2017 to 2025"]').innerText(), /0 of 3,258 reached/)
+    await fits(page)
+    await shot(page, `${device}-gama-4`)
+    assert.equal(await gama.getByRole('button', { name: /open|buy|sell|place|long|short/i }).count(), 0)
+    await tab('chart')
+  })
+  await check(t('GAMA is there again after a reload, and the other tabs still open'), async () => {
+    await page.reload()
+    await gama.locator('[data-gama-word]').waitFor({ timeout: 30_000 })
+    for (const id of ['one', 'prime', 'old', 'gama']) {
+      await top.locator(`[data-place="${id}"]`).click()
+      await workspace(page, id).locator('[data-chart-pane]').waitFor({ timeout: 20_000 })
+    }
+    assert.equal(await workspace(page, 'one').isVisible(), false)
+  })
+  await check(t('no script errors in GAMA'), async () => assert.deepEqual(errors, []))
   await context.close()
 }
 
@@ -948,7 +1013,7 @@ async function runLegends(browser, device) {
     const only = process.env.ONLY
     const want = (part) => !only || only === part
     if (only === 'trades' && !process.env.PRIME_DATA) throw new Error('ONLY=trades needs PRIME_DATA')
-    await Promise.all(['iPhone', 'Desktop'].flatMap((d) => [...(want('main') ? [run(browser, d)] : []), ...(want('layout') ? [runLayout(browser, d)] : []), ...(want('trades') && process.env.PRIME_DATA ? [runTrades(browser, d)] : []), ...(want('legends') && process.env.PRIME_DATA ? [runLegends(browser, d)] : [])]))
+    await Promise.all(['iPhone', 'Desktop'].flatMap((d) => [...(want('main') ? [run(browser, d)] : []), ...(want('gama') ? [runGama(browser, d)] : []), ...(want('layout') ? [runLayout(browser, d)] : []), ...(want('trades') && process.env.PRIME_DATA ? [runTrades(browser, d)] : []), ...(want('legends') && process.env.PRIME_DATA ? [runLegends(browser, d)] : [])]))
   } finally {
     await browser.close()
     server.close()
