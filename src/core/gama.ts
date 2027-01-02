@@ -12,8 +12,6 @@ export const COST = 0.0007
 
 export const IDS = ['keltner', 'rsi2', 'halving', 'scalp', 'dca'] as const
 export type StrategyId = (typeof IDS)[number]
-/** The ones GAMA may put forward by itself. The scalp lost money in its test, and the bot can lose most of the account. */
-const PICKS: StrategyId[] = ['keltner', 'rsi2', 'halving']
 
 export type Bar = Pick<Candle, 'time' | 'open' | 'high' | 'low' | 'close'>
 export interface Trade {
@@ -251,23 +249,21 @@ export function dca(hours: Bar[], now: number): Dca {
 export interface GamaData { days: Bar[]; hours: Bar[]; m5: Bar[] }
 export interface GamaView {
   all: Record<StrategyId, Strategy> & { dca: Dca }
-  /** The setup that fits best now. */
-  pick: StrategyId
   price: number | null
   /** False: prices are old, so nothing can be entered. */
   fresh: boolean
 }
 
-/** A new trade first, then a running one, then the plan closest to the price. */
-function pickOf(all: GamaView['all'], price: number | null): StrategyId {
-  const fresh = PICKS.find((id) => all[id].enter)
+/** The strategy drawn in full: a new trade first, then the trade or plan closest to the price. Null when none has either. */
+export function mainOf(view: GamaView, on: StrategyId[]): StrategyId | null {
+  const far = (id: StrategyId) => {
+    const at = view.all[id].open?.entry ?? view.all[id].plans[0]?.price
+    return at === undefined ? Infinity : Math.abs(at / (view.price ?? at) - 1)
+  }
+  const fresh = on.find((id) => view.all[id].enter)
   if (fresh) return fresh
-  // The halving trade runs for years, so it does not hide the others.
-  const quick = PICKS.filter((id) => id !== 'halving')
-  const open = quick.find((id) => all[id].state === 'OPEN')
-  if (open) return open
-  const far = (id: StrategyId) => Math.min(Infinity, ...all[id].plans.map((p) => Math.abs(p.price / (price ?? p.price) - 1)))
-  return quick.reduce((a, b) => (far(b) < far(a) ? b : a))
+  const near = on.filter((id) => far(id) < Infinity).sort((a, b) => far(a) - far(b))
+  return near[0] ?? null
 }
 
 export function gamaView(data: GamaData, now: number): GamaView {
@@ -278,5 +274,5 @@ export function gamaView(data: GamaData, now: number): GamaView {
   const all = { keltner: keltner(days, now), rsi2: rsi2(days, now), halving: halving(days, now), scalp: scalp(m5, now), dca: dca(hours, now) }
   if (!fresh) for (const id of IDS) all[id].enter = false
   const price = newest?.close ?? days.at(-1)?.close ?? null
-  return { all, pick: pickOf(all, price), price, fresh }
+  return { all, price, fresh }
 }

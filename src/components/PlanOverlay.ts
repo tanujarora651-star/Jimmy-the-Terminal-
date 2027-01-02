@@ -9,6 +9,8 @@ import type {
 } from 'lightweight-charts'
 
 export interface PlanSpec {
+  /** Put before its entry label, when several plans share the chart. */
+  name?: string
   side: 'LONG' | 'SHORT'
   zone: [number, number]
   entry: number
@@ -51,6 +53,8 @@ export interface NextPlan {
   target?: number
   /** What has to happen, before the price. */
   text: string
+  /** Show the text as it is, without NEXT. */
+  plain?: boolean
 }
 
 const RED = '#FF3B6B'
@@ -158,7 +162,7 @@ class PlanRenderer implements IPrimitivePaneRenderer {
       const word = long ? 'BUY' : 'SELL'
       const at = entering ? zoneTop + h / 2 : y(spec.entry)
       const start = entering ? `${word} ZONE ${shown(spec.zone[0])}–${shown(spec.zone[1])}${far(at)}` : planned ? `PLAN ${word} · ${spec.note} ${shown(spec.entry)}${far(at)}` : `${word} FROM ${shown(spec.entry)}${far(at)}`
-      label(start, edge(at), white)
+      label(spec.name ? `${spec.name}: ${start}` : start, edge(at), white)
       const from = used[0] ?? at
       /** Keeps the stop and the target on their own side of the entry label. Out of sight, the arrow says where they are. */
       const sided = (text: string, where: number, color: string) => {
@@ -179,7 +183,7 @@ class PlanRenderer implements IPrimitivePaneRenderer {
       }
       else sided(`${planned ? 'PLANNED ' : ''}TARGET${spec.target2 ? ' 1' : spec.half ? ' 2' : ''} ${shown(spec.target)}${far(goal)}`, goal, green)
       if (spec.target2) label(`${planned ? 'PLANNED ' : ''}TARGET 2 ${shown(spec.target2)}${far(y(spec.target2))}`, edge(y(spec.target2)), green)
-      for (const p of spec.more ?? []) label(`${p.text.includes('OPEN') ? '' : 'NEXT '}${p.text} ${shown(p.entry)}${far(y(p.entry))}`, edge(y(p.entry)), p.side === 'LONG' ? GREEN : RED, [0, 1, -1, 2, -2, 3, -3, 4, -4])
+      for (const p of spec.more ?? []) label(`${p.plain || p.text.includes('OPEN') ? '' : 'NEXT '}${p.text} ${shown(p.entry)}${far(y(p.entry))}`, edge(y(p.entry)), p.side === 'LONG' ? GREEN : RED, [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7])
       ctx.restore()
       const pane = chart.chartElement().closest('[data-chart-pane]')
       if (pane instanceof HTMLElement) pane.dataset.planLabels = said.join('|')

@@ -90,7 +90,7 @@ Browser test, which needs Playwright: `npm run build && npm run test:ui`.
 
 ## GAMA (five tested strategies, paper only)
 
-The `GAMA` tab is separate from PRIME. It follows five public Bitcoin strategies at once and puts the one that fits best on the chart: a new trade first, then a running one, then the closest plan. Each can also be chosen by hand, and is drawn on every timeframe from 1m to 1D.
+The `GAMA` tab is separate from PRIME. It follows five public Bitcoin strategies at once. Each has a switch, which this device remembers, and a card with its setup. All that are on are drawn together on every timeframe from 1m to 1D: the one closest to the price, or the one chosen with `Show on chart`, with its stop and target or exit, and the others as one line each.
 
 | Strategy | Decides on | Won | Test result after costs |
 |---|---|---|---|
@@ -100,7 +100,7 @@ The `GAMA` tab is separate from PRIME. It follows five public Bitcoin strategies
 | Small-target scalp | 5m | 80% of 6,941 | lost in all 7 years |
 | DCA bot, doubling | 1H | all closed deals | the account fell 74% at its worst |
 
-"Best fit" never picks the scalp or the DCA bot. Trades are worked out from public candles, nothing is stored, and there is no way to send an order. Reports: [popular strategies](research/popular/REPORT.md) and [scalps](research/scalps/REPORT.md). `npm test` compares the app with those programs on real candles, which `research/gama/strategies_fixture.py` prepares.
+The scalp and the DCA bot carry a red warning because of these results. Trades are worked out from public candles, nothing is stored, and there is no way to send an order. Reports: [popular strategies](research/popular/REPORT.md) and [scalps](research/scalps/REPORT.md). `npm test` compares the app with those programs on real candles, which `research/gama/strategies_fixture.py` prepares.
 
 The earlier GAMA rule (a 5-minute breakout at 50x with the whole balance) was removed. 99.9% of its test runs ended under $10, see the [report](research/gama/REPORT.md).
 
