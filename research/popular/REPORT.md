@@ -70,3 +70,7 @@ It does not predict the next month: since 2021 Bitcoin was higher 30 days later 
 ## Limits
 
 Same years as earlier work here, so this is not an untouched test. The rules are famous because they looked good on such charts. Positions change at the daily close, which is slightly kind. Strategies that are secret, paid, drawn by eye or need chain data are not covered.
+
+## The 1-hour rule shown in the app as a scalp
+
+The owner asked for short trades. `src/core/scalp.ts` shows the 1-hour Keltner breakout, buys only, on paper. **It failed the pass marks.** It was picked afterwards, as the steadiest of the 8 versions among 107 on 1-hour candles that made money, so its result is flattered. 606 trades, 36% won, about 1.7 a week, held 17 hours (median), +0.15% a trade after costs and funding, up to 10 losses in a row. It lost in 2022, 2025 and 2026. `scalp_fixture.py` writes the 900 hours on which the app is compared with `test.py`.

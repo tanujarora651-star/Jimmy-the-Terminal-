@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from '
 import { createPortal } from 'react-dom'
 import { BookOpen, CandlestickChart, FlaskConical, LayoutTemplate, ListOrdered, ShieldCheck, SlidersHorizontal } from 'lucide-react'
 import { ErrorBoundary } from '../components/ErrorBoundary'
-import type { PlanSpec } from '../components/PlanOverlay'
+import type { NextPlan, PlanSpec } from '../components/PlanOverlay'
 import type { Candle } from '../core/events'
 import { chartOf, toMarket, viewFor, withChart, withView } from '../core/layout'
 import { DAY, H4, HOUR, M15, MINUTE, aggregate } from '../core/prime/bars'
@@ -19,12 +19,16 @@ import { PRIME_MARKETS, costsOf } from '../venues/prime'
 import { TIMEFRAME_MS, candlesAreStale, formatPrice } from '../venues/tfguard'
 import { ChartPane, type OverlayFlags, type OwnLayout, type TradeMark } from './ChartPane'
 import { EvidenceCard, LiquidityCard, MethodPick, PASSED, PlansCard, PrimeCard, PrimeJournal, PrimeResults, RiskCard, TriggerPick } from './PrimeCards'
-import { LegendResults, LegendsCard, legendLines } from './LegendsCard'
+import { sumUp, type LegendState } from '../core/legends'
+import { LegendResults, LegendsCard, legendLines, type Follow } from './LegendsCard'
 import { LayoutSheet, PrimeChips, PrimeIndicators } from './PrimeLayout'
 import { TradesCard } from './PrimeTrades'
 import { BookPanel, MtfStrip, TFS } from './shared'
 import { alertState, notify, switchAlerts } from './tradeAlerts'
-import { SetupBar, setupStatus } from './SetupBar'
+import { ScalpCard, scalpLine } from './ScalpCard'
+import { useScalp } from './useScalp'
+import type { ScalpState } from '../core/scalp'
+import { SetupBar, fourStatus, setupStatus } from './SetupBar'
 import { TrendCard } from './TrendCard'
 import { useLegends } from './useLegends'
 import { useLayout } from './useLayout'
@@ -53,6 +57,50 @@ function planOf(p: PlanView | null, price: number | undefined): PlanSpec | null 
     side: long ? 'LONG' : 'SHORT', // Before the tap the entry is the zone. Afterwards it is one price outside it, and the risk runs from there.
     zone: p.stage === 'WATCHING' || p.stage === 'CREATED' ? [p.idea.bottom, p.idea.top] : [level.entry, level.entry], entry: level.entry, stop: level.stop, target: half ? level.tp2 : level.tp1, target2: half ? undefined : level.tp2, price, mode: isOpen(p) ? 'HOLD' : 'PLAN',
     note: p.needs ? `if 15m closes ${long ? 'above' : 'below'}` : 'after tap and close,',
+  }
+}
+
+/** The open trade of a followed strategy as the same green and red box. */
+function boxOf(s: LegendState | undefined, price: number | undefined): PlanSpec | null {
+  const t = s && sumUp(s)
+  if (!s || !t || !price) return null
+  const long = t.side > 0
+  const half = s.open.length === 1 ? s.open[0]!.target : undefined
+  const days = s.id === 'ensemble'
+  return {
+    always: true, side: long ? 'LONG' : 'SHORT', zone: [t.entry, t.entry], entry: t.entry, stop: long ? t.exits[1] : t.exits[0], target: half ?? t.entry, runs: half == null, price, mode: 'HOLD', note: '',
+    exit: days ? `${t.n > 1 ? 'FIRST ' : ''}EXIT if a day closes ${long ? 'below' : 'above'}` : 'EXIT',
+  }
+}
+
+function scalpBox(s: ScalpState, price: number | undefined): PlanSpec | null {
+  const t = s.open
+  return t && price ? { always: true, side: 'LONG', zone: [t.entry, t.entry], entry: t.entry, stop: t.exit, target: t.entry, runs: true, price, mode: 'HOLD', note: '', exit: 'EXIT if 1H closes below' } : null
+}
+
+const scalpLines = (s: ScalpState | null) => (s?.open ? [
+  { side: 'bull' as const, top: s.open.entry, bottom: s.open.entry, time: 0, open: true, label: `Scalp LONG from ${Math.round(s.open.entry).toLocaleString('en-US')}` },
+  { side: 'bear' as const, top: s.open.exit, bottom: s.open.exit, time: 0, open: true, label: `Scalp exit if 1H closes below ${Math.round(s.open.exit).toLocaleString('en-US')}` },
+] : [])
+
+/** What is planned next: the scalp, and the nearest waiting order of the followed strategies. Nearest first. */
+function nextPlans(states: LegendState[], quick: ScalpState | null, price: number | undefined): NextPlan[] {
+  if (!price) return []
+  const orders = states.flatMap((s) => s.orders.map((o) => ({ ...o, half: s.id === 'steady' })))
+  const nearest = orders.sort((a, b) => Math.abs(a.price - price) - Math.abs(b.price - price) || Number(b.half) - Number(a.half)).slice(0, 1)
+  return [
+    ...(quick?.next ? [{ side: 'LONG' as const, entry: quick.next.price, stop: quick.next.stop, text: 'SCALP BUY if 1H closes above' }] : []),
+    ...nearest.map((o) => ({ side: o.side > 0 ? 'LONG' as const : 'SHORT' as const, entry: o.price, stop: o.stop, ...(o.half ? { target: 2 * o.price - o.stop } : {}), text: o.side > 0 ? 'BUY above' : 'SELL below' })),
+  ].sort((a, b) => Math.abs(a.entry - price) - Math.abs(b.entry - price))
+}
+
+/** With no trade open, the nearest plan is the main box. */
+function planFrom(p: NextPlan | undefined, price: number | undefined): PlanSpec | null {
+  if (!p || !price) return null
+  const quick = p.text.startsWith('SCALP')
+  return {
+    always: true, tint: true, side: p.side, zone: [p.entry, p.entry], entry: p.entry, stop: p.stop, target: p.target ?? p.entry, runs: p.target == null, price, mode: 'PLAN',
+    note: quick ? 'scalp if 1H closes above' : p.side === 'LONG' ? 'if BTC rises above' : 'if BTC falls below', exit: quick ? 'PLANNED EXIT if 1H closes below' : undefined,
   }
 }
 
@@ -109,11 +157,14 @@ export default function PrimeTerminal() {
   const told = useRef(new Set<string>())
   const [alerts, setAlerts] = useState(alertState)
   const one = usePrime(market, tf, until, tell)
-  const [follow, setFollow] = useState(() => { try { return localStorage.getItem('jimmy.prime.follow') === 'all' } catch { return false } })
+  const [follow, setFollow] = useState<Follow>(() => {
+    // 'all' is what "All four" was saved as when it still brought every PRIME plan with it.
+    try { const v = localStorage.getItem('jimmy.prime.mode'); return v === 'one' || v === 'four' ? v : 'every' } catch { return 'every' }
+  })
   const scans = usePrimeScan(alerts === 'on', one.setBook, tell)
   function tell(a: Alert) {
-    // With one setup followed, the many PRIME plans stay quiet. They are still listed and drawn.
-    if (!follow) return
+    // The many PRIME plans stay quiet unless they are asked for. They are still listed.
+    if (follow !== 'every') return
     const e = a.entry
     if (!inShow(e.rule, show) || (e.stage === 'TAPPED' && (show === 'all' || e.trigger !== store.trigger))) return
     const s = e.stage === 'ACTIVE' || e.stage === 'CONFIRMED' ? e.signal : undefined
@@ -172,18 +223,35 @@ export default function PrimeTerminal() {
   const quoted = one.quotes.find((q) => q.id === 'BTC')
   const btcKind = sym === 'BTC' ? source?.kind : quoted?.kind
   const btcPrice = sym === 'BTC' ? snap?.last : quoted?.price
-  const legend = useLegends(btcKind === 'PERP' ? 'perp' : btcKind === 'SPOT' ? 'spot' : null, btcPrice, follow, (title, text, id) => {
+  const announce = (title: string, text: string, id: string) => {
     setToast(`${title}. ${text}`)
     void notify(title, text, id)
     window.clearTimeout(timer.current)
     timer.current = window.setTimeout(() => setToast(''), 9000)
-  })
+  }
+  const kindOf = btcKind === 'PERP' ? 'perp' : btcKind === 'SPOT' ? 'spot' : null
+  const legend = useLegends(kindOf, btcPrice, follow !== 'one', announce)
+  const quick = useScalp(follow === 'every' ? kindOf : null, btcPrice, now, announce)
   const [draw, setDraw] = useState(() => { try { return localStorage.getItem('jimmy.prime.legends') !== '0' } catch { return true } })
-  // With one setup followed, the Bitcoin chart draws that setup and the black box. A PRIME plan appears there only after a tap on it.
-  const calm = btc && !follow && !picked
+  // The Bitcoin chart draws the strategies that are followed and the black box. A PRIME plan appears there only after a tap on it.
+  const calm = btc && follow !== 'every' && !picked
+  const today = Math.floor(now / DAY) * DAY
   const steady = legend.states?.find((s) => s.id === 'steady')
-  const drawn = useMemo(() => (model && btc && ((draw && legend.states) || calm) ? { ...model, boxes: calm ? model.boxes.map(quiet) : model.boxes, plans: [...(calm ? [] : model.plans ?? []), ...(!draw || !legend.states ? [] : legendLines(legend.states.filter((s) => follow || s.id === 'steady')))] } : model), [model, btc, draw, follow, calm, legend.states])
   const plan = view?.feed.ok ? focus : null
+  const prime = calm ? null : planOf(plan, last)
+  // One open trade gets the box: the best setup first, and on charts up to 1H an open scalp before that (15m, then 1H). The others keep their lines.
+  const showing = btc && draw && on.plan && !picked
+  const followed = legend.states?.filter((s) => follow !== 'one' || s.id === 'steady') ?? NONE
+  const daily = showing ? followed.find((s) => s.open.length) : undefined
+  const short = step <= TIMEFRAME_MS['1h'] || !daily
+  const mine = showing && short && plan && isOpen(plan) ? prime : null
+  const fast = showing && !mine && quick.state?.open && short ? scalpBox(quick.state, btcPrice) : null
+  const boxed = mine || fast ? undefined : daily
+  const next = showing ? nextPlans(followed, step <= TIMEFRAME_MS['1h'] ? quick.state : null, btcPrice) : NONE
+  const main = mine ?? fast ?? boxOf(boxed, btcPrice) ?? prime ?? planFrom(next[0], btcPrice)
+  const spec = main && showing ? { ...main, more: [...(prime && main !== prime ? [{ side: prime.side, entry: prime.entry, stop: prime.stop, target: prime.target, text: `15m SCALP ${prime.side === 'LONG' ? 'BUY' : 'SELL'} ${plan && isOpen(plan) ? 'OPEN from' : 'at'}` }] : []), ...(fast || boxed || prime ? next : next.slice(1))] } : main
+  const lines = followed.filter((s) => s !== boxed).map((s) => ({ ...s, orders: s.orders.filter((o) => !next.some((n) => n.entry === o.price)) }))
+  const drawn = useMemo(() => (model && btc && ((draw && legend.states) || calm) ? { ...model, boxes: calm ? model.boxes.map(quiet) : model.boxes, plans: [...(calm ? [] : model.plans ?? []), ...(!draw || !legend.states ? [] : [...legendLines(lines), ...(fast ? [] : scalpLines(quick.state))])] } : model), [model, btc, draw, follow, calm, boxed, fast === null, next.map((n) => n.entry).join(), quick.state, legend.states])
   const paused = riskState(one.book, trigger, now).pause
   const marks = useMemo(() => marksOf(view, both, step), [view, both, step])
   const stateOf = (rows: { time: number }[] | undefined) => (rows == null ? 'loading' as const : rows.length ? 'ok' as const : 'none' as const)
@@ -247,8 +315,8 @@ export default function PrimeTerminal() {
             }}
             overlays={overlays}
             model={drawn ?? EMPTY}
-            plan={calm ? null : planOf(plan, last)}
-            planStatus={calm ? `BTC SETUP: ${steady ? setupStatus(steady, btcPrice, Math.floor(now / DAY) * DAY).title : '…'} · PAPER` : view ? `${btc && !follow ? 'PRIME PLAN: ' : ''}${statusOf(single, trigger, paused)}` : 'READING CANDLES…'}
+            plan={spec}
+            planStatus={fast ? 'SCALP LONG ACTIVE · PAPER' : calm || boxed ? `${follow === 'one' ? 'BTC SETUP' : 'ALL FOUR'}: ${(follow === 'one' ? setupStatus(steady, btcPrice, today) : fourStatus(legend.states, btcPrice, today)).title} · PAPER` : view ? `${btc ? 'PRIME PLAN: ' : ''}${statusOf(single, trigger, paused)}` : 'READING CANDLES…'}
             boxStatus=""
             trades={on.trades && !calm ? marks : NONE}
           />
@@ -294,7 +362,7 @@ export default function PrimeTerminal() {
   )
   const call = <PrimeCard sym={sym} view={single} trigger={trigger} paused={paused} now={until ?? now} replay={until != null} mark={snap?.last} />
   const trades = <TradesCard scans={scans} sym={sym} method={show} quotes={one.quotes} alerts={alerts} onAlerts={(on) => void switchAlerts(on).then(setAlerts)} onPick={(id, p) => { if (id !== sym) pickMarket(id); setPicked(p.key); setMoved((n) => n + 1); change((s) => ({ ...s, trigger: p.trigger })); window.scrollTo({ top: 0, behavior: 'smooth' }) }} />
-  const famous = btc ? <LegendsCard states={legend.states} error={legend.error} few={legend.few} all={follow} onAll={(v) => { setFollow(v); try { localStorage.setItem('jimmy.prime.follow', v ? 'all' : 'one') } catch { /* storage is optional */ } }} drawn={draw} onDraw={(on) => { setDraw(on); try { localStorage.setItem('jimmy.prime.legends', on ? '1' : '0') } catch { /* storage is optional */ } }} /> : null
+  const famous = btc ? <><LegendsCard states={legend.states} error={legend.error} few={legend.few} follow={follow} onFollow={(v) => { setFollow(v); setPicked(''); try { localStorage.setItem('jimmy.prime.mode', v) } catch { /* storage is optional */ } }} drawn={draw} onDraw={(on) => { setDraw(on); try { localStorage.setItem('jimmy.prime.legends', on ? '1' : '0') } catch { /* storage is optional */ } }} />{follow === 'every' ? <ScalpCard state={quick.state} error={quick.error} few={quick.few} price={btcPrice} /> : null}</> : null
   const meter = btc ? <TrendCard days={legend.days} now={now} /> : null
   const evidence = <EvidenceCard view={single} trigger={trigger} />
   const trigs = <><MethodPick method={show} onPick={(m) => { setPicked(''); change((s) => ({ ...s, show: m })) }} />{all ? null : <TriggerPick trigger={trigger} onPick={(t) => change((s) => ({ ...s, trigger: t }))} />}</>
@@ -350,7 +418,7 @@ export default function PrimeTerminal() {
         </div>
       </header>
       <div className="border-b border-[rgba(148,163,184,0.14)] bg-[#05070D] px-3 py-2 lg:px-4">
-        <SetupBar state={steady} price={btcPrice} problem={legend.error || (legend.few ? 'Too few daily candles from this price source.' : '')} now={now} onOpen={() => {
+        <SetupBar state={steady} four={follow === 'one' ? undefined : legend.states} scalp={follow === 'every' ? scalpLine(quick.state, btcPrice) : undefined} price={btcPrice} problem={legend.error || (legend.few ? 'Too few daily candles from this price source.' : '')} now={now} onOpen={() => {
           if (sym !== 'BTC') pickMarket('BTC')
           setPicked('')
           setUntil(null)
