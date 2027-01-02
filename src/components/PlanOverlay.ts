@@ -27,6 +27,8 @@ export interface PlanSpec {
   half?: boolean
   /** There is no target: the trade runs until its exit, so the green side has no end. `target` is not read. */
   runs?: boolean
+  /** The rule has no stop, so none is drawn. `stop` is not read. */
+  noStop?: boolean
   /** What ends the trade, in place of STOP. The price is put after it. */
   exit?: string
   /** For a plan: faint green and red in place of grey. */
@@ -103,7 +105,7 @@ class PlanRenderer implements IPrimitivePaneRenderer {
         ctx.fillRect(left, Math.min(a, b), room, Math.max(2 * vpr, Math.abs(a - b)))
       }
       ctx.save()
-      if (!spec.exit || !kept) band(long ? bottom : top, stop, planned ? (spec.tint ? FAINT_RED : 'rgba(138,148,166,0.07)') : 'rgba(255,59,107,0.20)')
+      if (!spec.noStop && (!spec.exit || !kept)) band(long ? bottom : top, stop, planned ? (spec.tint ? FAINT_RED : 'rgba(138,148,166,0.07)') : 'rgba(255,59,107,0.20)')
       band(y(near), goal, planned ? (spec.tint ? FAINT_GREEN : 'rgba(138,148,166,0.04)') : 'rgba(0,245,160,0.10)')
       const dash = entering ? [] : [5 * hpr, 4 * hpr]
       ctx.setLineDash(dash)
@@ -123,7 +125,7 @@ class PlanRenderer implements IPrimitivePaneRenderer {
         ctx.lineTo(width, at)
         ctx.stroke()
       }
-      line(stop, red)
+      if (!spec.noStop) line(stop, red)
       if (!spec.runs) line(goal, green)
       if (spec.target2) line(y(spec.target2), green)
       if (!entering) line(y(spec.entry), white)
@@ -165,7 +167,7 @@ class PlanRenderer implements IPrimitivePaneRenderer {
       }
       // A plan that is out of sight altogether needs only its entry label.
       const hidden = planned && spec.more != null && far(at) !== '' && far(at) === far(stop)
-      if (hidden) { /* nothing more to say */ }
+      if (hidden || spec.noStop) { /* nothing more to say */ }
       else if (spec.exit) label(`${spec.exit} ${shown(spec.stop)}${kept ? ' · PROFIT KEPT' : ''}${far(stop)}`, edge(stop), red)
       else sided(`${planned ? 'PLANNED ' : ''}STOP ${shown(spec.stop)}${spec.mode === 'HOLD' && spec.half && spec.stop === spec.entry ? ' = ENTRY' : ''}${far(stop)}`, stop, red)
       if (hidden) { /* as above */ }

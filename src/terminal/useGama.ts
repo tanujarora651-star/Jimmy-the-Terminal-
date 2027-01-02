@@ -1,47 +1,62 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { gamaView, loadFrom, type Bar } from '../core/gama'
-import { loadCandlesSince } from '../venues/fetch'
+import { DAY, gamaView, yearStart, type Bar } from '../core/gama'
+import { loadCandlesSince, type Timeframe } from '../venues/fetch'
 
-const REFRESH_MS = 10_000
 type Market = 'PERP' | 'SPOT'
+type Part = 'days' | 'hours' | 'm5'
+interface Series { from: number; market: Market; bars: Bar[]; at: number }
 
-/** Reads the 5-minute candles of this run once, then only the newest ones, and keeps the paper account up to date. */
+/** What is read, from when, and how often it is read again. The days begin before the last halving trade did. */
+const PARTS: Record<Part, { tf: Timeframe; from: (now: number) => number; every: number }> = {
+  days: { tf: '1d', from: () => Date.UTC(2022, 0, 1), every: 30_000 },
+  hours: { tf: '1h', from: yearStart, every: 30_000 },
+  m5: { tf: '5m', from: (now) => Math.floor(now / DAY) * DAY - 12 * DAY, every: 10_000 },
+}
+const KEYS = Object.keys(PARTS) as Part[]
+
+/** Reads the candles of the strategies once, then only the newest ones. */
 export function useGama() {
-  const [data, setData] = useState<{ candles: Bar[]; market: Market; at: number } | null>(null)
+  const [data, setData] = useState<Partial<Record<Part, Series>>>({})
   const [failed, setFailed] = useState(false)
   const [now, setNow] = useState(() => Date.now())
-  const busy = useRef(false)
-  const known = useRef<{ from: number; market: Market; candles: Bar[] } | null>(null)
+  const known = useRef<Partial<Record<Part, Series>>>({})
   useEffect(() => {
     let dead = false
-    const load = async () => {
-      if (busy.current || document.hidden) return
-      busy.current = true
+    const busy = new Set<Part>()
+    const bad = new Set<Part>()
+    const load = async (key: Part) => {
+      const part = PARTS[key]
+      const old = known.current[key]
+      if (busy.has(key) || document.hidden || (old && Date.now() - old.at < part.every - 1_000)) return
+      busy.add(key)
       try {
-        const from = loadFrom(Date.now())
-        const old = known.current?.from === from ? known.current : null
-        let got = await loadCandlesSince('BTC', '5m', old?.candles.at(-3)?.time ?? from)
-        const same = old && old.market === got.market
-        // Futures and spot prices differ a little, so they are never mixed in one account.
-        if (old && !same) got = await loadCandlesSince('BTC', '5m', from)
+        const from = part.from(Date.now())
+        // The 5-minute candles may begin earlier than needed, the year of the bot may not.
+        const use = old && (key === 'm5' || old.from === from) ? old : null
+        let got = await loadCandlesSince('BTC', part.tf, use?.bars.at(-3)?.time ?? from)
+        // Futures and spot prices differ a little, so they are never mixed.
+        const same = use && use.market === got.market
+        if (use && !same) got = await loadCandlesSince('BTC', part.tf, from)
         if (dead) return
-        const candles = same ? [...old.candles.filter((c) => c.time < got.candles[0]!.time), ...got.candles] : got.candles
-        known.current = { from, market: got.market, candles }
-        setData({ candles, market: got.market, at: Date.now() })
-        setFailed(false)
+        const bars = same ? [...use.bars.filter((c) => c.time < got.candles[0]!.time), ...got.candles] : got.candles
+        known.current = { ...known.current, [key]: { from: same ? use.from : from, market: got.market, bars, at: Date.now() } }
+        setData(known.current)
+        bad.delete(key)
       } catch {
-        if (!dead) setFailed(true)
+        bad.add(key)
       } finally {
-        busy.current = false
+        busy.delete(key)
+        if (!dead) setFailed(bad.size > 0)
       }
     }
-    void load()
-    const a = window.setInterval(() => void load(), REFRESH_MS)
+    const all = () => KEYS.forEach((key) => void load(key))
+    all()
+    const a = window.setInterval(all, 10_000)
     const b = window.setInterval(() => setNow(Date.now()), 5_000)
     const back = () => {
       if (document.hidden) return
       setNow(Date.now())
-      void load()
+      all()
     }
     document.addEventListener('visibilitychange', back)
     return () => {
@@ -51,8 +66,11 @@ export function useGama() {
       document.removeEventListener('visibilitychange', back)
     }
   }, [])
-  const view = useMemo(() => (data ? gamaView(data.candles, Math.max(now, data.at)) : null), [data, now])
-  return { view, data, failed, now }
+  const { days, hours, m5 } = data
+  const at = Math.max(now, m5?.at ?? 0)
+  const view = useMemo(() => (days && m5 ? gamaView({ days: days.bars, hours: hours?.bars ?? [], m5: m5.bars }, at) : null), [days, hours, m5, at])
+  const spot = [days, hours, m5].some((s) => s?.market === 'SPOT')
+  return { view, spot, at: m5?.at ?? null, failed, now: at }
 }
 
 export type GamaState = ReturnType<typeof useGama>

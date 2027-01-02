@@ -26,7 +26,7 @@ function minutes(sym) {
     const b = fs.readFileSync(`${process.env.PRIME_DATA}/${sym}_PERP.f64`)
     return new Float64Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength))
   }
-  const n = 210 * 1440
+  const n = 400 * 1440
   const v = new Float64Array(n * 7)
   let s = 11
   const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647
@@ -232,7 +232,7 @@ async function run(browser, device) {
   await p.context.close()
 }
 
-/** The GAMA tab: levels or an open trade, a paper account, its test results, and no way to send an order. */
+/** The GAMA tab: five strategies, the setup that fits best, its trades and test results, and no way to send an order. */
 async function runGama(browser, device) {
   const phone = device === 'iPhone'
   const context = await browser.newContext(phone ? devices['iPhone 14'] : { viewport: { width: 1440, height: 900 }, deviceScaleFactor: SHOTS ? 2 : 1 })
@@ -251,16 +251,17 @@ async function runGama(browser, device) {
     assert.ok(await top.locator('[data-place]').evaluateAll((all) => all.every((e) => e.scrollWidth <= e.clientWidth && e.getBoundingClientRect().height >= 43)))
     await fits(page)
   })
-  await check(t('GAMA shows its levels or its open trade, and its paper account'), async () => {
+  const IDS = ['keltner', 'rsi2', 'halving', 'scalp', 'dca']
+  const pane = gama.locator('[data-chart-pane]')
+  await check(t('GAMA opens with the setup that fits best, out of five strategies'), async () => {
     await top.locator('[data-place="gama"]').click()
-    await gama.locator('[data-chart-pane]').waitFor({ timeout: 20_000 })
-    await gama.locator('[data-gama-word]').waitFor({ timeout: 30_000 })
-    assert.match(await gama.locator('[data-gama-word]').innerText(), /^(LONG|SHORT|WAITING)$/)
-    if ((await gama.locator('[data-gama-word]').innerText()) === 'WAITING') assert.match(await gama.locator('[data-gama-levels]').innerText(), /closes above [\d.]+\s+SHORT if a 5m candle closes below [\d.]+/)
-    else assert.match(await gama.locator('[data-gama-card]').innerText(), /Stop, 1.5%[\s\S]*Target, 2%/)
-    assert.match(await gama.locator('[data-gama-balance]').innerText(), /^\$[\d,.]+$/)
-    assert.match(await gama.locator('[data-gama-warning]').innerText(), /ended under \$10/)
-    assert.ok(asked.some((u) => u.includes('klines') && u.includes('interval=5m')))
+    await pane.waitFor({ timeout: 20_000 })
+    await page.waitForFunction(() => !['…', undefined].includes(document.querySelector('[data-gama-word]')?.dataset.gamaWord), null, { timeout: 30_000 })
+    await page.waitForFunction(() => !document.querySelector('[data-gama-list]').innerText.includes('No data yet'), null, { timeout: 30_000 })
+    assert.deepEqual(await gama.locator('[data-gama-row]').evaluateAll((all) => all.map((e) => e.dataset.gamaRow)), IDS)
+    assert.ok(['keltner', 'rsi2', 'halving'].includes(await gama.locator('[data-gama-card]').getAttribute('data-gama-card')))
+    assert.match(await gama.locator('[data-gama-word]').innerText(), /^(PLAN (BUY|SELL)|(BUY|SELL) RUNNING|WAITING)$/)
+    for (const tf of ['5m', '1h', '1d']) assert.ok(asked.some((u) => u.includes('klines') && u.includes(`interval=${tf}`)), tf)
     await fits(page)
   })
   await page.waitForTimeout(1200)
@@ -271,17 +272,47 @@ async function runGama(browser, device) {
     await page.waitForTimeout(200)
     await shot(page, `${device}-gama-2`)
   }
+  await check(t('each strategy opens on its own timeframe, with its plan or trade on the chart'), async () => {
+    const frame = { keltner: '1d', rsi2: '1d', halving: '1d', scalp: '5m', dca: '1h' }
+    for (const id of IDS) {
+      await gama.locator(`[data-gama-row="${id}"]`).click()
+      await gama.locator(`[data-gama-card="${id}"]`).waitFor()
+      assert.equal(await gama.locator('[data-tf][aria-pressed="true"]').getAttribute('data-tf'), frame[id])
+      await pane.waitFor({ timeout: 20_000 })
+      await page.waitForTimeout(700)
+      const word = await gama.locator('[data-gama-word]').innerText()
+      const labels = /PLAN|RUNNING/.test(word) ? await pane.evaluate((e) => e.dataset.planLabels || '') : ''
+      if (labels || /PLAN|RUNNING/.test(word)) assert.match(labels, word.includes('SELL') ? /SELL/ : /BUY/, id)
+      if (id === 'rsi2' || id === 'halving' || id === 'dca') assert.doesNotMatch(labels, /STOP/, id)
+      assert.match(await gama.locator('[data-gama-size]').innerText(), /leverage|practice/)
+      await fits(page)
+      await page.evaluate(() => window.scrollTo(0, 0))
+      await shot(page, `${device}-gama-${id}`)
+      if (phone) { await page.evaluate(() => { document.querySelector('[data-gama-card]').scrollIntoView({ block: 'start' }); window.scrollBy(0, -130) }); await page.waitForTimeout(150); await shot(page, `${device}-gama-${id}-card`) }
+    }
+    await gama.locator('[data-gama-row="keltner"]').click()
+    assert.deepEqual(await gama.locator('[data-tf]').allInnerTexts(), ['1m', '3m', '5m', '15m', '30m', '1H', '4H', '1D'])
+    for (const tf of ['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1d']) {
+      await gama.locator(`[data-tf="${tf}"]`).click()
+      assert.equal(await gama.locator('[data-tf][aria-pressed="true"]').getAttribute('data-tf'), tf)
+      await pane.waitFor({ timeout: 20_000 })
+      await page.waitForFunction(() => /BUY/.test(document.querySelector('[data-workspace="gama"] [data-chart-pane]')?.dataset.planLabels || ''), null, { timeout: 10_000 })
+      if (phone && (tf === '1m' || tf === '30m')) { await page.evaluate(() => window.scrollTo(0, 0)); await page.waitForTimeout(500); await shot(page, `${device}-gama-tf-${tf}`) }
+    }
+    await gama.locator('[data-gama-auto]').click()
+    assert.equal(await gama.locator('[data-gama-auto]').getAttribute('aria-pressed'), 'true')
+  })
   await check(t('GAMA lists its trades and its test results, and has no order button'), async () => {
     await tab('trades')
     await gama.locator('[data-gama-trades]').waitFor()
     await fits(page)
     await shot(page, `${device}-gama-3`)
     await tab('tests')
-    assert.match(await gama.locator('[data-gama-span="2026"]').innerText(), /5 of 336 reached/)
-    assert.match(await gama.locator('[data-gama-span="2017 to 2025"]').innerText(), /0 of 3,258 reached/)
+    assert.match(await gama.locator('[data-gama-result="scalp"]').innerText(), /LOSES MONEY[\s\S]*80% won[\s\S]*Lost money in all 7 years/)
+    assert.match(await gama.locator('[data-gama-result="dca"]').innerText(), /fell 74%/)
     await fits(page)
     await shot(page, `${device}-gama-4`)
-    assert.equal(await gama.getByRole('button', { name: /open|buy|sell|place|long|short/i }).count(), 0)
+    assert.equal(await gama.getByRole('button', { name: /^(open|buy|sell|place|long|short)/i }).count(), 0)
     await tab('chart')
   })
   await check(t('GAMA is there again after a reload, and the other tabs still open'), async () => {

@@ -88,13 +88,21 @@ Earlier strategies (the 1% strategy, the first PRIME rules, the Turtle and ensem
 
 Browser test, which needs Playwright: `npm run build && npm run test:ui`.
 
-## GAMA (paper only, loses money in its test)
+## GAMA (five tested strategies, paper only)
 
-The `GAMA` tab follows one rule on 5-minute Bitcoin candles: long when a candle closes above the highest high of the 55 before it, short when it closes below their lowest low. The entry is the next candle's open, the stop is 1.5% and the target 2%. Every paper trade uses the whole balance at 50x.
+The `GAMA` tab is separate from PRIME. It follows five public Bitcoin strategies at once and puts the one that fits best on the chart: a new trade first, then a running one, then the closest plan. Each can also be chosen by hand, and is drawn on every timeframe from 1m to 1D.
 
-The paper account starts with $100, runs for 30 days and then starts again. It stops early under $5 or at $100,000. It is worked out from public candles, so every device shows the same account and nothing is stored. There is no way to send an order.
+| Strategy | Decides on | Won | Test result after costs |
+|---|---|---|---|
+| Keltner breakout, buys | 1D | 61% of 49 | passed, about +50% a year since 2015 and +18% on the perpetual since 2020 |
+| RSI(2) dip, buys | 1D | 72% of 93 | did not pass, about +8% a year |
+| Halving cycle | dates | 3 of 3 | too few trades, fell 62% on the way |
+| Small-target scalp | 5m | 80% of 6,941 | lost in all 7 years |
+| DCA bot, doubling | 1H | all closed deals | the account fell 74% at its worst |
 
-**This rule is here to be watched, not traded.** It was picked afterwards, out of 5,184 versions, because of one streak of 11 wins in August 2026. Of 3,623 test runs from 2017 to 2026, 99.9% ended under $10, and the 5 that reached $100,000 are all that one streak. See the [report](research/gama/REPORT.md).
+"Best fit" never picks the scalp or the DCA bot. Trades are worked out from public candles, nothing is stored, and there is no way to send an order. Reports: [popular strategies](research/popular/REPORT.md) and [scalps](research/scalps/REPORT.md). `npm test` compares the app with those programs on real candles, which `research/gama/strategies_fixture.py` prepares.
+
+The earlier GAMA rule (a 5-minute breakout at 50x with the whole balance) was removed. 99.9% of its test runs ended under $10, see the [report](research/gama/REPORT.md).
 
 ## Optional Binance Futures backend
 

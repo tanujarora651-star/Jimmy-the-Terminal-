@@ -2,16 +2,17 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { CandlestickChart, FlaskConical, ListOrdered } from 'lucide-react'
 import { ErrorBoundary } from '../components/ErrorBoundary'
 import type { PlanSpec } from '../components/PlanOverlay'
-import { GAMA, growth, moveOf, type GamaTrade, type GamaView } from '../core/gama'
+import { IDS, moveOf, type GamaView, type StrategyId, type Trade } from '../core/gama'
+import { FRAMES } from '../core/prime/box'
 import { TIMEFRAME_MS, type Timeframe } from '../venues/fetch'
 import { candlesAreStale, formatPrice } from '../venues/tfguard'
 import { ChartPane, type TradeMark } from './ChartPane'
-import { GamaAccount, GamaCard, GamaResults, GamaTrades, gamaLine } from './GamaCards'
-import { CLEAN_OVERLAYS, TFS } from './shared'
+import { GamaBanner, GamaCard, GamaList, GamaResults, GamaTrades, INFO, sideOf } from './GamaCards'
+import { NAME } from './PrimeCards'
+import { CLEAN_OVERLAYS } from './shared'
 import { useBtcFeed } from './useBtcFeed'
 import { useGama } from './useGama'
 
-const SHOWN = TFS.filter((t) => t.id === '5m' || t.id === '15m' || t.id === '1h' || t.id === '4h')
 const TABS = [
   { id: 'chart', label: 'Chart', icon: CandlestickChart },
   { id: 'trades', label: 'Trades', icon: ListOrdered },
@@ -20,45 +21,56 @@ const TABS = [
 type Tab = (typeof TABS)[number]['id']
 const OVERLAYS = { ...CLEAN_OVERLAYS, plan: true }
 
-/** The open trade, or the nearer of the two levels with the other one as a line. */
-function planOf(view: GamaView | null, last: number | undefined): PlanSpec | null {
-  if (!view || !last || view.state === 'STALE') return null
-  const t = view.open
-  if (t) return { side: t.dir === 1 ? 'LONG' : 'SHORT', zone: [t.entry, t.entry], entry: t.entry, stop: t.stop, target: t.target, price: last, mode: 'HOLD', note: '', always: true }
-  if (!view.levels) return null
-  const { high, low } = view.levels
-  const plan = (dir: 1 | -1) => {
-    const entry = dir === 1 ? high : low
-    return { side: dir === 1 ? ('LONG' as const) : ('SHORT' as const), entry, stop: entry * (1 - dir * GAMA.stop), target: entry * (1 + dir * GAMA.target) }
+/** The open trade of a strategy, or its next plan. */
+function planOf(view: GamaView | null, id: StrategyId, last: number | undefined): PlanSpec | null {
+  if (!view?.fresh || !last) return null
+  const s = view.all[id]
+  const t = s.open
+  const side = (dir: 1 | -1) => (dir === 1 ? ('LONG' as const) : ('SHORT' as const))
+  if (t) {
+    const level = id === 'keltner' ? s.exit!.price! : t.stop
+    // The exit of RSI(2) moves with every day, so it is a target only for now.
+    return { side: side(t.dir), zone: [t.entry, t.entry], entry: t.entry, stop: level ?? t.entry, noStop: level === null, target: s.target ?? t.entry, runs: s.target === null, exit: id === 'keltner' ? 'EXIT IF DAY CLOSES BELOW' : undefined, price: last, mode: 'HOLD', note: '', always: true, more: s.plans.slice(0, 2).map((p) => ({ side: side(p.dir), entry: p.price, stop: p.price, text: p.need })) }
   }
-  const up = high - last <= last - low
-  const other = plan(up ? -1 : 1)
-  return { ...plan(up ? 1 : -1), zone: up ? [high, high] : [low, low], price: last, mode: 'PLAN', note: `if 5m closes ${up ? 'above' : 'below'}`, tint: true, more: [{ ...other, text: up ? 'SELL if 5m closes below' : 'BUY if 5m closes above' }] }
+  const p = s.plans[0]
+  if (!p) return null
+  return { side: side(p.dir), zone: [p.price, p.price], entry: p.price, stop: p.stop ?? p.price, noStop: p.stop === null, target: p.target ?? p.price, runs: p.target === null, exit: id === 'keltner' ? 'FIRST EXIT' : undefined, price: last, mode: 'PLAN', note: p.need, tint: true, always: true }
+}
+
+const lineOf = (view: GamaView | null, id: StrategyId) => {
+  if (!view) return ''
+  const s = view.all[id]
+  const t = s.open
+  return !view.fresh ? 'PRICES ARE OLD' : `${INFO[id].name.toUpperCase()} · ${t ? `${sideOf(t.dir)} RUNNING` : s.plans[0] ? `PLAN ${sideOf(s.plans[0].dir)}` : 'WAITING'}`
 }
 
 /** Entry arrows and exit dots on the candles they happened in. */
-function marksOf(trades: GamaTrade[], tf: Timeframe): TradeMark[] {
+function marksOf(trades: Trade[], tf: Timeframe): TradeMark[] {
   const step = TIMEFRAME_MS[tf]
   const at = (time: number) => Math.floor(time / step) * step
   return trades.flatMap((t) => {
     const long = t.dir === 1
     const entry: TradeMark = { time: at(t.opened), kind: long ? 'BUY' : 'SELL', above: !long, text: '', color: long ? '#00F5A0' : '#FF3B6B' }
-    if (t.closed === null) return [entry]
-    const gain = Math.round((growth(moveOf(t)) - 1) * 100)
-    return [entry, { time: at(t.closed - 1), kind: 'EXIT', above: long, text: `${gain >= 0 ? '+' : '−'}${Math.abs(gain)}%`, color: gain >= 0 ? '#00F5A0' : '#FF3B6B' } satisfies TradeMark]
+    if (t.closed === null || t.out === null) return [entry]
+    const gain = moveOf(t) * 100
+    return [entry, { time: at(t.closed - 1), kind: 'EXIT', above: long, text: `${gain >= 0 ? '+' : '−'}${Math.abs(gain).toFixed(1)}%`, color: gain >= 0 ? '#00F5A0' : '#FF3B6B' } satisfies TradeMark]
   })
 }
 
-/** GAMA: the 5-minute breakout at 50x with the whole balance, on paper. It reads public prices and can send nothing. */
+/** GAMA: five tested strategies side by side, on paper. It reads public prices and can send nothing. */
 export default function GamaTerminal() {
   const [tab, setTab] = useState<Tab>('chart')
-  const [tf, setTf] = useState<Timeframe>('5m')
+  const [chosen, setChosen] = useState<StrategyId | null>(null)
+  const [asked, setAsked] = useState<{ id: StrategyId; tf: Timeframe } | null>(null)
   const [expanded, setExpanded] = useState(false)
   const [wide, setWide] = useState(() => window.innerWidth >= 1024)
   const [toast, setToast] = useState('')
   const gama = useGama()
-  const { snap, error } = useBtcFeed(tf)
   const { view } = gama
+  const id = chosen ?? view?.pick ?? 'keltner'
+  // A strategy opens on its own timeframe. Another one stays until the strategy changes.
+  const tf = asked?.id === id ? asked.tf : INFO[id].tf
+  const { snap, error } = useBtcFeed(tf)
 
   useEffect(() => {
     const size = () => setWide(window.innerWidth >= 1024)
@@ -67,39 +79,45 @@ export default function GamaTerminal() {
   }, [])
 
   // Say when a paper trade opens or closes while the app is open.
-  const last = view?.trades.at(-1)
-  const event = last ? `${last.opened}:${last.why ?? 'open'}` : ''
-  const seen = useRef<string | null>(null)
+  const event = view?.fresh ? IDS.map((x) => `${x}:${view.all[x].trades.at(-1)?.opened ?? 0}:${view.all[x].state}`).join() : ''
+  const seen = useRef('')
   useEffect(() => {
-    if (!view) return
-    const first = seen.current === null
-    const news = seen.current !== event
+    if (!view || !event) return
+    const before = seen.current.split(',')
+    const first = !seen.current
     seen.current = event
-    if (first || !news || !last) return
-    const side = last.dir === 1 ? 'LONG' : 'SHORT'
-    setToast(last.why ? `Paper ${side} closed at its ${last.why}` : `Paper ${side} opened at ${formatPrice('BTC', last.entry)}`)
-    const id = window.setTimeout(() => setToast(''), 5000)
-    return () => window.clearTimeout(id)
-  }, [event, Boolean(view)])
+    const news = event.split(',').findIndex((x, i) => x !== before[i])
+    if (first || news < 0) return
+    const x = IDS[news]!
+    const t = view.all[x].trades.at(-1)
+    if (!t || view.all[x].state === 'OFF' || before[news]!.endsWith('OFF')) return
+    setToast(`${INFO[x].name}: paper ${sideOf(t.dir)} ${t.closed === null ? `opened at ${formatPrice('BTC', t.entry)}` : 'closed'}`)
+    const timer = window.setTimeout(() => setToast(''), 5000)
+    return () => window.clearTimeout(timer)
+  }, [event])
 
+  const pick = (next: StrategyId | null) => {
+    setChosen(next)
+    setAsked(null)
+  }
   const go = (next: Tab) => {
     setTab(next)
     window.scrollTo({ top: 0 })
   }
-  const marks = useMemo(() => marksOf(view?.trades ?? [], tf), [view?.trades, tf])
+  const marks = useMemo(() => marksOf(view?.all[id].trades.slice(-60) ?? [], tf), [view, id, tf])
 
   const chart = (
     <div className="space-y-3">
-      <div className="grid grid-cols-4 gap-1">
-        {SHOWN.map((item) => (
-          <button key={item.id} data-tf={item.id} aria-pressed={tf === item.id} onClick={() => setTf(item.id)} className={`h-11 rounded-xl text-[13px] font-semibold ${tf === item.id ? 'bg-[#00F5A0]/12 text-[#00F5A0] ring-1 ring-[#00F5A0]/40' : 'bg-[#101826] text-[#F3F6FA]'}`}>{item.label}</button>
+      <div className="grid grid-cols-8 gap-1">
+        {FRAMES.map((item) => (
+          <button key={item} data-tf={item} aria-pressed={tf === item} onClick={() => setAsked({ id, tf: item })} className={`h-11 rounded-xl text-[13px] font-semibold ${tf === item ? 'bg-[#00F5A0]/12 text-[#00F5A0] ring-1 ring-[#00F5A0]/40' : 'bg-[#101826] text-[#F3F6FA]'}`}>{NAME[item]}</button>
         ))}
       </div>
       <div className={`glass min-w-0 overflow-hidden ${expanded ? 'fixed inset-x-0 top-0 z-50 h-dvh pb-[env(safe-area-inset-bottom)]' : 'relative h-[52dvh] min-h-[340px] rounded-2xl lg:h-[calc(100dvh-160px)]'}`}>
         {snap?.candles.length ? (
           <ErrorBoundary label="chart" onReload={() => window.location.reload()}>
             <ChartPane
-              chartKey={`GAMA:${tf}`}
+              chartKey={`GAMA:${id}:${tf}`}
               chartSym="BTC"
               showSubPanes={false}
               expanded={expanded}
@@ -111,8 +129,8 @@ export default function GamaTerminal() {
               oi={[]}
               funding={[]}
               overlays={OVERLAYS}
-              plan={planOf(view, snap.last)}
-              planStatus={gamaLine(view)}
+              plan={planOf(view, id, snap.last)}
+              planStatus={lineOf(view, id)}
               boxStatus=""
               trades={marks}
             />
@@ -120,7 +138,7 @@ export default function GamaTerminal() {
         ) : <div className="flex h-full items-center justify-center text-sm text-[#8A94A6]">{error || 'Loading BTC…'}</div>}
         {snap?.candles.length && candlesAreStale(snap.candles, tf) ? <div className="pointer-events-none absolute inset-x-0 bottom-10 z-10 text-center text-xs text-[#FFB800]">Updating candles…</div> : null}
       </div>
-      {tf !== '5m' ? <p className="text-[11px] text-[#8A94A6]">The rule decides on 5m candles.</p> : null}
+      {tf !== INFO[id].tf ? <p className="text-[11px] text-[#8A94A6]">{INFO[id].name} decides on {NAME[INFO[id].tf]} candles.</p> : null}
     </div>
   )
 
@@ -138,14 +156,15 @@ export default function GamaTerminal() {
           </span>
         </div>
       </header>
+      <GamaBanner view={view} onPick={pick} />
 
       {wide ? (
         <div className="grid gap-3 px-4 pt-3 lg:grid-cols-[minmax(0,1.7fr)_minmax(320px,0.7fr)]">
           {chart}
           <div className="space-y-3">
-            <GamaCard gama={gama} />
-            <GamaAccount gama={gama} />
-            <GamaTrades gama={gama} />
+            <GamaCard gama={gama} id={id} auto={chosen === null} />
+            <GamaList gama={gama} id={id} auto={chosen === null} onPick={pick} />
+            <GamaTrades gama={gama} id={id} />
             <GamaResults />
           </div>
         </div>
@@ -154,11 +173,11 @@ export default function GamaTerminal() {
           {tab === 'chart' ? (
             <div className="space-y-3">
               {chart}
-              <GamaCard gama={gama} />
-              <GamaAccount gama={gama} />
+              <GamaCard gama={gama} id={id} auto={chosen === null} />
+              <GamaList gama={gama} id={id} auto={chosen === null} onPick={pick} />
             </div>
           ) : null}
-          {tab === 'trades' ? <GamaTrades gama={gama} /> : null}
+          {tab === 'trades' ? <GamaTrades gama={gama} id={id} /> : null}
           {tab === 'tests' ? <GamaResults /> : null}
         </div>
       )}
