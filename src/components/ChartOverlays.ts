@@ -1,4 +1,4 @@
-import { px } from '../core/math.ts'
+import { px } from '../core/math'
 import type {
   IChartApi,
   IPrimitivePaneRenderer,
@@ -11,7 +11,7 @@ import type {
   UTCTimestamp,
 } from 'lightweight-charts'
 import type { Candle } from '../core/events'
-import { nearest, type OverlayModel } from '../core/overlays.ts'
+import { nearest, type OverlayModel } from '../core/overlays'
 
 export interface OverlayDrawFlags {
   /** A trade plan is drawn to the right of the last candle, so boxes stop there. */
@@ -25,8 +25,6 @@ export interface OverlayDrawFlags {
   liquidity: boolean
   volProfile: boolean
   ema: boolean
-  /** Separate switches. With them every layer is drawn on its own, and none takes the place of another. */
-  each?: { ema9: boolean; ema20: boolean; vwap: boolean; dayprofile: boolean; fib: boolean; channel: boolean; plans: boolean }
 }
 
 const EMPTY_FLAGS: OverlayDrawFlags = {
@@ -134,23 +132,11 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
       }
       // Labels are placed here and painted by LabelRenderer above the candles. One that cannot sit
       // next to its own price is dropped, because a label beside the wrong price is worse than none.
-      const placedAt: { y: number; from: number; to: number }[] = []
       const pill = (text: string, x: number, y: number, color: string) => {
         const gap = 19 * vpr
         const top = TOOLBAR_PX * vpr
         const floor = height - 40 * vpr
         if (y < top || y > floor) return
-        if (flags.each) {
-          // Beside the other label rather than in place of it, and always at its own price.
-          ctx.font = `${Math.round(10 * vpr)}px "JetBrains Mono", monospace`
-          const w = ctx.measureText(text).width + 14 * hpr
-          let from = Math.max(4 * hpr, x)
-          for (let hit; (hit = placedAt.find((p) => Math.abs(p.y - y) < 17 * vpr && from < p.to && from + w > p.from));) from = hit.to
-          if (from + w > width && from > x) return
-          placedAt.push({ y, from, to: from + w })
-          labels.push({ text, x: from, y, color })
-          return
-        }
         const placed = [0, gap * 0.6, -gap * 0.6, gap, -gap].map((d) => y + d).find((at) => at >= top && at <= floor && usedY.every((u) => Math.abs(u - at) >= gap))
         if (placed == null) return
         usedY.push(placed)
@@ -209,8 +195,6 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
         ctx.fill()
       }
 
-      // PRIME's boxes get their label first and are painted last, so that no other zone covers them.
-      const late: (() => void)[] = []
       if (flags.blackbox) {
         this.owner.hits = []
         const edgeX = flags.plan ? Math.min(width, (xOf(last.time) ?? width) + 14 * hpr) : width
@@ -221,39 +205,6 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
           if (y1 == null || y2 == null) continue
           const color = box.state === 'BUY' ? '#00F5A0' : '#FF3B6B'
           const picked = this.owner.pickedBox === box.id
-          if (box.status) {
-            const from = Math.max(0, xOf(box.from) ?? 0)
-            const tall = Math.max(8 * vpr, y2 - y1)
-            const [low, high] = [(TOOLBAR_PX + 12) * vpr, height - 52 * vpr]
-            const middle = y1 + tall / 2
-            const number = (n: number) => n.toLocaleString('en-US', n >= 1000 ? { maximumFractionDigits: 0 } : { maximumSignificantDigits: 5 })
-            // Out of sight, or too close to the edge for any label, it is pointed at with its prices.
-            let labelY = Math.min(high, Math.max(low, middle))
-            // Two boxes close together: the second label goes below the first instead of being dropped.
-            while (placedAt.some((p) => Math.abs(p.y - labelY) < 17 * vpr) && labelY + 18 * vpr <= high) labelY += 18 * vpr
-            const off = y1 + tall < low ? '↑' : y1 > high ? '↓' : ''
-            pill(off ? `BLACK BOX ${box.state} ${number(box.bottom)}–${number(box.top)} ${off}` : `BLACK BOX ${box.state} · ${box.status.split(',')[0]}`, 8 * hpr, labelY, '#FFFFFF')
-            this.owner.hits.push({ id: box.id, left: from / hpr, right: width / hpr, top: y1 / vpr, bottom: (y1 + tall) / vpr })
-            late.push(() => {
-              // See-through enough that the candles reacting inside it can be read.
-              ctx.fillStyle = 'rgba(0,0,0,0.62)'
-              ctx.fillRect(from, y1, width - from, tall)
-              ctx.strokeStyle = '#FFFFFF'
-              ctx.lineWidth = (picked ? 3.5 : 2) * hpr
-              ctx.strokeRect(from, y1, width - from, tall)
-              // The edge that price reaches first carries the side's colour.
-              ctx.fillStyle = color
-              ctx.fillRect(from, (box.state === 'BUY' ? y1 : y1 + tall) - 2 * vpr, width - from, 4 * vpr)
-              const tapX = box.tapTime == null ? null : xOf(box.tapTime)
-              if (tapX == null) return
-              ctx.beginPath()
-              ctx.arc(tapX, box.state === 'BUY' ? y1 : y1 + tall, 6 * hpr, 0, Math.PI * 2)
-              ctx.fill()
-              ctx.strokeStyle = '#FFFFFF'
-              ctx.stroke()
-            })
-            continue
-          }
           for (const zone of box.zones) {
             const zt = yOf(zone.top)
             const zb = yOf(zone.bottom)
@@ -287,27 +238,8 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
           pill('BOX', left + 4 * hpr, y1 + h / 2, tapX != null ? color : '#FFFFFF')
         }
       }
-      // A zone that is nearly the same as a waiting plan is not painted over it again.
-      const planned = (top: number, bottom: number) => Boolean(flags.each?.plans && model.plans?.some((p) => !p.open && Math.min(top, p.top) - Math.max(bottom, p.bottom) > 0.7 * (top - bottom)))
-      if (flags.each?.plans) {
-        for (const p of model.plans ?? []) {
-          const [fill, stroke] = p.side === 'bull' ? ['rgba(0,245,160,0.04)', '#00F5A0'] : ['rgba(255,59,107,0.04)', '#FF3B6B']
-          // The black box already stands for its own plan.
-          if (!p.open && flags.blackbox && model.boxes.some((b) => b.status && (b.state === 'BUY') === (p.side === 'bull') && b.top === p.top && b.bottom === p.bottom)) continue
-          if (p.open) ray(p.top, stroke, p.label, [8, 4])
-          else band(p.top, p.bottom, p.time, fill, stroke, p.label)
-        }
-      }
-      if (flags.each?.fib) {
-        for (const f of model.fibs ?? []) if (!planned(f.top, f.bottom)) band(f.top, f.bottom, f.time, f.side === 'bull' ? 'rgba(0,245,160,0.10)' : 'rgba(255,59,107,0.10)', f.side === 'bull' ? '#00F5A0' : '#FF3B6B', f.label)
-      }
-      if (flags.each?.channel && model.channel) {
-        const { t1, p1, t2, p2, offset } = model.channel
-        for (const d of [0, offset]) line(t1, p1 + d, t2, p2 + d, '#F3F6FA')
-      }
       if (flags.zones) {
         for (const z of nearest(model.zones, (row) => (row.top + row.bottom) / 2, price, 2)) {
-          if (planned(z.top, z.bottom)) continue
           const buy = z.kind === 'buy'
           band(z.top, z.bottom, z.time, buy ? 'rgba(0,245,160,0.12)' : 'rgba(255,59,107,0.12)', buy ? '#00F5A0' : '#FF3B6B', z.label)
         }
@@ -325,11 +257,7 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
           )
         }
       }
-      for (const paint of late) paint()
-      if (flags.each) {
-        const own = (volume: boolean, limit: number) => nearest(model.levels.filter((row) => Boolean(row.volume) === volume), (row) => row.price, price, limit)
-        for (const lvl of [...(flags.levels ? own(false, 4) : []), ...(flags.each.dayprofile ? own(true, 3) : [])]) ray(lvl.price, '#FFB800', `${lvl.label} ${px(lvl.price, 1)}`, [5, 4])
-      } else if (flags.levels) {
+      if (flags.levels) {
         for (const lvl of nearest(model.levels, (row) => row.price, price, 2)) {
           ray(lvl.price, '#FFB800', `${lvl.label} ${px(lvl.price, 1)} · ${lvl.strength}`, [5, 4])
         }
@@ -376,31 +304,7 @@ class OverlayRenderer implements IPrimitivePaneRenderer {
           if (m.kind === 'SWEEP' && x != null && y != null) pill('SWEEP', x, y, '#FFB800')
         }
       }
-      if (flags.each) {
-        const curve = (values: number[], color: string, dash: number[]) => {
-          ctx.save()
-          ctx.strokeStyle = color
-          ctx.lineWidth = 1.2 * hpr
-          ctx.setLineDash(dash.map((d) => d * hpr))
-          ctx.beginPath()
-          let started = false
-          candles.forEach((c, i) => {
-            const value = values[i]
-            const x = xOf(c.time)
-            const y = value != null && Number.isFinite(value) ? yOf(value) : null
-            if (x == null || y == null) started = false
-            else if (started) ctx.lineTo(x, y)
-            else {
-              ctx.moveTo(x, y)
-              started = true
-            }
-          })
-          ctx.stroke()
-          ctx.restore()
-        }
-        for (const row of model.ema) if (row.period === 9 ? flags.each.ema9 : row.period === 20 && flags.each.ema20) curve(row.values, row.period === 9 ? '#00D9FF' : '#00F5A0', [])
-        if (flags.each.vwap) curve(model.vwap, '#00D9FF', [4, 3])
-      } else if (flags.ema) {
+      if (flags.ema) {
         const colors = ['#00D9FF', '#00F5A0', '#FFB800', '#8B5CF6']
         model.ema.forEach((row, idx) => {
           ctx.strokeStyle = colors[idx] ?? '#00D9FF'

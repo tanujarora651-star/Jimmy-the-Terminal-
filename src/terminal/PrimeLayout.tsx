@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { addPreset, applyPreset, chartOf, exportPresets, importPresets, matches, removePreset, renamePreset, resetChart, updatePreset, withChart, MAX_NAME, type Store } from '../core/layout'
-import { ABOUT, GROUPS, INDICATORS, NOTHING, PANES, allOnPrice, whyNot, type Available, type IndicatorId, type IndicatorSet } from '../core/prime/indicators'
+import { ABOUT, GROUPS, NOTHING, PANES, allOnPrice, whyNot, type Available, type IndicatorId, type IndicatorSet } from '../core/prime/indicators'
 import { PANE_SHARE } from './ChartPane'
 
 type SetOn = (fn: (on: IndicatorSet) => IndicatorSet) => void
@@ -15,20 +15,6 @@ function Switch({ id, on, setOn, have, quick }: SwitchProps & { id: IndicatorId;
     <button type="button" data-indicator={id} data-why={why || undefined} aria-pressed={shown} disabled={Boolean(why)} title={why ? `${ABOUT[id].about}. ${why}.` : ABOUT[id].about} onClick={() => setOn((now) => ({ ...now, [id]: !now[id] }))} className={`shrink-0 whitespace-nowrap disabled:opacity-45 ${look}`}>
       {shown && !quick ? '✓ ' : ''}{ABOUT[id].label}
     </button>
-  )
-}
-
-/** The quick row above the chart on a wide screen. */
-export function PrimeChips(p: SwitchProps) {
-  return (
-    <div className="relative" data-quick-indicators="1">
-      <div className="no-scrollbar flex gap-1 overflow-x-auto pr-6">
-        {INDICATORS.map((id) => <Switch key={id} id={id} quick {...p} />)}
-        <button type="button" onClick={() => p.setOn(() => NOTHING)} className="glass shrink-0 rounded-full px-3 py-1.5 text-[11px] text-[#8A94A6]">Clean</button>
-        <button type="button" onClick={() => p.setOn(allOnPrice)} className="shrink-0 rounded-full bg-[#8B5CF6]/16 px-3 py-1.5 text-[11px] text-[#8B5CF6]">Full Pro</button>
-      </div>
-      <div className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-l from-[#05070D] to-transparent" />
-    </div>
   )
 }
 
@@ -47,8 +33,8 @@ export function PrimeIndicators(p: SwitchProps) {
       })}
       <div className="flex items-center gap-1.5">
         <button type="button" data-clean="1" onClick={() => p.setOn(() => NOTHING)} className="min-h-9 rounded-full bg-[#101826] px-3 text-xs text-[#8A94A6]">Clean</button>
-        <button type="button" data-full="1" onClick={() => p.setOn(allOnPrice)} className="min-h-9 shrink-0 whitespace-nowrap rounded-full bg-[#8B5CF6]/16 px-3 text-xs text-[#8B5CF6]">Full Pro</button>
-        <p className="min-w-0 text-[11px] text-[#8A94A6]">These change the picture only, never the plans. “est.” means estimated from candles.</p>
+        <button type="button" data-full="1" onClick={() => p.setOn(allOnPrice)} className="min-h-9 shrink-0 whitespace-nowrap rounded-full bg-[#8B5CF6]/16 px-3 text-xs text-[#8B5CF6]">All on</button>
+        <p className="min-w-0 text-[11px] text-[#8A94A6]">These change the picture only, never the setups.</p>
       </div>
     </section>
   )
@@ -58,7 +44,7 @@ const HEIGHTS = [['Small', 0.13], ['Medium', PANE_SHARE], ['Large', 0.36]] as co
 const plain = 'min-h-9 shrink-0 rounded-xl bg-[#171E2B] px-2.5 text-xs disabled:opacity-40'
 
 /** `move` is called when the chart has to go to another saved view. */
-export function LayoutSheet({ store, change, latest, problem, phone, replay, move }: { replay: boolean; store: Store; change: (fn: (s: Store) => Store) => void; latest: () => Store; problem: string; phone: boolean; move: () => void }) {
+export function LayoutSheet({ store, change, latest, problem, phone, move }: { store: Store; change: (fn: (s: Store) => Store) => void; latest: () => Store; problem: string; phone: boolean; move: () => void }) {
   const chart = chartOf(store)
   const [name, setName] = useState('')
   const [note, setNote] = useState<{ text: string; bad: boolean } | null>(null)
@@ -122,7 +108,7 @@ export function LayoutSheet({ store, change, latest, problem, phone, replay, mov
               ) : (
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button type="button" data-load="1" aria-pressed={matches(store, p)} onClick={() => { change((s) => applyPreset(s, p.id)); move(); say(`“${p.name}” is on the chart`) }} className={`min-h-9 min-w-[5rem] flex-1 truncate rounded-xl px-3 text-left text-xs font-semibold ${matches(store, p) ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#171E2B]'}`}>{matches(store, p) ? '✓ ' : ''}{p.name}</button>
-                  <button type="button" aria-label={`Update ${p.name} to this chart`} className={plain} onClick={() => { change((s) => updatePreset(s, p.id, replay)); say(`“${p.name}” now matches this chart`) }}>Update</button>
+                  <button type="button" aria-label={`Update ${p.name} to this chart`} className={plain} onClick={() => { change((s) => updatePreset(s, p.id)); say(`“${p.name}” now matches this chart`) }}>Update</button>
                   <button type="button" aria-label={`Rename ${p.name}`} className={plain} onClick={() => { setRenaming({ id: p.id, name: p.name }); setAsking('') }}>Rename</button>
                   <button type="button" aria-label={`Delete ${p.name}`} className={plain} onClick={() => { setAsking(p.id); setRenaming(null) }}>Delete</button>
                 </div>
@@ -130,7 +116,7 @@ export function LayoutSheet({ store, change, latest, problem, phone, replay, mov
             </li>
           ))}
         </ul>
-        <form className="mt-1.5 flex gap-1.5" onSubmit={(e) => { e.preventDefault(); if (attempt(addPreset(latest(), name, replay), 'Saved')) setName('') }}>
+        <form className="mt-1.5 flex gap-1.5" onSubmit={(e) => { e.preventDefault(); if (attempt(addPreset(latest(), name), 'Saved')) setName('') }}>
           <input data-layout-name="1" aria-label="Name for this layout" placeholder="Name this layout" maxLength={MAX_NAME} value={name} onChange={(e) => setName(e.target.value)} className="h-9 min-w-0 flex-1 rounded-xl bg-[#171E2B] px-3 text-base placeholder:text-[#8A94A6] lg:text-xs" />
           <button className="min-h-9 rounded-xl bg-[#00F5A0]/12 px-4 text-xs text-[#00F5A0]">Save</button>
         </form>

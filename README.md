@@ -68,27 +68,23 @@ Optional: paste an LLM API key in Settings for a natural-language narration. The
 - The paper bot stays locked until a backtest passes the validation gate (trade count, profit factor, expectancy, drawdown, no liquidations).
 - The compounding explorer starts at $100 and shows the daily return required to approach $10,000 in 30 days, with liquidation math and risk-of-ruin warnings.
 
-## 1% strategy (experimental, failed its tests)
-
-The app opens on one strategy for BTC only. The older coins, strategies and the paper ticket are in the `Terminal` tab at the top.
-
-It follows a published 4-hour Bitcoin candle strategy on paper: decision, entry trigger, stop, 4R target, second entry, expiry and a journal. The published rules failed all six checks, and a version with a 200-day trend filter passed one, so the app marks both `EXPERIMENTAL` and `NOT VALIDATED`. It has no loss multiplier, no high leverage and no way to send an order.
-
-The full back-test, including what failed, is in [research/one-percent/REPORT.md](research/one-percent/REPORT.md).
-
 ## PRIME (experimental, failed its tests)
 
-The `PRIME` tab at the top is a second workspace beside the 1% strategy. Switching tabs keeps the chart, the chosen timeframe and the scroll position of both.
+The app opens on `PRIME`. The older coins, strategies and paper ticket are in the `Terminal` tab beside it.
 
-It waits for price to reach a zone, react, and close a 15m candle that confirms the move. Four setups are followed: trend retest, breakout retest, sweep and reclaim, and the Black Box. Each has an early and a safer trigger, a stop, two targets, an expiry and a list of reasons for and against. The nearest black box above and below the price is drawn in black with its step (wait for tap, tapped, confirmed, trade open). It is Jimmy's own construction and did not pass its test. It also has a replay, a risk calculator, a checklist, a liquidity map and a paper journal.
+**Chart.** Black boxes (the Central Pivot Range of the last finished period, a public indicator), 9 and 21 EMA, the previous day's high and low, order blocks, and the prices with the most volume. Five dots show whether price is above (green), inside (grey) or below (red) the box of the last day, week, month, 4 hours and hour. `PRIME SETUP` switches all of it off and on, and each of the 14 indicators has its own switch.
 
-None of its 29 tested rules passed, so its answer is always **NO TRADE** and its plans are paper only. There is no way to send an order. Gold is the Binance `XAUUSDT` perpetual. It is not spot XAUUSD, and PAXG is listed separately.
+**Setups.** All eight timeframes from 1m to 1D are watched. A buy needs a box that points up, the 9 EMA above the 21 EMA, two green dots above the box size, a tap of the box and a candle that closes green above it. Entry is the next open, the stop lies behind the box, the target is 2R. Sells are mirrored. Everything is on paper, and there is no way to send an order.
 
-**Indicators.** Each of the 19 has its own switch, and none of them affects another or the plans. One that cannot be drawn says why, for example open interest on a spot market. RSI, volume and CVD come from the exchange's candles. Names with "est." are estimates from candles.
+**They did not pass their test.** On BTC and ETH from 2020 to 2026 no timeframe passed. Seven lost after costs, and 4H gained too little to rule out luck. See the [report](research/blackbox/REPORT.md).
 
-**Layout.** Each market keeps its timeframe, indicators, panel sizes, zoom and scroll on this device. Zoom is counted in candles from the newest one, so no price or time is stored, and a replay always reopens as live. You can also save named layouts, and export or import them. A layout never changes the trigger, the risk or the journal. The stretch of the price scale is not kept. The 1% strategy and the older terminal keep their own controls.
+**Liquidations.** Real forced orders from Binance while the app is open, reported open interest, funding, long/short accounts and order book, and an estimated heatmap. The heatmap is a model. Real leverage is not public, so its strength is relative and has no dollar value.
 
-The rules are Jimmy's own, not a copy of anyone's indicator. See the [report](research/prime/REPORT.md), the [audit](research/prime/AUDIT.md) and the [rules written down before testing](research/prime/PREREGISTRATION.md).
+**Layout.** Each market keeps its timeframe, indicators, panel sizes, zoom and scroll on this device. Named layouts can be saved, exported and imported.
+
+The boxes and dots were matched with public livestream pictures of another terminal. Its rules for entries, stops and targets are not public, so Jimmy's are its own. Jimmy has no link with its maker.
+
+Earlier strategies (the 1% strategy, the first PRIME rules, the Turtle and ensemble strategies, the scalps) were removed from the app. Their reports are still in `research/`. The scripts there that import app code need the version of the app at commit `62ea248`.
 
 Browser test, which needs Playwright: `npm run build && npm run test:ui`.
 

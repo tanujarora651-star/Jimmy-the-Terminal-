@@ -1,23 +1,20 @@
-import { INDICATORS, PANES, defaultsFor, type IndicatorId, type IndicatorSet, type PaneId } from './prime/indicators.ts'
+import { FRAMES, type Frame } from './prime/box.ts'
+import { INDICATORS, PANES, defaultsFor, type IndicatorSet, type PaneId } from './prime/indicators.ts'
 
 /**
  * What a person set up on a chart, saved on this device. Only settings are stored: no price, no time and no result,
  * so an old layout can never be mistaken for live data. Anything read back is checked field by field.
  */
-export const LAYOUT_KEY = 'jimmy.layout.prime'
+export const LAYOUT_KEY = 'jimmy.layout.box'
 export const VERSION = 1
-const OLD_OVERLAYS = 'jimmy.prime.overlays'
-const OLD_VIEW = 'jimmy.prime.view'
 export const MAX_PRESETS = 20
 export const MAX_NAME = 32
 const MAX_FILE = 200_000
 
-export const FRAMES = ['1m', '5m', '15m', '1h', '4h', '1d'] as const
-export type Frame = (typeof FRAMES)[number]
-export const PRIME_TABS = ['chart', 'plans', 'risk', 'journal', 'tests'] as const
+export const PRIME_TABS = ['chart', 'setups', 'liquidations', 'tests'] as const
 export type PrimeTab = (typeof PRIME_TABS)[number]
 
-/** Zoom and scroll, counted in candles from the newest one. It fits live and replay without storing a moment. */
+/** Zoom and scroll, counted in candles from the newest one, so no moment is stored. */
 export interface View { bars: number; right: number }
 
 export interface ChartLayout {
@@ -28,18 +25,17 @@ export interface ChartLayout {
   grid: boolean
   log: boolean
   tall: boolean
-  /** By timeframe. Replay has its own, such as `15m:replay`. */
+  /** By timeframe. */
   views: Record<string, View>
 }
-/** A preset fits every market, so it holds neither the market nor the trigger. */
+/** A preset fits every market, so it does not hold the market. */
 export interface Preset { id: string; name: string; chart: Omit<ChartLayout, 'views'>; view: View | null }
 export interface Store {
   version: number
   market: string
   tab: PrimeTab
-  trigger: 'early' | 'safe'
-  /** Which set of rules is shown. */
-  show: 'all' | 'fib' | 'first'
+  /** The PRIME SETUP button: boxes, levels and trades on the chart, or a plain chart. */
+  prime: boolean
   charts: Record<string, ChartLayout>
   presets: Preset[]
 }
@@ -56,7 +52,7 @@ export function cleanView(x: unknown): View | null {
   return { bars: Math.round(x.bars * 100) / 100, right: Math.round(x.right * 100) / 100 }
 }
 
-export const defaultChart = (phone: boolean): ChartLayout => ({ tf: '15m', on: defaultsFor(phone), sizes: {}, grid: true, log: false, tall: false, views: {} })
+export const defaultChart = (phone: boolean): ChartLayout => ({ tf: '5m', on: defaultsFor(phone), sizes: {}, grid: true, log: false, tall: false, views: {} })
 
 function cleanChart(x: unknown, phone: boolean): ChartLayout {
   const d = defaultChart(phone)
@@ -64,9 +60,9 @@ function cleanChart(x: unknown, phone: boolean): ChartLayout {
   const on = isRaw(x.on) ? x.on : {}
   const sizes = isRaw(x.sizes) ? x.sizes : {}
   const views: Record<string, View> = {}
-  for (const tf of FRAMES) for (const key of [tf, `${tf}:replay`]) {
-    const v = cleanView(isRaw(x.views) ? x.views[key] : null)
-    if (v) views[key] = v
+  for (const tf of FRAMES) {
+    const v = cleanView(isRaw(x.views) ? x.views[tf] : null)
+    if (v) views[tf] = v
   }
   return {
     tf: oneOf(x.tf, FRAMES, d.tf),
@@ -101,7 +97,7 @@ function newId(list: Preset[]): string {
 
 export function defaultStore(c: Context): Store {
   const market = c.markets[0]!
-  return { version: VERSION, market, tab: 'chart', trigger: 'safe', show: 'all', charts: { [market]: defaultChart(c.phone) }, presets: [] }
+  return { version: VERSION, market, tab: 'chart', prime: true, charts: { [market]: defaultChart(c.phone) }, presets: [] }
 }
 
 export function cleanStore(x: Raw, c: Context): Store {
@@ -110,26 +106,12 @@ export function cleanStore(x: Raw, c: Context): Store {
   const charts: Store['charts'] = {}
   if (isRaw(x.charts)) for (const id of c.markets) if (isRaw(x.charts[id])) charts[id] = cleanChart(x.charts[id], c.phone)
   charts[market] ??= defaultChart(c.phone)
-  return { version: VERSION, market, tab: oneOf(x.tab, PRIME_TABS, d.tab), trigger: oneOf(x.trigger, ['early', 'safe'], d.trigger), show: oneOf(x.show, ['all', 'fib', 'first'], d.show), charts, presets: cleanPresets(x.presets, c.phone) }
-}
-
-/** Settings of the first PRIME version: one switch for several lines becomes one switch for each. */
-export function migrate(overlays: unknown, view: unknown, c: Context): Store {
-  const store = defaultStore(c)
-  const v = isRaw(view) ? view : {}
-  const market = oneOf(v.market, c.markets, store.market)
-  const chart = defaultChart(c.phone)
-  chart.tf = oneOf(v.tf, FRAMES, chart.tf)
-  if (isRaw(overlays)) {
-    const from: Record<string, IndicatorId[]> = { ema: ['ema9', 'ema20', 'vwap'], levels: ['levels', 'dayprofile'], patterns: ['structure'], volProfile: ['profile'], plan: ['plan'], blackbox: ['blackbox'], zones: ['zones'], fvg: ['fvg'], trendlines: ['trendlines'], liquidity: ['liquidity'] }
-    for (const [old, ids] of Object.entries(from)) for (const id of ids) chart.on[id] = flag(overlays[old], chart.on[id])
-  }
-  return { ...store, market, trigger: oneOf(v.trigger, ['early', 'safe'], 'safe'), charts: { [market]: chart } }
+  return { version: VERSION, market, tab: oneOf(x.tab, PRIME_TABS, d.tab), prime: flag(x.prime, d.prime), charts, presets: cleanPresets(x.presets, c.phone) }
 }
 
 type Shelf = Pick<Storage, 'getItem' | 'setItem'>
 /** `locked`: written by a newer version of the app. It is left alone rather than overwritten. */
-export interface Loaded { store: Store; from: 'new' | 'saved' | 'migrated' | 'repaired'; locked: boolean }
+export interface Loaded { store: Store; from: 'new' | 'saved' | 'repaired'; locked: boolean }
 
 export function loadStore(shelf: Shelf | null, c: Context): Loaded {
   const read = (key: string): unknown => {
@@ -143,9 +125,7 @@ export function loadStore(shelf: Shelf | null, c: Context): Loaded {
   const saved = read(LAYOUT_KEY)
   if (isRaw(saved) && typeof saved.version === 'number' && saved.version > VERSION) return { store: defaultStore(c), from: 'new', locked: true }
   if (isRaw(saved) && saved.version === VERSION) return { store: cleanStore(saved, c), from: 'saved', locked: false }
-  const [overlays, view] = [read(OLD_OVERLAYS), read(OLD_VIEW)]
-  const old = isRaw(overlays) || isRaw(view)
-  return { store: old ? migrate(overlays, view, c) : defaultStore(c), from: saved !== null ? 'repaired' : old ? 'migrated' : 'new', locked: false }
+  return { store: defaultStore(c), from: saved !== null ? 'repaired' : 'new', locked: false }
 }
 
 export function saveStore(shelf: Shelf | null, store: Store): boolean {
@@ -166,7 +146,7 @@ export function toMarket(s: Store, market: string): Store {
   return { ...s, market, charts: s.charts[market] ? s.charts : { ...s.charts, [market]: { ...chartOf(s), on: { ...chartOf(s).on }, sizes: { ...chartOf(s).sizes }, views: {} } } }
 }
 
-/** `where` is `BTC|15m` or `BTC|15m:replay`. Null forgets the zoom, so the chart opens on its usual view again. */
+/** `where` is `BTC|15m`. Null forgets the zoom, so the chart opens on its usual view again. */
 export function withView(s: Store, where: string, view: View | null): Store {
   const [market, key] = where.split('|') as [string, string]
   const chart = s.charts[market]
@@ -186,22 +166,21 @@ export function rangeOf(v: View, count: number): { from: number; to: number } {
 }
 export const viewOf = (range: { from: number; to: number }, count: number): View => ({ bars: range.to - range.from, right: range.to - (count - 1) })
 
-/** A replay that was never zoomed looks like the live chart. */
-export const viewFor = (c: ChartLayout, replay: boolean): View | null => (replay ? c.views[`${c.tf}:replay`] : null) ?? c.views[c.tf] ?? null
+export const viewFor = (c: ChartLayout): View | null => c.views[c.tf] ?? null
 
 const taken = (s: Store, name: string, but = '') => s.presets.some((p) => p.id !== but && same(p.name, name))
 /** Each of these gives the new store, or a sentence that says why not. */
-export function addPreset(s: Store, input: string, replay = false): Store | string {
+export function addPreset(s: Store, input: string): Store | string {
   const name = cleanName(input)
   if (!name) return 'Give the layout a name'
   if (taken(s, name)) return 'This name is already used'
   if (s.presets.length >= MAX_PRESETS) return `At most ${MAX_PRESETS} layouts can be saved`
   const c = chartOf(s)
-  return { ...s, presets: [...s.presets, { id: newId(s.presets), name, chart: withoutViews(c), view: viewFor(c, replay) }] }
+  return { ...s, presets: [...s.presets, { id: newId(s.presets), name, chart: withoutViews(c), view: viewFor(c) }] }
 }
-export function updatePreset(s: Store, id: string, replay = false): Store {
+export function updatePreset(s: Store, id: string): Store {
   const c = chartOf(s)
-  return { ...s, presets: s.presets.map((p) => (p.id === id ? { ...p, chart: withoutViews(c), view: viewFor(c, replay) } : p)) }
+  return { ...s, presets: s.presets.map((p) => (p.id === id ? { ...p, chart: withoutViews(c), view: viewFor(c) } : p)) }
 }
 export function renamePreset(s: Store, id: string, input: string): Store | string {
   const name = cleanName(input)
@@ -214,17 +193,17 @@ export function applyPreset(s: Store, id: string): Store {
   const p = s.presets.find((x) => x.id === id)
   if (!p) return s
   const next = withChart(s, { ...p.chart, on: { ...p.chart.on }, sizes: { ...p.chart.sizes } })
-  return withView(withView(next, `${s.market}|${p.chart.tf}:replay`, null), `${s.market}|${p.chart.tf}`, p.view)
+  return withView(next, `${s.market}|${p.chart.tf}`, p.view)
 }
 /** The chart looks as the preset says, zoom aside. */
 export function matches(s: Store, p: Preset): boolean {
   const c = chartOf(s)
   return c.tf === p.chart.tf && c.grid === p.chart.grid && c.log === p.chart.log && c.tall === p.chart.tall && INDICATORS.every((id) => c.on[id] === p.chart.on[id])
 }
-/** This market's chart only. Presets, other markets and the trigger stay. */
+/** This market's chart only. Presets and other markets stay. */
 export const resetChart = (s: Store, phone: boolean): Store => withChart(s, defaultChart(phone))
 
-export const exportPresets = (s: Store) => JSON.stringify({ app: 'jimmy', kind: 'prime-layouts', version: VERSION, presets: s.presets }, null, 2)
+export const exportPresets = (s: Store) => JSON.stringify({ app: 'jimmy', kind: 'box-layouts', version: VERSION, presets: s.presets }, null, 2)
 
 /** Adds the layouts in a file to the saved ones. The chart on screen does not change. */
 export function importPresets(s: Store, text: string, phone: boolean): { store: Store; added: number; skipped: number } | string {
@@ -235,7 +214,7 @@ export function importPresets(s: Store, text: string, phone: boolean): { store: 
   } catch {
     return 'This is not a layout file'
   }
-  if (!isRaw(x) || x.app !== 'jimmy' || x.kind !== 'prime-layouts' || !Array.isArray(x.presets)) return 'This is not a layout file'
+  if (!isRaw(x) || x.app !== 'jimmy' || x.kind !== 'box-layouts' || !Array.isArray(x.presets)) return 'This is not a layout file'
   if (x.version !== VERSION) return 'This file is from another version of Jimmy'
   const found = cleanPresets(x.presets, phone)
   if (!found.length) return 'No usable layout in this file'

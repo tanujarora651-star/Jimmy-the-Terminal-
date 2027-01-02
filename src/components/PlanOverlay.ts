@@ -25,30 +25,11 @@ export interface PlanSpec {
   always?: boolean
   /** Half was sold at the first target, so `target` is the second one. */
   half?: boolean
-  /** There is no target: the trade runs until its exit, so the green side has no end. `target` is not read. */
-  runs?: boolean
-  /** What ends the trade, in place of STOP. The price is put after it. */
-  exit?: string
   /** For a plan: faint green and red in place of grey. */
   tint?: boolean
-  /** Trades planned next, each as one line with its label, so that only the main one has colored areas. */
-  more?: NextPlan[]
+  /** Decimals of its prices. Without it, as many as the size of the price asks for. */
+  digits?: number
 }
-
-/** A planned trade. Its stop and target are drawn only when it is the main one. */
-export interface NextPlan {
-  side: 'LONG' | 'SHORT'
-  entry: number
-  stop: number
-  target?: number
-  /** What has to happen, before the price. */
-  text: string
-}
-
-const RED = '#FF3B6B'
-const GREEN = '#00F5A0'
-const FAINT_RED = 'rgba(255,59,107,0.10)'
-const FAINT_GREEN = 'rgba(0,245,160,0.05)'
 
 class PlanRenderer implements IPrimitivePaneRenderer {
   private readonly owner: PlanOverlay
@@ -58,6 +39,7 @@ class PlanRenderer implements IPrimitivePaneRenderer {
 
   draw(target: Parameters<IPrimitivePaneRenderer['draw']>[0]): void {
     const { chart, series, spec, lastIndex } = this.owner
+    this.owner.labels = []
     if (!chart || !series || !spec) return
     target.useBitmapCoordinateSpace((scope) => {
       const ctx = scope.context
@@ -85,18 +67,16 @@ class PlanRenderer implements IPrimitivePaneRenderer {
       const top = y(spec.zone[1])
       const bottom = y(spec.zone[0])
       const stop = y(spec.stop)
-      const goal = spec.runs ? (long ? Math.min(0, y(near)) : Math.max(height, y(near))) : y(spec.target)
-      // An exit that has moved past the entry keeps a profit, so nothing is left to paint red.
-      const kept = long ? spec.stop >= spec.entry : spec.stop <= spec.entry
-      const shown = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: n >= 1000 ? 0 : n >= 20 ? 2 : n >= 1 ? 3 : 5 })
+      const goal = y(spec.target)
+      const shown = (n: number) => n.toLocaleString('en-US', spec.digits != null ? { minimumFractionDigits: spec.digits, maximumFractionDigits: spec.digits } : { maximumFractionDigits: n >= 1000 ? 0 : n >= 20 ? 2 : n >= 1 ? 3 : 5 })
       const band = (a: number, b: number, fill: string) => {
         if (over) return
         ctx.fillStyle = fill
         ctx.fillRect(left, Math.min(a, b), room, Math.max(2 * vpr, Math.abs(a - b)))
       }
       ctx.save()
-      if (!spec.exit || !kept) band(long ? bottom : top, stop, planned ? (spec.tint ? FAINT_RED : 'rgba(138,148,166,0.07)') : 'rgba(255,59,107,0.20)')
-      band(y(near), goal, planned ? (spec.tint ? FAINT_GREEN : 'rgba(138,148,166,0.04)') : 'rgba(0,245,160,0.10)')
+      band(long ? bottom : top, stop, planned ? (spec.tint ? 'rgba(255,59,107,0.10)' : 'rgba(138,148,166,0.07)') : 'rgba(255,59,107,0.20)')
+      band(y(near), goal, planned ? (spec.tint ? 'rgba(0,245,160,0.05)' : 'rgba(138,148,166,0.04)') : 'rgba(0,245,160,0.10)')
       const dash = entering ? [] : [5 * hpr, 4 * hpr]
       ctx.setLineDash(dash)
       ctx.lineWidth = 1.5 * hpr
@@ -116,21 +96,20 @@ class PlanRenderer implements IPrimitivePaneRenderer {
         ctx.stroke()
       }
       line(stop, red)
-      if (!spec.runs) line(goal, green)
+      line(goal, green)
       if (spec.target2) line(y(spec.target2), green)
       if (!entering) line(y(spec.entry), white)
-      for (const p of spec.more ?? []) line(y(p.entry), p.side === 'LONG' ? GREEN : RED)
 
       ctx.setLineDash([])
       ctx.font = `600 ${Math.round(10 * vpr)}px Inter, sans-serif`
       ctx.textBaseline = 'middle'
       const used: number[] = []
       const said: string[] = []
-      const label = (text: string, at: number, color: string, steps = [0, 1, -1, 2, -2], fits = (_: number) => true) => {
+      const label = (text: string, at: number, color: string) => {
         const gap = 14 * vpr
-        const spot = steps.map((k) => k * gap)
+        const spot = [0, gap, -gap, 2 * gap, -2 * gap]
           .map((d) => at + d)
-          .filter((v) => v >= 100 * vpr && v <= height - 8 * vpr && fits(v))
+          .filter((v) => v >= 100 * vpr && v <= height - 8 * vpr)
           .find((v) => used.every((u) => Math.abs(u - v) >= gap))
         if (spot == null) return
         used.push(spot)
@@ -142,26 +121,15 @@ class PlanRenderer implements IPrimitivePaneRenderer {
         ctx.fillStyle = color
         ctx.fillText(text, x + 4 * hpr, spot)
         said.push(text)
+        this.owner.labels.push({ x, y: spot, w })
       }
       const word = long ? 'BUY' : 'SELL'
       const at = entering ? zoneTop + h / 2 : y(spec.entry)
       const start = entering ? `${word} ZONE ${shown(spec.zone[0])}–${shown(spec.zone[1])}${far(at)}` : planned ? `PLAN ${word} · ${spec.note} ${shown(spec.entry)}${far(at)}` : `${word} FROM ${shown(spec.entry)}${far(at)}`
       label(start, edge(at), white)
-      // A plan that is out of sight altogether needs only its entry label.
-      const hidden = planned && spec.more != null && far(at) !== '' && far(at) === far(stop)
-      if (hidden) { /* nothing more to say */ }
-      else if (spec.exit) label(`${spec.exit} ${shown(spec.stop)}${kept ? ' · PROFIT KEPT' : ''}${far(stop)}`, edge(stop), red)
-      else label(`${planned ? 'PLANNED ' : ''}STOP ${shown(spec.stop)}${spec.mode === 'HOLD' && spec.half && spec.stop === spec.entry ? ' = ENTRY' : ''}${far(stop)}`, edge(stop), red)
-      if (hidden) { /* as above */ }
-      else if (spec.runs) {
-        // Only ever on the green side. When that is out of sight, the arrow beside the entry says where it is.
-        const from = y(spec.entry)
-        const away = long ? -1 : 1
-        label('PROFIT SIDE · no fixed target', edge(from + away * 30 * vpr), green, [0, away, 2 * away, 3 * away, 4 * away], (v) => (v - from) * away >= 8 * vpr)
-      }
-      else label(`${planned ? 'PLANNED ' : ''}TARGET${spec.target2 ? ' 1' : spec.half ? ' 2' : ''} ${shown(spec.target)}${far(goal)}`, edge(goal), green)
+      label(`${planned ? 'PLANNED ' : ''}STOP ${shown(spec.stop)}${spec.mode === 'HOLD' && spec.half && spec.stop === spec.entry ? ' = ENTRY' : ''}${far(stop)}`, edge(stop), red)
+      label(`${planned ? 'PLANNED ' : ''}TARGET${spec.target2 ? ' 1' : spec.half ? ' 2' : ''} ${shown(spec.target)}${far(goal)}`, edge(goal), green)
       if (spec.target2) label(`${planned ? 'PLANNED ' : ''}TARGET 2 ${shown(spec.target2)}${far(y(spec.target2))}`, edge(y(spec.target2)), green)
-      for (const p of spec.more ?? []) label(`${p.text.includes('OPEN') ? '' : 'NEXT '}${p.text} ${shown(p.entry)}${far(y(p.entry))}`, edge(y(p.entry)), p.side === 'LONG' ? GREEN : RED, [0, 1, -1, 2, -2, 3, -3, 4, -4])
       ctx.restore()
       const pane = chart.chartElement().closest('[data-chart-pane]')
       if (pane instanceof HTMLElement) pane.dataset.planLabels = said.join('|')
@@ -187,6 +155,8 @@ export class PlanOverlay implements ISeriesPrimitive<Time> {
   series: ISeriesApi<'Candlestick'> | null = null
   spec: PlanSpec | null = null
   lastIndex = 0
+  /** Where its labels were painted last, so that others can keep clear of them. */
+  labels: { x: number; y: number; w: number }[] = []
   private readonly view = new PlanView(this)
   private requestUpdate: (() => void) | null = null
 
