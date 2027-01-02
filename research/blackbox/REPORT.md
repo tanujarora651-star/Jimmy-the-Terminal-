@@ -1,6 +1,6 @@
 # Black box setups: what was found
 
-**The picture is explained, the setups are not profitable.** None of 28 versions passed.
+**The picture is explained, the setups are not profitable.** None of 36 versions passed.
 
 ## What matches the public pictures
 `boxes.py` compares them with Binance perpetual candles of 13 December 2026.
@@ -51,6 +51,22 @@ Written down after the first result, so it is not independent of it.
 | 1d, dots agree | 153 | 33% | -0.034 | -0.054 | -0.285 to +0.189 | no |
 
 Requiring the dots to agree helped on all eight charts, by 0.01R to 0.10R. Only 4H ended above zero, and its range includes zero. On short charts the edge before costs is at most 0.03R, while costs take 0.4R to 0.6R, because the stops are so close.
+
+## Third test: a near touch
+The candle only has to come within 0.5 ATR of the box. Written down before its run, after one move that had been seen.
+
+| Chart | Trades | Won | Before costs | After costs | 95% range | After costs with a real touch | Passed |
+|---|---|---|---|---|---|---|---|
+| 1m | 26,814 | 33% | -0.008 | -0.545 | -0.571 to -0.520 | -0.546 | no |
+| 3m | 26,682 | 33% | -0.010 | -0.432 | -0.456 to -0.408 | -0.452 | no |
+| 5m | 23,981 | 34% | +0.006 | -0.359 | -0.383 to -0.334 | -0.376 | no |
+| 15m | 5,869 | 34% | +0.016 | -0.187 | -0.229 to -0.145 | -0.195 | no |
+| 30m | 4,869 | 36% | +0.032 | -0.122 | -0.170 to -0.075 | -0.149 | no |
+| 1h | 1,127 | 36% | +0.071 | -0.015 | -0.118 to +0.085 | -0.022 | no |
+| 4h | 768 | 40% | +0.144 | +0.094 | -0.021 to +0.205 | +0.081 | no |
+| 1d | 159 | 36% | +0.062 | +0.045 | -0.200 to +0.294 | -0.054 | no |
+
+None passed, and the difference to a real touch is small, so the app keeps asking for a touch. Numbers: [results-near.json](results-near.json).
 
 ## What the app uses
 React, 2R, dots must agree, on all eight charts, as paper setups with these results beside them.
