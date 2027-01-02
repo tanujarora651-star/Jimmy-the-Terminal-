@@ -13,9 +13,9 @@ const shortR = (r: number) => `${r >= 0 ? '+' : '−'}${Math.abs(r).toFixed(1)}R
 const shell = 'rounded-2xl border border-white/10 bg-[#0B1220] p-3'
 
 /** One line that says where the setup stands. */
-export function statusOf(read: Read | undefined): string {
+export function statusOf(read: Read | undefined, enter = false): string {
   if (!read) return 'READING CANDLES…'
-  if (read.trade) return `${wordOf(read.trade.side)} ACTIVE`
+  if (read.trade) return `${wordOf(read.trade.side)} ACTIVE · ${enter ? 'CAN ENTER' : 'ENTRY PASSED'}`
   if (read.stage === 'TAPPED') return `${wordOf(read.plan!.side)} · BOX TAPPED, WAIT FOR THE CLOSE`
   if (read.stage === 'WAIT') return `${wordOf(read.plan!.side)} PLANNED · WAIT FOR THE TAP`
   if (read.next) return `PLAN ${wordOf(read.next.side)} · ${read.next.forming ? `NEW BOX ${clock(read.next.box.from)}` : `NEEDS ${read.next.missing.join(' + ')}`}`
@@ -36,7 +36,7 @@ export function Dots({ dots }: { dots: Record<DotId, Dot> | null }) {
 }
 
 /** The setup of the chart's timeframe: where it stands, its prices and the steps that are still missing. */
-export function SetupCard({ sym, read, last, perp }: { sym: string; read: Read | undefined; last: number | undefined; perp: boolean }) {
+export function SetupCard({ sym, read, last, perp, enter }: { sym: string; read: Read | undefined; last: number | undefined; perp: boolean; enter: boolean }) {
   if (!read) return <section data-setup="LOADING" className={`${shell} text-sm text-[#8A94A6]`}>Reading candles…</section>
   const t = read.trade ?? read.next
   const price = (n: number) => formatPrice(sym, n)
@@ -44,7 +44,7 @@ export function SetupCard({ sym, read, last, perp }: { sym: string; read: Read |
   return (
     <section data-setup={read.stage} className={shell}>
       <div className="flex items-start justify-between gap-2">
-        <h3 className={`text-base font-bold ${t ? ink(t.side) : ''}`}>{statusOf(read)}</h3>
+        <h3 className={`text-base font-bold ${t ? ink(t.side) : ''}`}>{statusOf(read, enter)}</h3>
         <span className="shrink-0 rounded-full bg-[#171E2B] px-2 py-0.5 text-[11px] text-[#8A94A6]">{NAME[read.tf]} · paper</span>
       </div>
       {t ? (
@@ -52,7 +52,7 @@ export function SetupCard({ sym, read, last, perp }: { sym: string; read: Read |
           {([['Entry', t.entry, ''], ['Stop', t.stop, 'text-[#FF3B6B]'], ['Target', t.target, 'text-[#00F5A0]']] as const).map(([name, n, color]) => <div key={name} data-level={name} className="rounded-xl bg-[#101826] py-2"><span className="block text-[10px] text-[#8A94A6]">{read.trade ? name : `${name} ~`}</span><span className={color}>{price(n)}</span></div>)}
         </div>
       ) : null}
-      {read.trade ? <p className="mt-2 text-xs text-[#C5CCD8]">Opened {when(read.trade.opened)}.{now == null ? '' : ` Now ${shortR(now)} before costs.`} Out at the stop or the target. 1R is the distance to the stop, the target is 2R.</p> : null}
+      {read.trade ? <p className="mt-2 text-xs text-[#C5CCD8]">Opened {when(read.trade.opened)}.{now == null ? '' : ` Now ${shortR(now)} before costs.`} Out at the stop or the target. 1R is the distance to the stop, the target is 2R.{enter ? '' : ' Price has moved on or the first candles are over, so wait for the next plan.'}</p> : null}
       {read.why ? <p data-why="1" className="mt-2 text-xs text-[#C5CCD8]">{read.why}.</p> : null}
       {read.checks.length && !read.trade ? (
         <ul className="mt-2 space-y-1 text-xs">
@@ -70,8 +70,25 @@ export function SetupCard({ sym, read, last, perp }: { sym: string; read: Read |
   )
 }
 
+/** Over everything else on the page while a trade that has just been confirmed can still be joined near its entry. */
+export function EnterBanner({ sym, trades, last, onPick }: { sym: string; trades: Trade[]; last: number; onPick: (tf: Frame) => void }) {
+  const [t, ...more] = trades
+  if (!t) return null
+  const price = (n: number) => formatPrice(sym, n)
+  return (
+    <div data-enter={t.tf} role="status" className={`border-b border-black/30 px-3 py-2 text-[#05070D] lg:px-4 ${t.side > 0 ? 'bg-[#00F5A0]' : 'bg-[#FF6B8F]'}`}>
+      <button type="button" className="block w-full text-left" onClick={() => onPick(t.tf)}>
+        <span className="flex items-center justify-between gap-2"><span className="text-[15px] font-extrabold leading-tight">ACTIVE NOW · CAN ENTER</span><span className="shrink-0 rounded-full bg-black/15 px-2 py-0.5 text-[10px] font-bold">PAPER</span></span>
+        <span className="block text-[13px] font-bold">{wordOf(t.side)} {sym} {NAME[t.tf]} at {price(t.entry)} <span className="num font-semibold">(now {price(last)})</span></span>
+        <span className="num block text-[11px] font-semibold">Stop {price(t.stop)} · Target {price(t.target)}</span>
+      </button>
+      {more.length ? <div className="mt-1 flex flex-wrap gap-1">{more.map((m) => <button key={m.tf} type="button" data-enter-also={m.tf} onClick={() => onPick(m.tf)} className="rounded-full bg-black/15 px-2.5 py-1 text-[11px] font-bold">{NAME[m.tf]} {wordOf(m.side)} {price(m.entry)}</button>)}</div> : null}
+    </div>
+  )
+}
+
 /** All timeframes of this market at once. Tapping one opens its chart. */
-export function FramesCard({ sym, reads, tf, onPick }: { sym: string; reads: Reads | undefined; tf: Frame; onPick: (tf: Frame) => void }) {
+export function FramesCard({ sym, reads, tf, enters, onPick }: { sym: string; reads: Reads | undefined; tf: Frame; enters: Frame[]; onPick: (tf: Frame) => void }) {
   return (
     <section data-frames="1" className={shell}>
       <h3 className="mb-2 text-sm font-semibold">{sym} setups on every timeframe</h3>
@@ -83,7 +100,7 @@ export function FramesCard({ sym, reads, tf, onPick }: { sym: string; reads: Rea
             <button key={f} data-frame={f} data-stage={r?.stage ?? ''} aria-pressed={tf === f} onClick={() => onPick(f)} className={`flex min-h-10 w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs ${tf === f ? 'bg-[#101826] ring-1 ring-[#00F5A0]/40' : 'bg-[#101826]'}`}>
               <span className="w-8 shrink-0 font-semibold">{NAME[f]}</span>
               {t ? (
-                <span className="min-w-0 flex-1"><span className={`font-semibold ${ink(t.side)}`}>{wordOf(t.side)} {r!.stage === 'ACTIVE' ? 'ACTIVE' : r!.stage === 'TAPPED' ? 'TAPPED' : 'PLANNED'}</span>{r!.trade || r!.plan ? null : <span className="text-[#8A94A6]"> · {r!.next!.forming ? `new box ${clock(r!.next!.box.from)}` : `needs ${r!.next!.missing.join(' + ')}`}</span>}<span className="num block text-[11px] text-[#8A94A6]">{r!.trade ? 'from' : 'about'} {formatPrice(sym, t.entry)} · stop {formatPrice(sym, t.stop)} · target {formatPrice(sym, t.target)}</span></span>
+                <span className="min-w-0 flex-1"><span className={`font-semibold ${ink(t.side)}`}>{wordOf(t.side)} {r!.stage === 'ACTIVE' ? (enters.includes(f) ? 'ACTIVE · CAN ENTER' : 'ACTIVE') : r!.stage === 'TAPPED' ? 'TAPPED' : 'PLANNED'}</span>{r!.trade || r!.plan ? null : <span className="text-[#8A94A6]"> · {r!.next!.forming ? `new box ${clock(r!.next!.box.from)}` : `needs ${r!.next!.missing.join(' + ')}`}</span>}<span className="num block text-[11px] text-[#8A94A6]">{r!.trade ? 'from' : 'about'} {formatPrice(sym, t.entry)} · stop {formatPrice(sym, t.stop)} · target {formatPrice(sym, t.target)}</span></span>
               ) : <span className="min-w-0 flex-1 text-[11px] text-[#8A94A6]">{r ? r.why : 'Not enough candles yet'}</span>}
             </button>
           )

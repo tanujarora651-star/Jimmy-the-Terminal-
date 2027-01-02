@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { test } from 'node:test'
 import type { Candle } from '../events.ts'
-import { DAY, FRAMES, HOUR, MINUTE, cpr, dotsAt, periodsOf, readChart, smooth, type Rows } from './box.ts'
+import { DAY, FRAMES, HOUR, MINUTE, canEnter, cpr, dotsAt, periodsOf, readChart, smooth, type Rows } from './box.ts'
 
 /** Real ETH perpetual candles up to 13 December 2026, 08:05 UTC, and the signals of research/blackbox for them. */
 const f = JSON.parse(fs.readFileSync(new URL('../../../research/blackbox/fixture.json', import.meta.url), 'utf8')) as { at: number; signals: number[][] } & Record<string, number[][]>
@@ -130,6 +130,17 @@ test('there is always a next plan: at the unused box, else at the one that is fo
     // A forming box always lies between the price and the stop, so its plan is ahead of the price.
     if (r.next!.forming) assert.ok(r.next!.side * (price - r.next!.entry) >= 0)
   }
+})
+
+test('a confirmed trade can be joined only early and near its entry', () => {
+  const t = { id: '', tf: '5m', side: 1, opened: at, entry: 100, stop: 98, target: 104, state: 'OPEN' } as const
+  assert.ok(canEnter(t, 100, at + 8000) && canEnter(t, 100.5, at) && canEnter(t, 99, at + 15 * MINUTE))
+  for (const [price, later] of [[100.6, 0], [98.9, 0], [100, 16 * MINUTE], [undefined, 0]] as const) assert.equal(canEnter(t, price, at + later), false)
+  const sell = { ...t, side: -1, stop: 102, target: 96 } as const
+  assert.deepEqual([canEnter(sell, 99.5, at), canEnter(sell, 99.3, at)], [true, false])
+  assert.equal(canEnter({ ...t, state: 'STOP' }, 100, at), false)
+  assert.equal(canEnter({ ...t, tf: '1d' }, 100, at + 5 * HOUR), false)
+  assert.equal(canEnter(null, 100, at), false)
 })
 
 test('too little history gives nothing, on any timeframe', () => {

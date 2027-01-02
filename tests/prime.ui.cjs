@@ -397,6 +397,7 @@ async function runSetups(browser, device) {
   await check(`${device}: a setup is announced within seconds of its candle, with the prices of the test`, async () => {
     const p = await profile(browser, device, time - 8000, begin)
     assert.notEqual(await p.prime.locator('[data-status]').getAttribute('data-status'), 'ACTIVE')
+    assert.equal(await p.prime.locator('[data-enter="5m"]').count(), 0)
     await shot(p.page, `${device}-10-planned`)
     await p.page.waitForFunction(() => document.querySelector('[data-status]').dataset.status === 'ACTIVE', null, { timeout: 30_000 })
     await p.page.waitForTimeout(500)
@@ -405,7 +406,22 @@ async function runSetups(browser, device) {
     assert.deepEqual([await level('Entry'), await level('Stop'), await level('Target')], [entry, stop, entry + 2 * (entry - stop)].map((x) => Number(x.toFixed(2))))
     assert.match(await p.data('planLabels'), side > 0 ? /BUY FROM/ : /SELL FROM/)
     const sent = await p.page.evaluate(() => window.sent)
-    assert.equal(sent.filter(([x]) => x === `ETH 5m ${side > 0 ? 'BUY' : 'SELL'} active (paper)`).length, 1, JSON.stringify(sent))
+    assert.equal(sent.filter(([x]) => x === `ETH 5m ${side > 0 ? 'BUY' : 'SELL'} active now, can enter (paper)`).length, 1, JSON.stringify(sent))
+    const banner = p.prime.locator('[data-enter="5m"]')
+    assert.match(await banner.innerText(), new RegExp(`ACTIVE NOW · CAN ENTER[\\s\\S]*${side > 0 ? 'BUY' : 'SELL'} ETH 5m at ${entry}`))
+    assert.ok(await banner.evaluate((e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom < 260 && e.contains(document.elementFromPoint(r.left + r.width / 2, r.top + 14)) }), 'the banner is not in sight')
+    await fits(p.page)
+    // It stays over the other pages of PRIME, and tapping it opens the chart.
+    if (p.phone) {
+      await p.prime.locator('[data-tab="setups"]').click()
+      assert.match(await p.prime.locator('[data-frame="5m"]').innerText(), /ACTIVE · CAN ENTER/)
+      await banner.locator('button').first().click()
+      assert.ok(await p.prime.locator('[data-chart-pane]').isVisible())
+      await p.prime.getByText('Expand', { exact: true }).click()
+      assert.match(await p.prime.locator('[data-plan-status]').innerText(), /ACTIVE NOW · CAN ENTER/)
+      await p.page.waitForTimeout(400)
+      await shot(p.page, `${device}-14-expanded`)
+    }
     assert.deepEqual(p.errors, [])
     await p.context.close()
   })
