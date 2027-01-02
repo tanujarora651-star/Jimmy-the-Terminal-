@@ -2,9 +2,11 @@ import { lazy, Suspense, useRef, useState, type ReactNode } from 'react'
 
 const OldTerminal = lazy(() => import('./TerminalApp'))
 const PrimeTerminal = lazy(() => import('./PrimeTerminal'))
+const GamaTerminal = lazy(() => import('./GamaTerminal'))
 
 const PLACES = [
   { id: 'prime', label: 'PRIME' },
+  { id: 'gama', label: 'GAMA' },
   { id: 'old', label: 'Terminal' },
 ] as const
 type Place = (typeof PLACES)[number]['id']
@@ -40,11 +42,11 @@ export function Root() {
     }
     requestAnimationFrame(() => window.scrollTo({ top: scroll.current[next] ?? 0 }))
   }
-  const views: Record<Place, ReactNode> = { prime: <PrimeTerminal />, old: <OldTerminal /> }
+  const views: Record<Place, ReactNode> = { prime: <PrimeTerminal />, gama: <GamaTerminal />, old: <OldTerminal /> }
   return (
     <>
       <nav data-top-nav="1" aria-label="Workspaces" className="fixed inset-x-0 top-0 z-40 border-b border-[rgba(148,163,184,0.14)] bg-[#090E18] pt-[env(safe-area-inset-top)]">
-        <div className="grid h-11 grid-cols-2 lg:flex lg:gap-2 lg:px-4">
+        <div className="grid h-11 grid-cols-3 lg:flex lg:gap-2 lg:px-4">
           {PLACES.map(({ id, label }) => (
             <button key={id} data-place={id} aria-current={place === id ? 'page' : undefined} onClick={() => go(id)} className={`relative px-4 text-[13px] font-semibold ${place === id ? 'text-[#00F5A0]' : 'text-[#8A94A6]'}`}>
               {label}

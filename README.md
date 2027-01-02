@@ -70,7 +70,7 @@ Optional: paste an LLM API key in Settings for a natural-language narration. The
 
 ## PRIME (experimental, failed its tests)
 
-The app opens on `PRIME`. The older coins, strategies and paper ticket are in the `Terminal` tab beside it.
+The app opens on `PRIME`. The older coins, strategies and paper ticket are in the `Terminal` tab. `GAMA` is described below.
 
 **Chart.** Black boxes (the Central Pivot Range of the last finished period, a public indicator), 9 and 21 EMA, the previous day's high and low, order blocks, and the prices with the most volume. Five dots show whether price is above (green), inside (grey) or below (red) the box of the last day, week, month, 4 hours and hour. `PRIME SETUP` switches all of it off and on, and each of the 14 indicators has its own switch.
 
@@ -87,6 +87,14 @@ The boxes and dots were matched with public livestream pictures of another termi
 Earlier strategies (the 1% strategy, the first PRIME rules, the Turtle and ensemble strategies, the scalps) were removed from the app. Their reports are still in `research/`. The scripts there that import app code need the version of the app at commit `62ea248`.
 
 Browser test, which needs Playwright: `npm run build && npm run test:ui`.
+
+## GAMA (paper only, loses money in its test)
+
+The `GAMA` tab follows one rule on 5-minute Bitcoin candles: long when a candle closes above the highest high of the 55 before it, short when it closes below their lowest low. The entry is the next candle's open, the stop is 1.5% and the target 2%. Every paper trade uses the whole balance at 50x.
+
+The paper account starts with $100, runs for 30 days and then starts again. It stops early under $5 or at $100,000. It is worked out from public candles, so every device shows the same account and nothing is stored. There is no way to send an order.
+
+**This rule is here to be watched, not traded.** It was picked afterwards, out of 5,184 versions, because of one streak of 11 wins in August 2026. Of 3,623 test runs from 2017 to 2026, 99.9% ended under $10, and the 5 that reached $100,000 are all that one streak. See the [report](research/gama/REPORT.md).
 
 ## Optional Binance Futures backend
 

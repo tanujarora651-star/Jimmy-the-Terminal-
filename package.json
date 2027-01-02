@@ -8,7 +8,7 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "typecheck": "tsc -b --pretty false",
-    "test": "node --experimental-strip-types --test src/core/core.test.ts src/core/blackbox.test.ts src/core/prime/liquidations.test.ts src/core/guard.test.ts src/core/call.test.ts src/venues/stream.test.ts src/core/layout.test.ts src/core/prime/box.test.ts src/core/prime/liquidations.test.ts src/core/prime/indicators.test.ts",
+    "test": "node --experimental-strip-types --test src/core/core.test.ts src/core/blackbox.test.ts src/core/prime/liquidations.test.ts src/core/guard.test.ts src/core/call.test.ts src/venues/stream.test.ts src/core/layout.test.ts src/core/gama.test.ts src/core/prime/box.test.ts src/core/prime/liquidations.test.ts src/core/prime/indicators.test.ts",
     "test:ui": "node tests/prime.ui.cjs",
     "server": "node server/index.js"
   },
