@@ -1,0 +1,19 @@
+# Black box setups: rules and pass marks, written before any result
+
+## What was measured first
+Four public livestream pictures (ETH and BTC, 5-minute chart, 13 December 2026, UTC) show a box for every hour. Eleven boxes were measured by pixel and compared with Binance perpetual candles. All eleven are the **Central Pivot Range** of the hour before: one edge is (H+L)/2, the other 2×(H+L+C)/3 − (H+L)/2, the dashed line (H+L+C)/3. CPR is a public textbook indicator. The two lines are the 9 and 21 EMA, and PDH and PDL are the day before's high and low. `boxes.py` repeats the comparison.
+
+Not known: how entries, stops and targets are chosen, and how the box is built on other chart timeframes. Those are Jimmy's own choices below.
+
+## Setup (buys; sells mirrored)
+- Trend: 9 EMA above 21 EMA on the last closed chart candle, and the box points up (the hour closed above its middle).
+- **touch:** the first candle of the box's life that reaches its top from above. Filled at the top, or at the open if lower.
+- **react:** the first candle that reaches into the box and closes green above it. Filled at the next open.
+- Stop: under the lower of the box and that candle's low (touch: the box only), 0.5 ATR(14) lower, at least 0.15% away.
+- Exit: **2R**, or **trail**: a chart candle that closes beyond the 21 EMA. At most 12 box lives.
+- Pairs: 1-hour box on 5m, 4-hour box on 15m, daily box on 1H.
+
+3 pairs × 2 entries × 2 exits = 12 versions, on BTC and ETH perpetuals, 2020 to 2026. One trade at a time per market. Exits are read on 1-minute candles, and the stop counts first. Costs 0.05% fee and 0.02% slippage a fill. Funding left out.
+
+## Pass marks, all needed
+Average above zero on both markets; p < 0.05 after Holm for 12 (weeks resampled, both markets together); at least 200 trades; positive in 4 of 7 years and in 2023 to 2026 together. These years were used here before, so a pass would still need paper trading.
