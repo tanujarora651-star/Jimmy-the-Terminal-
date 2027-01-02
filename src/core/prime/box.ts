@@ -58,6 +58,10 @@ export interface Next {
   box: Box
   /** That box comes from the period that is still running, so it moves until the period ends. */
   forming: boolean
+  /** The running period does not point this way yet. It has to close beyond this price first. */
+  flip: number | null
+  /** Price has gone through the box, so it has to come back to it first. */
+  back: boolean
   /** What does not fit yet: a dot, or 'EMA'. */
   missing: string[]
 }
@@ -241,23 +245,41 @@ export function readChart(rows: Rows, periods: Periods, tf: Frame, at: number, p
   if (!box) return { ...out, stage: trade ? 'ACTIVE' : 'NONE', why: trade ? '' : 'Waiting for the new box' }
 
   const fits = (side: 1 | -1) => [{ id: 'EMA', ok: side * (fast[n - 1]! - slow[n - 1]!) > 0 }, ...NEEDS[tf].map((id) => ({ id, ok: dotAt(periods, id, at, price) === side }))]
-  const planAt = (b: Box, forming: boolean): Next => ({ ...levels(b.side, b.side > 0 ? b.top : b.bottom, b.side > 0 ? b.bottom : b.top, atr[n - 1]!), box: b, forming, missing: fits(b.side).filter((c) => !c.ok).map((c) => c.id) })
+  const planAt = (b: Box, forming: boolean, flip: number | null = null): Next => {
+    const other = b.side > 0 ? b.bottom : b.top
+    return { ...levels(b.side, b.side > 0 ? b.top : b.bottom, other, atr[n - 1]!), box: b, forming, flip, back: !forming && b.side * (price - other) < 0, missing: fits(b.side).filter((c) => !c.ok).map((c) => c.id) }
+  }
   const used = reacted === box.from
-  if (used) {
-    // This box is done, so the next plan waits at the box that the running period would leave behind if it ended now.
-    const run = all.filter((c) => c.time >= box.from)
-    out.next = planAt({ from: box.to, to: box.to + size, ...cpr({ high: Math.max(price, ...run.map((c) => c.high)), low: Math.min(price, ...run.map((c) => c.low)), close: price }) }, true)
-  } else out.next = planAt(box, false)
+  // The box that the running period would leave behind if it ended now.
+  const run = all.filter((c) => c.time >= box.from)
+  const so = { high: Math.max(price, ...run.map((c) => c.high)), low: Math.min(price, ...run.map((c) => c.low)), close: price }
+  const ahead: Box = { from: box.to, to: box.to + size, ...cpr(so) }
+  const later = planAt(ahead, true)
+  const mine = used ? null : planAt(box, false)
+  // Price has already run to where the target would be, without a trade. Then the box that is forming is the nearer one.
+  const gone = mine != null && mine.side * (price - mine.target) >= 0 && later.side === mine.side
+  const here = gone ? null : mine
+  // When the dots of this chart agree, only a trade their way can open, so the plan goes their way too.
+  const dots = NEEDS[tf].map((id) => dotAt(periods, id, at, price))
+  const lead = dots[0] && dots.every((d) => d === dots[0]) ? dots[0] : null
+  if (lead) {
+    // Neither box points that way: the running period has to close on the other side of its middle first.
+    const half = (so.high + so.low) / 2
+    out.next = here?.side === lead ? here : later.side === lead ? later : planAt({ ...ahead, top: half, bottom: half, middle: half, side: lead }, true, half)
+  } else out.next = here && here.missing.length <= later.missing.length ? here : later
   if (trade) return { ...out, stage: 'ACTIVE' }
 
   const s = box.side
   const near = s > 0 ? box.top : box.bottom
   const colour = s > 0 ? 'green' : 'red'
-  const moving = all.filter((c) => c.time >= box.from)
-  const tapped = moving.some((c) => s * ((s > 0 ? c.low : c.high) - near) <= 0) || s * (price - near) <= 0
+  // Only the newest candle counts: an older tap that gave no trade is over.
+  const newest = all.at(-1)!
+  const tapped = (newest.time >= box.from && s * ((s > 0 ? newest.low : newest.high) - near) <= 0) || s * (price - near) <= 0
   const needs: Check[] = fits(s).map(({ id, ok }) => ({ text: id === 'EMA' ? `9 EMA is ${WORD[s]} the 21 EMA` : `${id} dot is ${colour}`, ok }))
   const checks: Check[] = [{ text: `Box points ${s > 0 ? 'up, so only a buy' : 'down, so only a sell'}`, ok: true }, ...needs, { text: 'Price taps the box', ok: tapped }, { text: `A ${tf} candle closes ${colour} ${WORD[s]} the box`, ok: used }]
-  if (used) return { ...out, checks: [], why: 'The current box has had its reaction, so this plan waits for the next one. Its prices move until then' }
+  if (used) return { ...out, why: 'The current box has had its reaction, so this plan waits for the next one. Its prices move until then' }
+  if (gone) return { ...out, why: 'Price left the current box without a setup and has already gone as far as its target, so this plan waits for the next box. Its prices move until then' }
+  if (out.next.forming) return { ...out, why: `The current box points ${s > 0 ? 'up' : 'down'}, but ${lead ? 'the dots of this chart are ' + (s > 0 ? 'red' : 'green') : 'the next one fits better'}, so this plan waits for the next box. Its prices move until then` }
   const missing = needs.filter((c) => !c.ok)
   if (missing.length) return { ...out, checks, why: `Not yet: ${missing.map((c) => c.text.replace(' is ', ' must be ')).join(', ')}` }
   return { ...out, checks, stage: tapped ? 'TAPPED' : 'WAIT', plan: out.next }

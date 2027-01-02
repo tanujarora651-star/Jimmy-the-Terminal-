@@ -37,6 +37,8 @@ export interface PlanSpec {
   digits?: number
   /** Height at the top that stays free of labels. */
   roof?: number
+  /** Show the target too when the candles keep enough of the height. */
+  fit?: boolean
 }
 
 /** A planned trade. Its stop and target are drawn only when it is the main one. */

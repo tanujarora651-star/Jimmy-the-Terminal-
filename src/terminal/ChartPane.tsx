@@ -215,7 +215,7 @@ export function ChartPane({
           const { minValue, maxValue } = res.priceRange
           const room = (maxValue - minValue) * 1.7
           let [low, high] = [minValue, maxValue]
-          for (const price of [next.entry, ...(next.mode === 'ENTER' ? next.zone : []), next.stop]) {
+          for (const price of [next.entry, ...(next.mode === 'ENTER' ? next.zone : []), next.stop, ...(next.fit ? [next.target] : [])]) {
             const [l, h] = [Math.min(low, price), Math.max(high, price)]
             if (h - l > room) continue
             ;[low, high] = [l, h]

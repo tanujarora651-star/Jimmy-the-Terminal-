@@ -10,7 +10,7 @@ import { ABOUT, PANES, onCandles, rsi, whyNot, type Available, type IndicatorId,
 import { PRIME_MARKETS } from '../venues/prime'
 import { candlesAreStale, formatPrice, priceDigits } from '../venues/tfguard'
 import { ChartPane, type OverlayFlags, type OwnLayout, type TradeMark } from './ChartPane'
-import { EnterBanner, Dots, FramesCard, LastCard, NAME, SetupCard, TestCard, WatchList, statusOf, clock, wordOf } from './PrimeCards'
+import { EnterBanner, Dots, FramesCard, LastCard, NAME, SetupCard, TestCard, WatchList, statusOf, needOf, wordOf } from './PrimeCards'
 import { Liquidations } from './Liquidations'
 import { LayoutSheet, PrimeIndicators } from './PrimeLayout'
 import { BookPanel, CLEAN_OVERLAYS } from './shared'
@@ -29,14 +29,14 @@ const TITLES = Object.fromEntries(PANES.map((id) => [id, ABOUT[id].label])) as R
 const NONE: never[] = []
 const TRADE_ONLY: OverlayFlags = { ...CLEAN_OVERLAYS, plan: true }
 
-function specOf(read: Read | undefined, price: number | undefined, digits: number, roof: number): PlanSpec | null {
+function specOf(sym: string, read: Read | undefined, price: number | undefined, digits: number, roof: number): PlanSpec | null {
   const t = read?.trade ?? read?.next
   if (!read || !t || !price) return null
   const { next } = read
   const sideOf = (side: number) => (side > 0 ? 'LONG' as const : 'SHORT' as const)
-  const note = next?.forming ? `new box ${clock(next.box.from)}, about` : next?.missing.length ? `needs ${next.missing.join(' + ')}, about` : read.stage === 'TAPPED' ? 'box tapped, about' : 'after a tap, about'
+  const note = next ? `${needOf(sym, read)}, about` : ''
   return {
-    side: sideOf(t.side), zone: [t.entry, t.entry], entry: t.entry, stop: t.stop, target: t.target, price, mode: read.trade ? 'HOLD' : 'PLAN', note, always: true, tint: true, digits, roof,
+    side: sideOf(t.side), zone: [t.entry, t.entry], entry: t.entry, stop: t.stop, target: t.target, price, mode: read.trade ? 'HOLD' : 'PLAN', note, always: true, fit: true, tint: true, digits, roof,
     ...(read.trade && next ? { more: [{ side: sideOf(next.side), entry: next.entry, stop: next.stop, text: `${wordOf(next.side)} about` }] } : {}),
   }
 }
@@ -138,7 +138,7 @@ export default function PrimeTerminal() {
     const level = (text: string, price: number | null | undefined, color: string, dash: number[], band?: number) => (price == null ? [] : [{ text: `${text} ${formatPrice(sym, price)}`, price, color, dash, band }])
     return {
       current: read.box,
-      next: on.box && read.next?.forming ? read.next.box : null,
+      next: on.box && read.next?.forming && !read.next.flip ? read.next.box : null,
       past: on.marks ? read.trades.filter((t) => t.closed != null && t.closed > first).slice(-12) : [],
       boxes: read.boxes.filter((b) => b.to > first && (b === read.box ? on.box : on.past)),
       lines: [...(on.ema21 ? [{ color: '#F04438', points: since(read.slow) }] : []), ...(on.ema9 ? [{ color: '#FF9F2E', points: since(read.fast) }] : [])],
@@ -153,7 +153,7 @@ export default function PrimeTerminal() {
   const fresh = Boolean(history && last && candles.length && Date.now() - history.at < 45_000 && !candlesAreStale(candles, tf))
   const entries = fresh ? FRAMES.map((f) => history!.reads[f]?.trade).filter((t): t is Trade => canEnter(t, last, Date.now())).sort((a, b) => Number(b.tf === tf) - Number(a.tf === tf) || b.opened - a.opened) : []
   const enters = entries.map((t) => t.tf)
-  const spec = prime && on.trade ? specOf(read, last, priceDigits(sym), expanded && entries.length ? 100 : 52) : null
+  const spec = prime && on.trade ? specOf(sym, read, last, priceDigits(sym), expanded && entries.length ? 100 : 52) : null
   const marks = useMemo(() => (prime && on.marks && read ? marksOf(read.trades) : NONE), [prime, on.marks, read])
 
   const pickTf = (next: Frame) => change((s) => withChart(s, { tf: next }))
@@ -170,7 +170,7 @@ export default function PrimeTerminal() {
     <div data-status={read?.stage ?? 'LOADING'} className="flex items-center gap-2 border-b border-[rgba(148,163,184,0.14)] bg-[#05070D] px-3 py-2 lg:px-4">
       <div className="min-w-0 flex-1">
         {entries[0]?.tf === tf ? null : <>
-        <div className={`text-[13px] font-bold leading-snug ${side > 0 ? 'text-[#00F5A0]' : side < 0 ? 'text-[#FF3B6B]' : 'text-[#F3F6FA]'}`}>{sym} {NAME[tf]} · {statusOf(read, enters.includes(tf))}</div>
+        <div className={`text-[13px] font-bold leading-snug ${side > 0 ? 'text-[#00F5A0]' : side < 0 ? 'text-[#FF3B6B]' : 'text-[#F3F6FA]'}`}>{sym} {NAME[tf]} · {statusOf(sym, read, enters.includes(tf))}</div>
         <div className="num line-clamp-2 text-[11px] text-[#8A94A6]">{now ? `Entry ${read!.trade ? '' : 'about '}${formatPrice(sym, now.entry)} · stop ${formatPrice(sym, now.stop)} · target ${formatPrice(sym, now.target)}` : read?.why || error || 'Loading'}</div>
         </>}
         {others.length ? <div data-also="1" className="no-scrollbar mt-1 flex gap-1 overflow-x-auto">{others.map((f) => { const r = history!.reads[f]!; const t = r.trade ?? r.plan!; return <button key={f} data-also-tf={f} onClick={() => pickTf(f)} className={`shrink-0 rounded-full bg-[#101826] px-2.5 py-1 text-[11px] font-semibold ${t.side > 0 ? 'text-[#00F5A0]' : 'text-[#FF3B6B]'}`}>{NAME[f]} {wordOf(t.side)} {r.trade ? 'active' : 'planned'}</button> })}</div> : null}
