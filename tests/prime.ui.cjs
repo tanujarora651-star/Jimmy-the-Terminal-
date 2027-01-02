@@ -170,6 +170,11 @@ async function run(browser, device) {
       assert.match(await p.data('planLabels'), /(PLAN (BUY|SELL) · .+|(BUY|SELL) FROM) [\d,.]+/, `${id} shows no trade and no plan`)
       assert.match(await p.data('planLabels'), /STOP.*TARGET/, `${id} shows no stop or target`)
       assert.doesNotMatch(await prime.locator('[data-status]').innerText(), /NO SETUP/)
+      // Where the dots of this chart agree, the plan goes their way.
+      const dots = []
+      for (const d of { '1m': ['H4', 'D'], '3m': ['H4', 'D'], '5m': ['H4', 'D'], '15m': ['D', 'W'], '30m': ['D', 'W'], '1h': ['W', 'M'], '4h': ['W', 'M'], '1d': ['M'] }[id]) dots.push(await prime.locator(`[data-dot="${d}"]`).getAttribute('data-side'))
+      const planned = (await p.data('planLabels')).match(/PLAN (BUY|SELL)/)
+      if (planned && dots[0] !== '0' && dots.every((d) => d === dots[0])) assert.equal(planned[1], dots[0] === '1' ? 'BUY' : 'SELL', id)
       await shot(page, `${device}-tf-${id}`)
     }
   })

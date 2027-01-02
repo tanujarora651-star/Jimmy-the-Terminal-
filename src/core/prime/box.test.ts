@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { test } from 'node:test'
 import type { Candle } from '../events.ts'
-import { DAY, FRAMES, HOUR, MINUTE, canEnter, cpr, dotsAt, periodsOf, readChart, smooth, type Rows } from './box.ts'
+import { DAY, FRAMES, HOUR, MINUTE, NEEDS, canEnter, cpr, dotAt, dotsAt, periodsOf, readChart, smooth, type Rows } from './box.ts'
 
 /** Real ETH perpetual candles up to 13 December 2026, 08:05 UTC, and the signals of research/blackbox for them. */
 const f = JSON.parse(fs.readFileSync(new URL('../../../research/blackbox/fixture.json', import.meta.url), 'utf8')) as { at: number; signals: number[][] } & Record<string, number[][]>
@@ -129,6 +129,49 @@ test('there is always a next plan: at the unused box, else at the one that is fo
     assert.ok(r.next!.side * (r.next!.entry - r.next!.stop) > 0 && r.next!.side * (r.next!.target - r.next!.entry) > 0)
     // A forming box always lies between the price and the stop, so its plan is ahead of the price.
     if (r.next!.forming) assert.ok(r.next!.side * (price - r.next!.entry) >= 0)
+  }
+})
+
+test('the plan goes the way of the dots of its chart, not of an old box', () => {
+  // The box of 04:00 points up, but both dots of the 5m chart are red.
+  const red = (last: Partial<Candle>[], price: number) => {
+    const m = made(last)
+    m.rows['4h']![9] = { ...m.rows['4h']![9]!, high: 130, low: 120, close: 121 }
+    m.rows['1d']![59] = { ...m.rows['1d']![59]!, high: 130, low: 120, close: 121 }
+    return readChart(m.rows, periodsOf(m.rows, m.at), '5m', m.at, price)!
+  }
+  // Price has fallen, so the box that is forming points down: sell at its lower edge.
+  const fell = red([{}, {}, { low: 101, close: 101.2 }], 101.2)
+  const box = cpr({ high: 105.2, low: 101, close: 101.2 })
+  assert.deepEqual([fell.box!.side, fell.next!.side, fell.next!.forming, fell.next!.flip, fell.next!.entry], [1, -1, true, null, box.bottom])
+  assert.ok(fell.next!.stop > box.top && fell.next!.target < fell.next!.entry)
+  assert.match(fell.why, /points up, but the dots of this chart are red/)
+  // Price is still high, so this hour has to close below its middle before there can be a sell.
+  const high = red([{}, {}, { low: 104, close: 105.1 }], 105.1)
+  assert.deepEqual([high.next!.side, high.next!.forming, high.next!.flip], [-1, true, 104.6])
+  // The steps of the trades are as before: no plan is ready and nothing has opened.
+  for (const r of [fell, high]) assert.deepEqual([r.stage, r.plan, r.trades.length], ['NONE', null, 0])
+})
+
+test('an old tap does not count, and a plan whose target price has passed moves to the next box', () => {
+  // Tapped by a red candle two candles ago, which opened nothing. Price is above the box again.
+  const later = look([{}, { open: 105, low: 104, close: 104.5 }, { open: 104.5, low: 104.5, close: 105 }], 105)
+  assert.deepEqual([later.stage, later.next!.forming], ['WAIT', false])
+  const ran = look([{}, {}, { open: 105, high: 112, low: 105, close: 111.5 }], 111.5)
+  assert.ok(111.5 > ran.box!.top)
+  assert.deepEqual([ran.stage, ran.plan, ran.next!.side, ran.next!.forming], ['NONE', null, 1, true])
+  assert.ok(ran.next!.entry > ran.box!.top && ran.next!.entry < 111.5)
+  assert.match(ran.why, /already gone as far as its target/)
+})
+
+test('on real candles no plan goes against dots that agree', () => {
+  for (const tf of ['5m', '1h'] as const) for (let t = at - 12 * HOUR; t < at; t += 20 * MINUTE) {
+    const cut: Rows = Object.fromEntries(Object.entries(rows).map(([k, v]) => [k, v!.filter((c) => c.time < t)]))
+    const price = cut['5m']!.at(-1)!.close
+    const p = periodsOf(cut, t)
+    const r = readChart(cut, p, tf, t, price)
+    const dots = NEEDS[tf].map((id) => dotAt(p, id, t, price))
+    if (r?.next && dots[0] && dots.every((d) => d === dots[0])) assert.equal(r.next.side, dots[0])
   }
 })
 
