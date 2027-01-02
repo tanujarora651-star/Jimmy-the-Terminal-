@@ -517,7 +517,7 @@ export function ChartPane({
   }, [chartSym, showSubPanes])
 
   // The plan sits to the right of the last candle and moves only when the plan or the last candle does.
-  const planKey = planShown ? [planShown.side, ...planShown.zone, planShown.stop, planShown.target, planShown.target2 ?? '', planShown.mode, planShown.note].join('|') : ''
+  const planKey = planShown ? [planShown.side, ...planShown.zone, planShown.stop, planShown.target, planShown.target2 ?? '', planShown.mode, planShown.note, planShown.name ?? '', ...(planShown.more ?? []).map((m) => `${m.text}${m.entry}`)].join('|') : ''
   useEffect(() => {
     planRef.current?.setPlan(planShown, sanitizeCandles(candles).length - 1)
   }, [planKey, planShown?.price, candles.length, candles.at(-1)?.time, chartKey, showSubPanes])

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { DAY, HALVINGS, HOUR, M5, SCALP, dca, gamaView, halving, keltner, moveOf, rsi2, scalp, type Bar, type Strategy } from './gama.ts'
+import { DAY, HALVINGS, HOUR, M5, SCALP, dca, gamaView, halving, keltner, mainOf, moveOf, rsi2, scalp, type Bar, type Strategy } from './gama.ts'
 
 type Rows = number[][]
 const f = JSON.parse(readFileSync(new URL('../../research/gama/strategies_fixture.json', import.meta.url), 'utf8')) as { days: Rows; hours: Rows; m5: Rows; keltner: Rows; rsi2: Rows; scalp: Rows; dca: { deals: number; end: number } }
@@ -91,14 +91,19 @@ test('only a new trade close to its entry can be entered', () => {
   assert.equal(keltner(next, over(next, DAY) + HOUR).enter, false)
 })
 
-test('old prices or missing candles decide nothing, and the best fit is never the scalp or the bot', () => {
+test('old prices or missing candles decide nothing, and only strategies that are on are drawn', () => {
   const now = Date.UTC(2026, 10, 21)
   const d = days.filter((x) => x.time <= now)
   const last = m5.at(-1)!
   const live = [...m5, { ...last, time: now }]
   const view = gamaView({ days: d, hours: [], m5: live }, now + 60_000)
   assert.equal(view.fresh, true)
-  assert.ok(!['scalp', 'dca'].includes(view.pick))
+  const all = ['keltner', 'rsi2', 'halving', 'scalp', 'dca'] as const
+  const far = (id: (typeof all)[number]) => Math.abs((view.all[id].open?.entry ?? view.all[id].plans[0]?.price ?? Infinity) / view.price! - 1)
+  const main = mainOf(view, [...all])!
+  assert.ok(all.every((id) => far(main) <= far(id)))
+  assert.notEqual(mainOf(view, all.filter((id) => id !== main)), main)
+  assert.equal(mainOf(view, []), null)
   assert.equal(view.all.dca.state, 'OFF')
   const old = gamaView({ days: d, hours: [], m5 }, now + HOUR)
   assert.equal(old.fresh, false)
