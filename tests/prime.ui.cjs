@@ -116,7 +116,7 @@ async function run(browser, device) {
   const phone = device === 'iPhone'
   const context = await browser.newContext(phone ? devices['iPhone 14'] : { viewport: { width: 1440, height: 900 }, deviceScaleFactor: SHOTS ? 2 : 1 })
   // These checks are about PRIME's own plans, which the Bitcoin chart draws only when everything is followed.
-  await context.addInitScript(() => localStorage.setItem('jimmy.prime.follow', 'all'))
+  await context.addInitScript(() => localStorage.setItem('jimmy.prime.follow', 'every'))
   const asked = await standIn(context)
   const page = await context.newPage()
   const errors = []
@@ -288,7 +288,7 @@ async function runLayout(browser, device) {
   const phone = device === 'iPhone'
   const context = await browser.newContext(phone ? devices['iPhone 14'] : { viewport: { width: 1440, height: 900 }, deviceScaleFactor: SHOTS ? 2 : 1 })
   // These checks are about PRIME's own plans, which the Bitcoin chart draws only when everything is followed.
-  await context.addInitScript(() => localStorage.setItem('jimmy.prime.follow', 'all'))
+  await context.addInitScript(() => localStorage.setItem('jimmy.prime.follow', 'every'))
   await standIn(context)
   let page
   let prime
@@ -620,7 +620,7 @@ async function runTrades(browser, device) {
     await standIn(context, Date.parse(time))
     await context.addInitScript(() => {
       localStorage.setItem('jimmy.place', 'prime')
-      localStorage.setItem('jimmy.prime.follow', 'all')
+      localStorage.setItem('jimmy.prime.follow', 'every')
       window.sent = []
       window.Notification = class { static permission = 'default'; static async requestPermission() { return (window.Notification.permission = 'granted') } constructor(title, o) { window.sent.push([title, o.body]) } }
     })
@@ -747,7 +747,7 @@ async function runLegends(browser, device) {
   const start = async (time, follow) => {
     const context = await browser.newContext({ ...(phone ? devices['iPhone 12'] : { viewport: { width: 1440, height: 900 } }), serviceWorkers: 'block' })
     await standIn(context, Date.parse(time))
-    if (follow) await context.addInitScript(() => localStorage.setItem('jimmy.prime.follow', 'all'))
+    if (follow) await context.addInitScript((v) => localStorage.setItem('jimmy.prime.follow', v), follow)
     await context.addInitScript(() => {
       localStorage.setItem('jimmy.place', 'prime')
       localStorage.setItem('jimmy.prime.alerts', '1')
@@ -799,8 +799,11 @@ async function runLegends(browser, device) {
       await shot(page, `${device}-19-trend`)
       await trend.locator('[data-trend-list]').click()
       await fits(page)
-      await card.locator('[data-follow="all"]').click()
+      await card.locator('[data-follow="four"]').click()
       assert.equal(await rows.count(), 4)
+      // With all four, the bar and the chart speak of all four, and no PRIME plan comes back.
+      assert.match(await page.locator('[data-setup-bar]').innerText(), /ACTIVE · \d of 4[\s\S]*All four, paper/)
+      assert.match(await says.innerText(), /^ALL FOUR: .*ACTIVE · \d of 4 · PAPER$/)
       for (const text of await rows.allInnerTexts()) assert.match(text, /(LONG|SHORT)[\s\S]*ntry [\d,]+[\s\S]*Exit|WAITING[\s\S]*(BUY above [\d,]+[\s\S]*SELL below [\d,]+|Buys when|tomorrow)/)
       assert.match(await card.innerText(), /PAPER ONLY[\s\S]*Three of them lose more often than they win/)
       // Both Turtle systems were short since October and November.
@@ -850,6 +853,16 @@ async function runLegends(browser, device) {
       await card.waitFor({ timeout: 15_000 })
       assert.deepEqual(errors, [])
       await context.close()
+      // The night the best setup waited while the ensemble had just bought. "All four" used to be saved as "all".
+      {
+        const x = await start('2026-12-31T20:07:00Z', 'all')
+        await x.page.waitForFunction(() => /of 4/.test(document.querySelector('[data-setup-bar]').textContent), null, { timeout: 15_000 })
+        assert.match(await bar(x.page).innerText(), /LONG ACTIVE · 1 of 4\s+Ensemble LONG from [\d,]+, exit if a day closes below [\d,]+, [+−]\d+\.\d\dR/)
+        assert.equal(await x.page.locator('[data-follow="four"]').getAttribute('aria-pressed'), 'true')
+        await fits(x.page)
+        await shot(x.page, `${device}-17-four`)
+        await x.context.close()
+      }
       // The days around two real entries, and a quiet one.
       for (const [time, state, words] of SETUP_TIMES) {
         const x = await start(time)
@@ -884,7 +897,7 @@ async function runLegends(browser, device) {
       await context.close()
     }),
     check(t('a top trader trade that opens while the app is open sends one alert'), async () => {
-      const { context, page, errors } = await start('2026-12-30T23:59:30Z', true)
+      const { context, page, errors } = await start('2026-12-30T23:59:30Z', 'every')
       assert.equal(await page.evaluate(() => window.sent.filter(([x]) => x.startsWith('Top trader')).length), 0)
       await page.waitForFunction(() => window.sent.some(([x]) => x.startsWith('Top trader BTC LONG')), null, { timeout: 110_000, polling: 500 })
       const sent = (await page.evaluate(() => window.sent)).filter(([x]) => x === 'Top trader BTC LONG (paper)')

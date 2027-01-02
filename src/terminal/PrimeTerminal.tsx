@@ -19,12 +19,12 @@ import { PRIME_MARKETS, costsOf } from '../venues/prime'
 import { TIMEFRAME_MS, candlesAreStale, formatPrice } from '../venues/tfguard'
 import { ChartPane, type OverlayFlags, type OwnLayout, type TradeMark } from './ChartPane'
 import { EvidenceCard, LiquidityCard, MethodPick, PASSED, PlansCard, PrimeCard, PrimeJournal, PrimeResults, RiskCard, TriggerPick } from './PrimeCards'
-import { LegendResults, LegendsCard, legendLines } from './LegendsCard'
+import { LegendResults, LegendsCard, legendLines, type Follow } from './LegendsCard'
 import { LayoutSheet, PrimeChips, PrimeIndicators } from './PrimeLayout'
 import { TradesCard } from './PrimeTrades'
 import { BookPanel, MtfStrip, TFS } from './shared'
 import { alertState, notify, switchAlerts } from './tradeAlerts'
-import { SetupBar, setupStatus } from './SetupBar'
+import { SetupBar, fourStatus, setupStatus } from './SetupBar'
 import { TrendCard } from './TrendCard'
 import { useLegends } from './useLegends'
 import { useLayout } from './useLayout'
@@ -109,11 +109,14 @@ export default function PrimeTerminal() {
   const told = useRef(new Set<string>())
   const [alerts, setAlerts] = useState(alertState)
   const one = usePrime(market, tf, until, tell)
-  const [follow, setFollow] = useState(() => { try { return localStorage.getItem('jimmy.prime.follow') === 'all' } catch { return false } })
+  const [follow, setFollow] = useState<Follow>(() => {
+    // 'all' is what "All four" was saved as when it still brought every PRIME plan with it.
+    try { const v = localStorage.getItem('jimmy.prime.follow'); return v === 'every' ? 'every' : v === 'four' || v === 'all' ? 'four' : 'one' } catch { return 'one' }
+  })
   const scans = usePrimeScan(alerts === 'on', one.setBook, tell)
   function tell(a: Alert) {
-    // With one setup followed, the many PRIME plans stay quiet. They are still listed and drawn.
-    if (!follow) return
+    // The many PRIME plans stay quiet unless they are asked for. They are still listed.
+    if (follow !== 'every') return
     const e = a.entry
     if (!inShow(e.rule, show) || (e.stage === 'TAPPED' && (show === 'all' || e.trigger !== store.trigger))) return
     const s = e.stage === 'ACTIVE' || e.stage === 'CONFIRMED' ? e.signal : undefined
@@ -172,17 +175,18 @@ export default function PrimeTerminal() {
   const quoted = one.quotes.find((q) => q.id === 'BTC')
   const btcKind = sym === 'BTC' ? source?.kind : quoted?.kind
   const btcPrice = sym === 'BTC' ? snap?.last : quoted?.price
-  const legend = useLegends(btcKind === 'PERP' ? 'perp' : btcKind === 'SPOT' ? 'spot' : null, btcPrice, follow, (title, text, id) => {
+  const legend = useLegends(btcKind === 'PERP' ? 'perp' : btcKind === 'SPOT' ? 'spot' : null, btcPrice, follow !== 'one', (title, text, id) => {
     setToast(`${title}. ${text}`)
     void notify(title, text, id)
     window.clearTimeout(timer.current)
     timer.current = window.setTimeout(() => setToast(''), 9000)
   })
   const [draw, setDraw] = useState(() => { try { return localStorage.getItem('jimmy.prime.legends') !== '0' } catch { return true } })
-  // With one setup followed, the Bitcoin chart draws that setup and the black box. A PRIME plan appears there only after a tap on it.
-  const calm = btc && !follow && !picked
+  // The Bitcoin chart draws the strategies that are followed and the black box. A PRIME plan appears there only after a tap on it.
+  const calm = btc && follow !== 'every' && !picked
+  const today = Math.floor(now / DAY) * DAY
   const steady = legend.states?.find((s) => s.id === 'steady')
-  const drawn = useMemo(() => (model && btc && ((draw && legend.states) || calm) ? { ...model, boxes: calm ? model.boxes.map(quiet) : model.boxes, plans: [...(calm ? [] : model.plans ?? []), ...(!draw || !legend.states ? [] : legendLines(legend.states.filter((s) => follow || s.id === 'steady')))] } : model), [model, btc, draw, follow, calm, legend.states])
+  const drawn = useMemo(() => (model && btc && ((draw && legend.states) || calm) ? { ...model, boxes: calm ? model.boxes.map(quiet) : model.boxes, plans: [...(calm ? [] : model.plans ?? []), ...(!draw || !legend.states ? [] : legendLines(legend.states.filter((s) => follow !== 'one' || s.id === 'steady')))] } : model), [model, btc, draw, follow, calm, legend.states])
   const plan = view?.feed.ok ? focus : null
   const paused = riskState(one.book, trigger, now).pause
   const marks = useMemo(() => marksOf(view, both, step), [view, both, step])
@@ -248,7 +252,7 @@ export default function PrimeTerminal() {
             overlays={overlays}
             model={drawn ?? EMPTY}
             plan={calm ? null : planOf(plan, last)}
-            planStatus={calm ? `BTC SETUP: ${steady ? setupStatus(steady, btcPrice, Math.floor(now / DAY) * DAY).title : '…'} · PAPER` : view ? `${btc && !follow ? 'PRIME PLAN: ' : ''}${statusOf(single, trigger, paused)}` : 'READING CANDLES…'}
+            planStatus={calm ? `${follow === 'one' ? 'BTC SETUP' : 'ALL FOUR'}: ${(follow === 'one' ? setupStatus(steady, btcPrice, today) : fourStatus(legend.states, btcPrice, today)).title} · PAPER` : view ? `${btc && follow !== 'every' ? 'PRIME PLAN: ' : ''}${statusOf(single, trigger, paused)}` : 'READING CANDLES…'}
             boxStatus=""
             trades={on.trades && !calm ? marks : NONE}
           />
@@ -294,7 +298,7 @@ export default function PrimeTerminal() {
   )
   const call = <PrimeCard sym={sym} view={single} trigger={trigger} paused={paused} now={until ?? now} replay={until != null} mark={snap?.last} />
   const trades = <TradesCard scans={scans} sym={sym} method={show} quotes={one.quotes} alerts={alerts} onAlerts={(on) => void switchAlerts(on).then(setAlerts)} onPick={(id, p) => { if (id !== sym) pickMarket(id); setPicked(p.key); setMoved((n) => n + 1); change((s) => ({ ...s, trigger: p.trigger })); window.scrollTo({ top: 0, behavior: 'smooth' }) }} />
-  const famous = btc ? <LegendsCard states={legend.states} error={legend.error} few={legend.few} all={follow} onAll={(v) => { setFollow(v); try { localStorage.setItem('jimmy.prime.follow', v ? 'all' : 'one') } catch { /* storage is optional */ } }} drawn={draw} onDraw={(on) => { setDraw(on); try { localStorage.setItem('jimmy.prime.legends', on ? '1' : '0') } catch { /* storage is optional */ } }} /> : null
+  const famous = btc ? <LegendsCard states={legend.states} error={legend.error} few={legend.few} follow={follow} onFollow={(v) => { setFollow(v); setPicked(''); try { localStorage.setItem('jimmy.prime.follow', v) } catch { /* storage is optional */ } }} drawn={draw} onDraw={(on) => { setDraw(on); try { localStorage.setItem('jimmy.prime.legends', on ? '1' : '0') } catch { /* storage is optional */ } }} /> : null
   const meter = btc ? <TrendCard days={legend.days} now={now} /> : null
   const evidence = <EvidenceCard view={single} trigger={trigger} />
   const trigs = <><MethodPick method={show} onPick={(m) => { setPicked(''); change((s) => ({ ...s, show: m })) }} />{all ? null : <TriggerPick trigger={trigger} onPick={(t) => change((s) => ({ ...s, trigger: t }))} />}</>
@@ -350,7 +354,7 @@ export default function PrimeTerminal() {
         </div>
       </header>
       <div className="border-b border-[rgba(148,163,184,0.14)] bg-[#05070D] px-3 py-2 lg:px-4">
-        <SetupBar state={steady} price={btcPrice} problem={legend.error || (legend.few ? 'Too few daily candles from this price source.' : '')} now={now} onOpen={() => {
+        <SetupBar state={steady} four={follow === 'one' ? undefined : legend.states} price={btcPrice} problem={legend.error || (legend.few ? 'Too few daily candles from this price source.' : '')} now={now} onOpen={() => {
           if (sym !== 'BTC') pickMarket('BTC')
           setPicked('')
           setUntil(null)
