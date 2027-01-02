@@ -25,6 +25,7 @@ import { TradesCard } from './PrimeTrades'
 import { BookPanel, MtfStrip, TFS } from './shared'
 import { alertState, notify, switchAlerts } from './tradeAlerts'
 import { SetupBar, setupStatus } from './SetupBar'
+import { TrendCard } from './TrendCard'
 import { useLegends } from './useLegends'
 import { useLayout } from './useLayout'
 import { usePrime } from './usePrime'
@@ -293,7 +294,8 @@ export default function PrimeTerminal() {
   )
   const call = <PrimeCard sym={sym} view={single} trigger={trigger} paused={paused} now={until ?? now} replay={until != null} mark={snap?.last} />
   const trades = <TradesCard scans={scans} sym={sym} method={show} quotes={one.quotes} alerts={alerts} onAlerts={(on) => void switchAlerts(on).then(setAlerts)} onPick={(id, p) => { if (id !== sym) pickMarket(id); setPicked(p.key); setMoved((n) => n + 1); change((s) => ({ ...s, trigger: p.trigger })); window.scrollTo({ top: 0, behavior: 'smooth' }) }} />
-  const famous = btc ? <LegendsCard {...legend} all={follow} onAll={(v) => { setFollow(v); try { localStorage.setItem('jimmy.prime.follow', v ? 'all' : 'one') } catch { /* storage is optional */ } }} drawn={draw} onDraw={(on) => { setDraw(on); try { localStorage.setItem('jimmy.prime.legends', on ? '1' : '0') } catch { /* storage is optional */ } }} /> : null
+  const famous = btc ? <LegendsCard states={legend.states} error={legend.error} few={legend.few} all={follow} onAll={(v) => { setFollow(v); try { localStorage.setItem('jimmy.prime.follow', v ? 'all' : 'one') } catch { /* storage is optional */ } }} drawn={draw} onDraw={(on) => { setDraw(on); try { localStorage.setItem('jimmy.prime.legends', on ? '1' : '0') } catch { /* storage is optional */ } }} /> : null
+  const meter = btc ? <TrendCard days={legend.days} now={now} /> : null
   const evidence = <EvidenceCard view={single} trigger={trigger} />
   const trigs = <><MethodPick method={show} onPick={(m) => { setPicked(''); change((s) => ({ ...s, show: m })) }} />{all ? null : <TriggerPick trigger={trigger} onPick={(t) => change((s) => ({ ...s, trigger: t }))} />}</>
   const plans = <PlansCard sym={sym} view={view} trigger={both} now={until ?? now} main={focus} onPick={all ? (p) => { setPicked(p.key); change((s) => ({ ...s, tab: 'chart' })); window.scrollTo({ top: 0, behavior: 'smooth' }) } : undefined} />
@@ -378,6 +380,7 @@ export default function PrimeTerminal() {
             {journal}
           </div>
           <div className="space-y-3">
+            {meter}
             {famous}
             {trades}
             {trigs}
@@ -416,6 +419,7 @@ export default function PrimeTerminal() {
               {chart}
               {legendLine}
               {source_line}
+              {meter}
               {famous}
               {trades}
               {trigs}
