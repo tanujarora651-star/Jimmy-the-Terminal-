@@ -92,6 +92,14 @@ The rules are Jimmy's own, not a copy of anyone's indicator. See the [report](re
 
 Browser test, which needs Playwright: `npm run build && npm run test:ui`.
 
+## GAMA (paper only, loses money in its test)
+
+The `GAMA` tab follows one rule on 5-minute Bitcoin candles: long when a candle closes above the highest high of the 55 before it, short when it closes below their lowest low. The entry is the next candle's open, the stop is 1.5% and the target 2%. Every paper trade uses the whole balance at 50x.
+
+The paper account starts with $100, runs for 30 days and then starts again. It stops early under $5 or at $100,000. It is worked out from public candles, so every device shows the same account and nothing is stored. There is no way to send an order.
+
+**This rule is here to be watched, not traded.** It was picked afterwards, out of 5,184 versions, because of one streak of 11 wins in August 2026. Of 3,623 test runs from 2017 to 2026, 99.9% ended under $10, and the 5 that reached $100,000 are all that one streak. See the [report](research/gama/REPORT.md).
+
 ## Optional Binance Futures backend
 
 GitHub Pages cannot hold exchange secrets. Run the Node proxy locally or on your own host:
