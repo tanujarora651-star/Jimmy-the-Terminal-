@@ -104,7 +104,32 @@ test('no setup when a dot disagrees, and the reason is named', () => {
   m.rows['4h']![9] = { ...m.rows['4h']![9]!, high: 130, low: 120, close: 125 }
   const r = readChart(m.rows, periodsOf(m.rows, m.at), '5m', m.at, 105)!
   assert.deepEqual([r.stage, r.plan], ['NONE', null])
+  // The plan is still shown, with what it lacks.
+  assert.deepEqual([r.next!.side, r.next!.entry, r.next!.forming, r.next!.missing], [1, r.box!.top, false, ['H4']])
   assert.match(r.why, /H4 dot must be green/)
+})
+
+test('there is always a next plan: at the unused box, else at the one that is forming', () => {
+  const planned = look([{}, {}], 105)
+  assert.deepEqual([planned.next!.forming, planned.next!.missing, planned.next!.box], [false, [], planned.box])
+  const active = look([{}, {}, { open: 104.5, low: 104, close: 104.9 }, { open: 104.95, high: 105.1, low: 104.9, close: 105 }], 105)
+  const next = active.next!
+  assert.equal(active.stage, 'ACTIVE')
+  assert.deepEqual([next.forming, next.box.from, next.box.to], [true, active.box!.to, active.box!.to + HOUR])
+  // The box of 04:00 to now: high 105.2, low 104, last 105.
+  const box = cpr({ high: 105.2, low: 104, close: 105 })
+  assert.deepEqual([next.side, next.entry], [1, box.top])
+  assert.ok(next.stop < box.bottom && next.target > next.entry)
+  // On real candles, on every timeframe that has enough of them.
+  for (const tf of ['5m', '1h'] as const) for (let t = at - 10 * HOUR; t < at; t += 35 * MINUTE) {
+    const cut: Rows = Object.fromEntries(Object.entries(rows).map(([k, v]) => [k, v!.filter((c) => c.time < t)]))
+    const price = cut['5m']!.at(-1)!.close
+    const r = readChart(cut, periodsOf(cut, t), tf, t, price)
+    if (!r?.box) continue
+    assert.ok(r.next!.side * (r.next!.entry - r.next!.stop) > 0 && r.next!.side * (r.next!.target - r.next!.entry) > 0)
+    // A forming box always lies between the price and the stop, so its plan is ahead of the price.
+    if (r.next!.forming) assert.ok(r.next!.side * (price - r.next!.entry) >= 0)
+  }
 })
 
 test('too little history gives nothing, on any timeframe', () => {

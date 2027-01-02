@@ -10,7 +10,7 @@ import { ABOUT, PANES, onCandles, rsi, whyNot, type Available, type IndicatorId,
 import { PRIME_MARKETS } from '../venues/prime'
 import { candlesAreStale, formatPrice, priceDigits } from '../venues/tfguard'
 import { ChartPane, type OverlayFlags, type OwnLayout, type TradeMark } from './ChartPane'
-import { Dots, FramesCard, LastCard, NAME, SetupCard, TestCard, WatchList, statusOf, wordOf } from './PrimeCards'
+import { Dots, FramesCard, LastCard, NAME, SetupCard, TestCard, WatchList, statusOf, clock, wordOf } from './PrimeCards'
 import { Liquidations } from './Liquidations'
 import { LayoutSheet, PrimeIndicators } from './PrimeLayout'
 import { BookPanel, CLEAN_OVERLAYS } from './shared'
@@ -30,9 +30,15 @@ const NONE: never[] = []
 const TRADE_ONLY: OverlayFlags = { ...CLEAN_OVERLAYS, plan: true }
 
 function specOf(read: Read | undefined, price: number | undefined, digits: number): PlanSpec | null {
-  const t = read?.trade ?? read?.plan
-  if (!t || !price) return null
-  return { side: t.side > 0 ? 'LONG' : 'SHORT', zone: [t.entry, t.entry], entry: t.entry, stop: t.stop, target: t.target, price, mode: read!.trade ? 'HOLD' : 'PLAN', note: read!.stage === 'TAPPED' ? 'box tapped, about' : 'after a tap, about', always: true, tint: true, digits }
+  const t = read?.trade ?? read?.next
+  if (!read || !t || !price) return null
+  const { next } = read
+  const sideOf = (side: number) => (side > 0 ? 'LONG' as const : 'SHORT' as const)
+  const note = next?.forming ? `new box ${clock(next.box.from)}, about` : next?.missing.length ? `needs ${next.missing.join(' + ')}, about` : read.stage === 'TAPPED' ? 'box tapped, about' : 'after a tap, about'
+  return {
+    side: sideOf(t.side), zone: [t.entry, t.entry], entry: t.entry, stop: t.stop, target: t.target, price, mode: read.trade ? 'HOLD' : 'PLAN', note, always: true, tint: true, digits,
+    ...(read.trade && next ? { more: [{ side: sideOf(next.side), entry: next.entry, stop: next.stop, text: `${wordOf(next.side)} about` }] } : {}),
+  }
 }
 
 /** Entry arrows and exit dots of the trades on this chart. */
@@ -126,11 +132,13 @@ export default function PrimeTerminal() {
   const first = candles[0]?.time ?? 0
   const yesterday = history ? history.periods.d.get(Math.floor(history.at / DAY) * DAY - DAY) : undefined
   const draw = useMemo((): PrimeDrawing => {
-    if (!read || !prime) return { boxes: [], current: null, lines: [], levels: [], zones: [] }
+    if (!read || !prime) return { boxes: [], current: null, next: null, past: [], lines: [], levels: [], zones: [] }
     const since = <T extends { time: number }>(rows: T[]) => rows.filter((p) => p.time >= first)
     const level = (text: string, price: number | null | undefined, color: string, dash: number[], band?: number) => (price == null ? [] : [{ text: `${text} ${formatPrice(sym, price)}`, price, color, dash, band }])
     return {
       current: read.box,
+      next: on.box && read.next?.forming ? read.next.box : null,
+      past: on.marks ? read.trades.filter((t) => t.closed != null && t.closed > first).slice(-12) : [],
       boxes: read.boxes.filter((b) => b.to > first && (b === read.box ? on.box : on.past)),
       lines: [...(on.ema21 ? [{ color: '#F04438', points: since(read.slow) }] : []), ...(on.ema9 ? [{ color: '#FF9F2E', points: since(read.fast) }] : [])],
       levels: [
@@ -148,14 +156,17 @@ export default function PrimeTerminal() {
   const setOn = (fn: (on: IndicatorSet) => IndicatorSet) => change((s) => withChart(s, { on: fn(chartOf(s).on) }))
   const toggle = (id: 'indicators' | 'layout') => setSheet((now) => (now === id ? '' : id))
 
-  const others = FRAMES.filter((f) => f !== tf && history?.reads[f]?.trade)
-  const side = read?.trade?.side ?? read?.plan?.side ?? 0
+  // Trades that run on the other charts first, then plans there that lack nothing but the tap and the close.
+  const rank = (f: Frame) => (history?.reads[f]?.trade ? 2 : history?.reads[f]?.plan ? 1 : 0)
+  const others = FRAMES.filter((f) => f !== tf && rank(f)).sort((a, b) => rank(b) - rank(a))
+  const now = read?.trade ?? read?.next
+  const side = now?.side ?? 0
   const status = (
     <div data-status={read?.stage ?? 'LOADING'} className="flex items-center gap-2 border-b border-[rgba(148,163,184,0.14)] bg-[#05070D] px-3 py-2 lg:px-4">
       <div className="min-w-0 flex-1">
-        <div className={`truncate text-[13px] font-bold ${side > 0 ? 'text-[#00F5A0]' : side < 0 ? 'text-[#FF3B6B]' : 'text-[#F3F6FA]'}`}>{sym} {NAME[tf]} · {statusOf(read)}</div>
-        <div className="num line-clamp-2 text-[11px] text-[#8A94A6]">{read?.trade || read?.plan ? `Entry ${read.trade ? '' : 'about '}${formatPrice(sym, (read.trade ?? read.plan)!.entry)} · stop ${formatPrice(sym, (read.trade ?? read.plan)!.stop)} · target ${formatPrice(sym, (read.trade ?? read.plan)!.target)}` : read?.why || error || 'Loading'}</div>
-        {others.length ? <div data-also="1" className="no-scrollbar mt-1 flex gap-1 overflow-x-auto">{others.map((f) => { const t = history!.reads[f]!.trade!; return <button key={f} data-also-tf={f} onClick={() => pickTf(f)} className={`shrink-0 rounded-full bg-[#101826] px-2.5 py-1 text-[11px] font-semibold ${t.side > 0 ? 'text-[#00F5A0]' : 'text-[#FF3B6B]'}`}>{NAME[f]} {wordOf(t.side)} active</button> })}</div> : null}
+        <div className={`text-[13px] font-bold leading-snug ${side > 0 ? 'text-[#00F5A0]' : side < 0 ? 'text-[#FF3B6B]' : 'text-[#F3F6FA]'}`}>{sym} {NAME[tf]} · {statusOf(read)}</div>
+        <div className="num line-clamp-2 text-[11px] text-[#8A94A6]">{now ? `Entry ${read!.trade ? '' : 'about '}${formatPrice(sym, now.entry)} · stop ${formatPrice(sym, now.stop)} · target ${formatPrice(sym, now.target)}` : read?.why || error || 'Loading'}</div>
+        {others.length ? <div data-also="1" className="no-scrollbar mt-1 flex gap-1 overflow-x-auto">{others.map((f) => { const r = history!.reads[f]!; const t = r.trade ?? r.plan!; return <button key={f} data-also-tf={f} onClick={() => pickTf(f)} className={`shrink-0 rounded-full bg-[#101826] px-2.5 py-1 text-[11px] font-semibold ${t.side > 0 ? 'text-[#00F5A0]' : 'text-[#FF3B6B]'}`}>{NAME[f]} {wordOf(t.side)} {r.trade ? 'active' : 'planned'}</button> })}</div> : null}
       </div>
       <button type="button" data-alerts={alerts} aria-pressed={alerts === 'on'} aria-label={alerts === 'on' ? 'Turn setup alerts off' : 'Turn setup alerts on'} disabled={alerts === 'missing' || alerts === 'blocked'} title={alerts === 'blocked' ? 'Notifications are blocked in the browser settings' : alerts === 'missing' ? 'On iPhone, add Jimmy to the Home Screen first' : 'Alerts while Jimmy is open'} onClick={() => void switchAlerts(alerts !== 'on').then(setAlerts)} className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl disabled:opacity-40 ${alerts === 'on' ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#101826] text-[#8A94A6]'}`}>{alerts === 'on' ? <Bell size={17} /> : <BellOff size={17} />}</button>
       <button type="button" data-prime-switch="1" aria-pressed={prime} onClick={() => change((s) => ({ ...s, prime: !s.prime }))} className={`h-10 shrink-0 rounded-xl px-3 text-[11px] font-bold leading-tight ${prime ? 'bg-[#E6C84F]/16 text-[#E6C84F] ring-1 ring-[#E6C84F]/50' : 'bg-[#101826] text-[#8A94A6]'}`}>PRIME SETUP<br />{prime ? 'ON' : 'OFF'}</button>
@@ -166,11 +177,11 @@ export default function PrimeTerminal() {
       <div className="grid min-w-0 flex-1 grid-cols-8 gap-1 lg:flex">
         {FRAMES.map((f) => {
           const r = history?.reads[f]
-          const t = r?.trade ?? r?.plan
+          const t = r?.trade ?? r?.next
           return (
             <button key={f} data-tf={f} aria-pressed={tf === f} onClick={() => pickTf(f)} className={`relative flex h-10 items-center justify-center rounded-lg text-xs font-semibold lg:px-4 ${tf === f ? 'bg-[#00F5A0]/12 text-[#00F5A0] ring-1 ring-[#00F5A0]/40' : 'bg-[#101826] text-[#C5CCD8]'}`}>
               {NAME[f]}
-              {t ? <span aria-label={r!.trade ? 'trade open' : 'setup planned'} className={`absolute right-1 top-1 h-1.5 w-1.5 rounded-full ${t.side > 0 ? 'bg-[#00F5A0]' : 'bg-[#FF3B6B]'} ${r!.trade ? '' : 'opacity-40'}`} /> : null}
+              {t ? <span aria-label={r!.trade ? 'trade open' : 'trade planned'} className={`absolute right-1 top-1 h-1.5 w-1.5 rounded-full ${t.side > 0 ? 'bg-[#00F5A0]' : 'bg-[#FF3B6B]'} ${r!.trade ? '' : 'opacity-40'}`} /> : null}
             </button>
           )
         })}

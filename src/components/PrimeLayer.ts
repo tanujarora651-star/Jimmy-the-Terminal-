@@ -1,11 +1,15 @@
 import type { IChartApi, IPrimitivePaneRenderer, IPrimitivePaneView, ISeriesApi, ISeriesPrimitive, SeriesAttachedParameter, Time } from 'lightweight-charts'
 import type { PlanOverlay } from './PlanOverlay'
-import type { Box, Zone } from '../core/prime/box'
+import type { Box, Trade, Zone } from '../core/prime/box'
 
 /** What the PRIME chart draws on the price. A part that is switched off is simply left out. */
 export interface PrimeDrawing {
   boxes: Box[]
   current: Box | null
+  /** The box that is still forming. */
+  next: Box | null
+  /** Closed trades, from entry to exit: green towards the target, red towards the stop. */
+  past: Trade[]
   lines: { color: string; points: { time: number; value: number }[] }[]
   levels: { text: string; price: number; color: string; dash: number[]; band?: number }[]
   zones: Zone[]
@@ -51,6 +55,26 @@ class Renderer implements IPrimitivePaneRenderer {
           const [x, top, bottom] = [xOf(z.from), yOf(z.top), yOf(z.bottom)]
           ctx.fillStyle = z.side > 0 ? 'rgba(0,245,160,0.16)' : 'rgba(255,59,107,0.16)'
           ctx.fillRect(x, top, width - x, Math.max(2 * vpr, bottom - top))
+        }
+        for (const t of drawing.past) {
+          const [x1, x2] = [edge(t.opened), edge(t.closed! + step)]
+          if (x2 < 0 || x1 > width) continue
+          for (const [to, color] of [[t.target, '0,245,160'], [t.stop, '255,59,107']] as const) {
+            const [a, b] = [yOf(t.entry), yOf(to)]
+            ctx.fillStyle = `rgba(${color},0.13)`
+            ctx.fillRect(x1, Math.min(a, b), x2 - x1, Math.abs(a - b))
+            ctx.strokeStyle = `rgba(${color},0.45)`
+            ctx.lineWidth = hpr
+            ctx.strokeRect(x1, Math.min(a, b), x2 - x1, Math.abs(a - b))
+          }
+        }
+        if (drawing.next) {
+          const [x, top, bottom] = [edge(drawing.next.from), yOf(drawing.next.top), yOf(drawing.next.bottom)]
+          ctx.strokeStyle = GOLD
+          ctx.lineWidth = hpr
+          ctx.setLineDash([3 * hpr, 3 * hpr])
+          ctx.strokeRect(x, top, edge(drawing.next.to) - x, Math.max(2 * vpr, bottom - top))
+          ctx.setLineDash([])
         }
         for (const b of drawing.boxes) {
           const now = b.from === drawing.current?.from
@@ -110,19 +134,22 @@ class Renderer implements IPrimitivePaneRenderer {
         // The chart library's mark sits in the lower left corner.
         const left = Math.max((at > height - 44 * vpr ? 44 : 4) * hpr, Math.min(x, width - w - 4 * hpr))
         const y = [0, 14, -14, ...more].map((d) => at + d * vpr).find((v) => v > TOP * vpr && v < height - 9 * vpr && placed.every((p) => Math.abs(p.y - v) >= 14 * vpr || left + w < p.x || left > p.x + p.w))
-        if (y == null) return
+        if (y == null) return false
         placed.push({ x: left, y, w })
         said.push(text)
         ctx.fillStyle = 'rgba(5,7,13,0.78)'
         ctx.fillRect(left, y - 7 * vpr, w, 14 * vpr)
         ctx.fillStyle = color
         ctx.fillText(text, left + 4 * hpr, y)
+        return true
       }
       const b = drawing.current && drawing.boxes.includes(drawing.current) ? drawing.current : null
       if (b) {
         // Above or below the box, so that the candles inside it stay readable.
         const top = yOf(b.top) - 9 * vpr
-        label('black box', edge(b.from), top > TOP * vpr ? top : yOf(b.bottom) + 9 * vpr, GOLD, [-28, 28])
+        const at = top > TOP * vpr ? top : yOf(b.bottom) + 9 * vpr
+        // Left of the box when the labels of the plan take the room around it.
+        if (!label('black box', edge(b.from), at, GOLD, [-28, 28])) label('black box', edge(b.from) - ctx.measureText('black box').width - 12 * hpr, at, GOLD, [-28, 28, -42, 42])
       }
       for (const l of drawing.levels) label(l.text, 4 * hpr, yOf(l.price), l.color)
       for (const z of drawing.zones) label(z.side > 0 ? 'Bullish OB' : 'Bearish OB', Math.max(4 * hpr, xOf(z.from)), (yOf(z.top) + yOf(z.bottom)) / 2, z.side > 0 ? '#00F5A0' : '#FF3B6B')
