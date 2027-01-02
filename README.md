@@ -74,7 +74,7 @@ The app opens on `PRIME`. The older coins, strategies and paper ticket are in th
 
 **Chart.** Black boxes (the Central Pivot Range of the last finished period, a public indicator), 9 and 21 EMA, the previous day's high and low, order blocks, and the prices with the most volume. Five dots show whether price is above (green), inside (grey) or below (red) the box of the last day, week, month, 4 hours and hour. `PRIME SETUP` switches all of it off and on, and each of the 14 indicators has its own switch.
 
-**Setups.** All eight timeframes from 1m to 1D are watched. A buy needs a box that points up, the 9 EMA above the 21 EMA, two green dots above the box size, a tap of the box and a candle that closes green above it. Entry is the next open, the stop lies behind the box, the target is 2R. Sells are mirrored. Everything is on paper, and there is no way to send an order.
+**Setups.** All eight timeframes from 1m to 1D are watched. A buy needs a box that points up, the 9 EMA above the 21 EMA, two green dots above the box size, a tap of the box and a candle that closes green above it. The next plan is always drawn, with what it still needs, and nothing is active before every step has happened. Entry is the next open, the stop lies behind the box, the target is 2R. Sells are mirrored. Everything is on paper, and there is no way to send an order.
 
 **They did not pass their test.** On BTC and ETH from 2020 to 2026 no timeframe passed. Seven lost after costs, and 4H gained too little to rule out luck. See the [report](research/blackbox/REPORT.md).
 

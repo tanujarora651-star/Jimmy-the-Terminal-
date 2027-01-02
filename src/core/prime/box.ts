@@ -48,6 +48,19 @@ export interface Trade {
 export interface Zone { side: 1 | -1; from: number; top: number; bottom: number }
 export type Stage = 'ACTIVE' | 'TAPPED' | 'WAIT' | 'NONE'
 export interface Check { text: string; ok: boolean }
+/** The trade to look for next. It is only a plan: nothing opens until every step has happened. */
+export interface Next {
+  side: 1 | -1
+  entry: number
+  stop: number
+  target: number
+  /** The box it waits at. */
+  box: Box
+  /** That box comes from the period that is still running, so it moves until the period ends. */
+  forming: boolean
+  /** What does not fit yet: a dot, or 'EMA'. */
+  missing: string[]
+}
 export interface Read {
   tf: Frame
   box: Box | null
@@ -59,6 +72,8 @@ export interface Read {
   why: string
   /** Where the trade would be if the box is tapped and holds. Entry and stop are final only when the candle has closed. */
   plan: { side: 1 | -1; entry: number; stop: number; target: number } | null
+  /** Always there when the candles allow it, also when a rule still says no and while another trade is open. */
+  next: Next | null
   trade: Trade | null
   trades: Trade[]
   fast: { time: number; value: number }[]
@@ -222,25 +237,30 @@ export function readChart(rows: Rows, periods: Periods, tf: Frame, at: number, p
   const box = boxes.at(-1)?.from === startOf(Math.max(now, at)) ? boxes.at(-1)! : null
   const trade = trades.at(-1)?.state === 'OPEN' ? trades.at(-1)! : null
   const points = (v: number[]) => closed.flatMap((c, i) => (Number.isFinite(v[i]) ? [{ time: c.time, value: v[i]! }] : []))
-  const out: Read = { tf, box, boxes, stage: 'NONE', checks: [], why: '', plan: null, trade, trades, fast: points(fast), slow: points(slow), zones: orderBlocks(closed, atr), ...volumeLevels(closed) }
+  const out: Read = { tf, box, boxes, stage: 'NONE', checks: [], why: '', plan: null, next: null, trade, trades, fast: points(fast), slow: points(slow), zones: orderBlocks(closed, atr), ...volumeLevels(closed) }
+  if (!box) return { ...out, stage: trade ? 'ACTIVE' : 'NONE', why: trade ? '' : 'Waiting for the new box' }
+
+  const fits = (side: 1 | -1) => [{ id: 'EMA', ok: side * (fast[n - 1]! - slow[n - 1]!) > 0 }, ...NEEDS[tf].map((id) => ({ id, ok: dotAt(periods, id, at, price) === side }))]
+  const planAt = (b: Box, forming: boolean): Next => ({ ...levels(b.side, b.side > 0 ? b.top : b.bottom, b.side > 0 ? b.bottom : b.top, atr[n - 1]!), box: b, forming, missing: fits(b.side).filter((c) => !c.ok).map((c) => c.id) })
+  const used = reacted === box.from
+  if (used) {
+    // This box is done, so the next plan waits at the box that the running period would leave behind if it ended now.
+    const run = all.filter((c) => c.time >= box.from)
+    out.next = planAt({ from: box.to, to: box.to + size, ...cpr({ high: Math.max(price, ...run.map((c) => c.high)), low: Math.min(price, ...run.map((c) => c.low)), close: price }) }, true)
+  } else out.next = planAt(box, false)
   if (trade) return { ...out, stage: 'ACTIVE' }
-  if (!box) return { ...out, why: 'Waiting for the new box' }
 
   const s = box.side
   const near = s > 0 ? box.top : box.bottom
   const colour = s > 0 ? 'green' : 'red'
   const moving = all.filter((c) => c.time >= box.from)
   const tapped = moving.some((c) => s * ((s > 0 ? c.low : c.high) - near) <= 0) || s * (price - near) <= 0
-  const used = reacted === box.from
-  const needs: Check[] = [
-    { text: `9 EMA is ${WORD[s]} the 21 EMA`, ok: s * (fast[n - 1]! - slow[n - 1]!) > 0 },
-    ...NEEDS[tf].map((id) => ({ text: `${id} dot is ${colour}`, ok: dotAt(periods, id, at, price) === s })),
-  ]
+  const needs: Check[] = fits(s).map(({ id, ok }) => ({ text: id === 'EMA' ? `9 EMA is ${WORD[s]} the 21 EMA` : `${id} dot is ${colour}`, ok }))
   const checks: Check[] = [{ text: `Box points ${s > 0 ? 'up, so only a buy' : 'down, so only a sell'}`, ok: true }, ...needs, { text: 'Price taps the box', ok: tapped }, { text: `A ${tf} candle closes ${colour} ${WORD[s]} the box`, ok: used }]
-  if (used) return { ...out, checks, why: 'This box has had its reaction. The next box comes at its end' }
+  if (used) return { ...out, checks: [], why: 'The current box has had its reaction, so this plan waits for the next one. Its prices move until then' }
   const missing = needs.filter((c) => !c.ok)
   if (missing.length) return { ...out, checks, why: `Not yet: ${missing.map((c) => c.text.replace(' is ', ' must be ')).join(', ')}` }
-  return { ...out, checks, stage: tapped ? 'TAPPED' : 'WAIT', plan: levels(s, near, s > 0 ? box.bottom : box.top, atr[n - 1]!) }
+  return { ...out, checks, stage: tapped ? 'TAPPED' : 'WAIT', plan: out.next }
 }
 
 /** Follows a trade through the candles. When stop and target lie in the same candle, the stop counts. */

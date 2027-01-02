@@ -18,8 +18,10 @@ export function statusOf(read: Read | undefined): string {
   if (read.trade) return `${wordOf(read.trade.side)} ACTIVE`
   if (read.stage === 'TAPPED') return `${wordOf(read.plan!.side)} · BOX TAPPED, WAIT FOR THE CLOSE`
   if (read.stage === 'WAIT') return `${wordOf(read.plan!.side)} PLANNED · WAIT FOR THE TAP`
-  return 'NO SETUP YET'
+  if (read.next) return `PLAN ${wordOf(read.next.side)} · ${read.next.forming ? `NEW BOX ${clock(read.next.box.from)}` : `NEEDS ${read.next.missing.join(' + ')}`}`
+  return 'WAITING FOR THE NEW BOX'
 }
+export const clock = (t: number) => (t - Date.now() > 20 * 3_600_000 ? new Date(t).toLocaleDateString('en-US', { weekday: 'short', day: 'numeric' }) : new Date(t).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }))
 
 export function Dots({ dots }: { dots: Record<DotId, Dot> | null }) {
   return (
@@ -36,7 +38,7 @@ export function Dots({ dots }: { dots: Record<DotId, Dot> | null }) {
 /** The setup of the chart's timeframe: where it stands, its prices and the steps that are still missing. */
 export function SetupCard({ sym, read, last, perp }: { sym: string; read: Read | undefined; last: number | undefined; perp: boolean }) {
   if (!read) return <section data-setup="LOADING" className={`${shell} text-sm text-[#8A94A6]`}>Reading candles…</section>
-  const t = read.trade ?? read.plan
+  const t = read.trade ?? read.next
   const price = (n: number) => formatPrice(sym, n)
   const now = read.trade && last ? (read.trade.side * (last - read.trade.entry)) / Math.abs(read.trade.entry - read.trade.stop) : null
   return (
@@ -57,7 +59,11 @@ export function SetupCard({ sym, read, last, perp }: { sym: string; read: Read |
           {read.checks.map((c) => <li key={c.text} data-check={c.ok ? '1' : '0'} className="flex gap-2"><span className={c.ok ? 'text-[#00F5A0]' : 'text-[#8A94A6]'}>{c.ok ? '✓' : '○'}</span><span className={c.ok ? '' : 'text-[#8A94A6]'}>{c.text}</span></li>)}
         </ul>
       ) : null}
-      {read.plan ? <p className="mt-2 text-[11px] text-[#8A94A6]">The real entry is the open after the candle that closes out of the box, so these prices can still shift.</p> : null}
+      {!read.trade && read.next ? <p className="mt-2 text-[11px] text-[#8A94A6]">The real entry is the open after the candle that closes out of the box, so these prices can still shift.</p> : null}
+      {read.next && (read.trade || read.next.forming) ? <div data-next={read.next.side} className="num mt-2 rounded-xl bg-[#101826] px-2.5 py-2 text-[11px] text-[#8A94A6]">
+        {read.trade ? <><span className={`font-semibold ${ink(read.next.side)}`}>Then {wordOf(read.next.side)}</span> about {price(read.next.entry)} · stop {price(read.next.stop)} · target {price(read.next.target)}{read.next.forming ? `, at the new box ${clock(read.next.box.from)}` : ''}. </> : null}
+        {read.next.missing.length ? `Still needs: ${read.next.missing.map((m) => (m === 'EMA' ? `9 EMA ${read.next!.side > 0 ? 'above' : 'below'} 21` : `${m} ${read.next!.side > 0 ? 'green' : 'red'}`)).join(', ')}, a tap and a close.` : 'Dots and averages fit. Still needs a tap and a close.'}
+      </div> : null}
       {read.box ? <p data-box-line="1" className="num mt-2 text-[11px] text-[#E6C84F]">Black box ({BOX_NAME[BOX_OF[read.tf]]}) {price(read.box.bottom)} to {price(read.box.top)}, until {when(read.box.to)}</p> : null}
       <p className="mt-2 text-[11px] text-[#FFB800]">{results[read.tf].avg < 0 ? `On the ${NAME[read.tf]} chart these setups lost money in the 2020–2026 test.` : `On the ${NAME[read.tf]} chart these setups gained a little in the 2020–2026 test, too little to rule out luck.`} Watch them on paper, not with real money.{perp ? '' : ' Prices are spot, not the perpetual.'}</p>
     </section>
@@ -72,12 +78,12 @@ export function FramesCard({ sym, reads, tf, onPick }: { sym: string; reads: Rea
       <div className="space-y-1">
         {FRAMES.map((f) => {
           const r = reads?.[f]
-          const t = r?.trade ?? r?.plan
+          const t = r?.trade ?? r?.next
           return (
             <button key={f} data-frame={f} data-stage={r?.stage ?? ''} aria-pressed={tf === f} onClick={() => onPick(f)} className={`flex min-h-10 w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs ${tf === f ? 'bg-[#101826] ring-1 ring-[#00F5A0]/40' : 'bg-[#101826]'}`}>
               <span className="w-8 shrink-0 font-semibold">{NAME[f]}</span>
               {t ? (
-                <span className="min-w-0 flex-1"><span className={`font-semibold ${ink(t.side)}`}>{wordOf(t.side)} {r!.stage === 'ACTIVE' ? 'ACTIVE' : r!.stage === 'TAPPED' ? 'TAPPED' : 'PLANNED'}</span><span className="num block text-[11px] text-[#8A94A6]">{r!.trade ? 'from' : 'about'} {formatPrice(sym, t.entry)} · stop {formatPrice(sym, t.stop)} · target {formatPrice(sym, t.target)}</span></span>
+                <span className="min-w-0 flex-1"><span className={`font-semibold ${ink(t.side)}`}>{wordOf(t.side)} {r!.stage === 'ACTIVE' ? 'ACTIVE' : r!.stage === 'TAPPED' ? 'TAPPED' : 'PLANNED'}</span>{r!.trade || r!.plan ? null : <span className="text-[#8A94A6]"> · {r!.next!.forming ? `new box ${clock(r!.next!.box.from)}` : `needs ${r!.next!.missing.join(' + ')}`}</span>}<span className="num block text-[11px] text-[#8A94A6]">{r!.trade ? 'from' : 'about'} {formatPrice(sym, t.entry)} · stop {formatPrice(sym, t.stop)} · target {formatPrice(sym, t.target)}</span></span>
               ) : <span className="min-w-0 flex-1 text-[11px] text-[#8A94A6]">{r ? r.why : 'Not enough candles yet'}</span>}
             </button>
           )

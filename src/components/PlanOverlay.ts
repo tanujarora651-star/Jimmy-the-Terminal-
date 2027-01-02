@@ -35,6 +35,8 @@ export interface PlanSpec {
   more?: NextPlan[]
   /** Decimals of its prices. Without it, as many as the size of the price asks for. */
   digits?: number
+  /** Height at the top that stays free of labels. */
+  roof?: number
 }
 
 /** A planned trade. Its stop and target are drawn only when it is the main one. */
@@ -69,7 +71,8 @@ class PlanRenderer implements IPrimitivePaneRenderer {
       const width = scope.bitmapSize.width
       const height = scope.bitmapSize.height
       // Levels beyond the visible prices are kept at the edge, with an arrow in the label.
-      const edge = (at: number) => Math.min(height - 12 * vpr, Math.max(104 * vpr, at))
+      const roof = spec.roof ?? 100
+      const edge = (at: number) => Math.min(height - 12 * vpr, Math.max((roof + 4) * vpr, at))
       const far = (at: number) => (at < 0 ? ' ↑' : at > height ? ' ↓' : '')
       const y = (price: number) => (series.priceToCoordinate(price) ?? 0) * vpr
       const lastX = chart.timeScale().logicalToCoordinate(lastIndex as never)
@@ -129,13 +132,13 @@ class PlanRenderer implements IPrimitivePaneRenderer {
       ctx.textBaseline = 'middle'
       const used: number[] = []
       const said: string[] = []
-      const label = (text: string, at: number, color: string, steps = [0, 1, -1, 2, -2], fits = (_: number) => true) => {
+      const label = (text: string, at: number, color: string, steps = [0, 1, -1, 2, -2, 3, -3, 4, -4], fits = (_: number) => true) => {
         const gap = 14 * vpr
         const spot = steps.map((k) => k * gap)
           .map((d) => at + d)
-          .filter((v) => v >= 100 * vpr && v <= height - 8 * vpr && fits(v))
+          .filter((v) => v >= roof * vpr && v <= height - 8 * vpr && fits(v))
           .find((v) => used.every((u) => Math.abs(u - v) >= gap))
-        if (spot == null) return
+        if (spot == null) return false
         used.push(spot)
         const w = ctx.measureText(text).width + 8 * hpr
         // On a zoomed chart the plan can be narrower than its labels, so they slide left instead of being cut off.
@@ -146,16 +149,23 @@ class PlanRenderer implements IPrimitivePaneRenderer {
         ctx.fillText(text, x + 4 * hpr, spot)
         said.push(text)
         this.owner.labels.push({ x, y: spot, w })
+        return true
       }
       const word = long ? 'BUY' : 'SELL'
       const at = entering ? zoneTop + h / 2 : y(spec.entry)
       const start = entering ? `${word} ZONE ${shown(spec.zone[0])}–${shown(spec.zone[1])}${far(at)}` : planned ? `PLAN ${word} · ${spec.note} ${shown(spec.entry)}${far(at)}` : `${word} FROM ${shown(spec.entry)}${far(at)}`
       label(start, edge(at), white)
+      const from = used[0] ?? at
+      /** Keeps the stop and the target on their own side of the entry label. Out of sight, the arrow says where they are. */
+      const sided = (text: string, where: number, color: string) => {
+        const way = Math.sign(where - at)
+        if (!label(text, edge(where), color, undefined, (v) => (v - from) * way > 0) && far(where)) label(text, edge(where), color)
+      }
       // A plan that is out of sight altogether needs only its entry label.
       const hidden = planned && spec.more != null && far(at) !== '' && far(at) === far(stop)
       if (hidden) { /* nothing more to say */ }
       else if (spec.exit) label(`${spec.exit} ${shown(spec.stop)}${kept ? ' · PROFIT KEPT' : ''}${far(stop)}`, edge(stop), red)
-      else label(`${planned ? 'PLANNED ' : ''}STOP ${shown(spec.stop)}${spec.mode === 'HOLD' && spec.half && spec.stop === spec.entry ? ' = ENTRY' : ''}${far(stop)}`, edge(stop), red)
+      else sided(`${planned ? 'PLANNED ' : ''}STOP ${shown(spec.stop)}${spec.mode === 'HOLD' && spec.half && spec.stop === spec.entry ? ' = ENTRY' : ''}${far(stop)}`, stop, red)
       if (hidden) { /* as above */ }
       else if (spec.runs) {
         // Only ever on the green side. When that is out of sight, the arrow beside the entry says where it is.
@@ -163,7 +173,7 @@ class PlanRenderer implements IPrimitivePaneRenderer {
         const away = long ? -1 : 1
         label('PROFIT SIDE · no fixed target', edge(from + away * 30 * vpr), green, [0, away, 2 * away, 3 * away, 4 * away], (v) => (v - from) * away >= 8 * vpr)
       }
-      else label(`${planned ? 'PLANNED ' : ''}TARGET${spec.target2 ? ' 1' : spec.half ? ' 2' : ''} ${shown(spec.target)}${far(goal)}`, edge(goal), green)
+      else sided(`${planned ? 'PLANNED ' : ''}TARGET${spec.target2 ? ' 1' : spec.half ? ' 2' : ''} ${shown(spec.target)}${far(goal)}`, goal, green)
       if (spec.target2) label(`${planned ? 'PLANNED ' : ''}TARGET 2 ${shown(spec.target2)}${far(y(spec.target2))}`, edge(y(spec.target2)), green)
       for (const p of spec.more ?? []) label(`${p.text.includes('OPEN') ? '' : 'NEXT '}${p.text} ${shown(p.entry)}${far(y(p.entry))}`, edge(y(p.entry)), p.side === 'LONG' ? GREEN : RED, [0, 1, -1, 2, -2, 3, -3, 4, -4])
       ctx.restore()
