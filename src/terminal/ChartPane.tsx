@@ -525,7 +525,7 @@ export function ChartPane({
     const series = candleRef.current
     const spec = planSpecRef.current
     if (!series || !spec) return
-    const lines = ([[spec.stop, spec.mode === 'PLAN' ? '#5B6473' : '#FF3B6B'], [spec.entry, '#F3F6FA'], [spec.target, spec.mode === 'PLAN' ? '#5B6473' : '#00F5A0']] as const).map(([price, color]) =>
+    const lines = ([[spec.stop, spec.mode === 'PLAN' ? '#5B6473' : '#FF3B6B'], [spec.entry, '#F3F6FA'], [spec.target, spec.mode === 'PLAN' ? '#5B6473' : '#00F5A0']] as const).filter((_, i) => !(i === 0 && spec.noStop) && !(i === 2 && spec.runs)).map(([price, color]) =>
       series.createPriceLine({ price, color, lineVisible: false, lineWidth: 1, axisLabelVisible: true, title: '', id: PLAN_LINE }),
     )
     return () => {

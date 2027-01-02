@@ -1,5 +1,7 @@
 # GAMA: a 5-minute breakout at 50x with the whole balance
 
+*This rule is no longer in the app. Its code is at commit `8d8be50`.*
+
 **It loses money. 99.9% of 3,623 test runs ended under $10.** Five runs reached $100,000, and all five are the same 11 wins in a row in August 2026.
 
 ## Rules

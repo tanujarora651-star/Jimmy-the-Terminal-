@@ -1,105 +1,109 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { GAMA, GAMA_FROM, M5, account, channel, gamaView, growth, loadFrom, moveOf, replay, runAt, type Bar } from './gama.ts'
+import { DAY, HALVINGS, HOUR, M5, SCALP, dca, gamaView, halving, keltner, moveOf, rsi2, scalp, type Bar, type Strategy } from './gama.ts'
 
-const f = JSON.parse(readFileSync(new URL('../../research/gama/fixture.json', import.meta.url), 'utf8')) as { candles: number[][]; trades: [number, number, number, number, number, string][] }
-const bars = f.candles.map(([time, open, high, low, close]) => ({ time: time! * 1000, open, high, low, close }) as Bar)
-const DAY = 86_400_000
-const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-6 * Math.abs(b), `${a} ${b}`)
+type Rows = number[][]
+const f = JSON.parse(readFileSync(new URL('../../research/gama/strategies_fixture.json', import.meta.url), 'utf8')) as { days: Rows; hours: Rows; m5: Rows; keltner: Rows; rsi2: Rows; scalp: Rows; dca: { deals: number; end: number } }
+const bars = (rows: Rows) => rows.map(([time, open, high, low, close]) => ({ time, open, high, low, close }) as Bar)
+const [days, hours, m5] = [bars(f.days), bars(f.hours), bars(f.m5)]
+const over = (c: Bar[], step: number) => c.at(-1)!.time + step
+const closed = (s: Strategy) => s.trades.filter((t) => t.closed !== null)
+const near = (a: number, b: number) => assert.ok(Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(b)), `${a} ${b}`)
+/** One more candle that closes at `close`. */
+const then = (c: Bar[], step: number, close: number): Bar[] => { const o = c.at(-1)!.close; return [...c, { time: over(c, step), open: o, high: Math.max(o, close), low: Math.min(o, close), close }] }
 
-test('every trade is the same as in the research program', () => {
-  const got = replay(bars).filter((t) => t.closed !== null)
-  assert.equal(got.length, f.trades.length)
-  got.forEach((t, i) => {
-    const [opened, closed, dir, entry, out, why] = f.trades[i]!
-    assert.deepEqual([t.opened, t.closed, t.dir, t.why], [opened * 1000, closed * 1000, dir, why])
-    near(t.entry, entry)
-    near(t.out!, out)
-  })
+test('the daily trades are the same as in the research program', () => {
+  for (const [rule, want] of [[keltner, f.keltner], [rsi2, f.rsi2]] as const) {
+    assert.ok(want.length > 10)
+    assert.deepEqual(closed(rule(days, over(days, DAY))).map((t) => [t.opened, t.closed, t.entry, t.out]), want)
+  }
 })
 
-test('the 11 wins of August 2026 turn $100 into $146,494, and it stops there', () => {
-  const from = Date.UTC(2026, 7, 10)
-  const a = account(replay(bars), { n: 1, from, to: from + 30 * DAY })
-  assert.equal(a.status, 'GOAL')
-  assert.equal(a.rows.length, 11)
-  assert.equal(a.won, 11)
-  assert.equal(Math.round(a.balance), 146494)
+test('the scalps are the same as in the research program', () => {
+  const got = closed(scalp(m5, over(m5, M5)))
+  const want = f.scalp.filter(([opened]) => opened! > m5[SCALP.warm]!.time)
+  assert.ok(want.length > 10)
+  const same = want.filter((w) => got.some((t) => t.opened === w[0] && t.dir === w[1] && Math.abs(moveOf(t) + 0.0014 - w[2]!) < 1e-9))
+  // The program sees which price came first inside a 5-minute candle. Here the stop counts, so a rare one may differ.
+  assert.ok(same.length >= want.length - 1, `${same.length} of ${want.length}`)
 })
 
-test('a win makes $194 of $100, a loss $19, and two losses end the run', () => {
-  near(100 * growth(GAMA.target - GAMA.cost), 194)
-  near(100 * growth(-GAMA.stop - GAMA.cost), 19)
-  assert.equal(growth(-0.5), 0)
-  const lost = replay(bars).filter((t) => t.why === 'stop').slice(1, 3)
-  const a = account(lost, { n: 1, from: 0, to: Infinity })
-  assert.equal(a.status, 'BUST')
-  near(a.balance, 3.61)
-  near(moveOf(lost[0]!), -0.0162)
+test('the DCA bot makes the same deals as the research program', () => {
+  const s = dca(hours, over(hours, HOUR))
+  assert.equal(closed(s).length, f.dca.deals)
+  assert.ok(closed(s).every((t) => moveOf(t) > 0))
+  assert.ok(s.open && s.bought >= 1 && s.used <= 1)
+  assert.equal(s.plans.length, 6 - s.bought)
+  assert.equal(dca(hours.slice(1), over(hours, HOUR)).state, 'OFF')
 })
 
-/** Flat candles at 100, and then whatever a test adds. */
-const flat = (n: number, from = GAMA_FROM) => Array.from({ length: n }, (_, i): Bar => ({ time: from + i * M5, open: 100, high: 101, low: 99, close: 100 }))
-const add = (list: Bar[], open: number, high: number, low: number, close: number, gap = 1): Bar[] => [...list, { time: list.at(-1)!.time + gap * M5, open, high, low, close }]
-
-test('only a close outside the channel counts, and the entry is the next open', () => {
-  const wick = add(add(flat(55), 100, 105, 99, 101), 101, 101, 101, 101)
-  assert.equal(replay(wick).length, 0)
-  const up = add(add(flat(55), 100, 102, 99, 101.5), 101.6, 101.7, 101.5, 101.6)
-  const [t] = replay(up)
-  assert.deepEqual([t!.dir, t!.entry, t!.opened], [1, 101.6, up.at(-1)!.time])
-  assert.equal(replay(add(flat(54), 100, 102, 99, 101.5)).length, 0)
-  const down = add(add(flat(55), 100, 101, 98, 98.5), 98.4, 98.5, 98.3, 98.4)
-  assert.equal(replay(down)[0]!.dir, -1)
+test('a planned price is exactly where the trade begins', () => {
+  let seen = { keltner: 0, rsi2: 0 }
+  for (let i = 400; i < days.length; i += 7) {
+    const past = days.slice(0, i)
+    for (const [id, rule] of [['keltner', keltner], ['rsi2', rsi2]] as const) {
+      const s = rule(past, over(past, DAY))
+      const p = s.plans[0]
+      if (!p) continue
+      seen[id]++
+      const at = (x: number) => { const c = then(past, DAY, x); return rule(c, over(c, DAY)).state }
+      const way = id === 'keltner' ? 1 : -1
+      // RSI(2) also needs the close above the 200-day average, which the plan leaves room for.
+      assert.equal(at(p.price * (1 + way * 1e-6)), 'OPEN', `${id} ${i}`)
+      assert.equal(at(p.price * (1 - way * 1e-6)), 'WAIT', `${id} ${i}`)
+    }
+  }
+  assert.ok(seen.keltner > 50 && seen.rsi2 > 5, JSON.stringify(seen))
+  let n = 0
+  for (let i = SCALP.warm + 50; i < m5.length; i += 37) {
+    const past = m5.slice(0, i)
+    const p = scalp(past, over(past, M5)).plans[0]
+    // A signal that has already been given opens a trade at any price.
+    if (!p || scalp(then(past, M5, past.at(-1)!.close), over(past, M5)).open) continue
+    n++
+    const at = (x: number) => { const c = then(then(past, M5, x), M5, x); return scalp(c, c.at(-1)!.time).state }
+    assert.equal(at(p.price * (1 - p.dir * 1e-6)), 'OPEN')
+    assert.equal(at(p.price * (1 + p.dir * 1e-6)), 'WAIT')
+  }
+  assert.ok(n > 20)
 })
 
-test('a candle that reaches both prices is a loss, and a jump past the stop is filled at the open', () => {
-  const up = add(flat(55), 100, 102, 99, 101.5)
-  const both = replay(add(up, 101, 110, 90, 101))[0]!
-  assert.equal(both.why, 'stop')
-  near(both.out!, 101 * 0.985)
-  const gap = replay(add(add(up, 101, 101.2, 100.9, 101), 95, 96, 94, 95))[0]!
-  assert.equal(gap.out, 95)
+test('the halving trade runs from 500 days before to 500 days after', () => {
+  const s = halving(days, over(days, DAY))
+  assert.equal(s.open!.opened, HALVINGS[3]! - 500 * DAY)
+  assert.equal(new Date(s.open!.opened).toISOString().slice(0, 10), '2026-12-04')
+  assert.deepEqual(closed(s).map((t) => [t.opened, t.closed]), [[HALVINGS[2]! - 500 * DAY, HALVINGS[2]! + 500 * DAY]])
+  assert.equal(s.enter, false)
 })
 
-test('missing candles never open a trade', () => {
-  const up = add(flat(55), 100, 102, 99, 101.5)
-  assert.equal(replay(add(up, 101.5, 101.6, 101.4, 101.5, 2)).length, 0)
-  assert.equal(channel([...flat(30), ...flat(30, GAMA_FROM + 31 * M5)]), null)
-  const late = [...flat(55), { ...up.at(-1)!, time: GAMA_FROM + 56 * M5 }]
-  assert.equal(replay(add(late, 101.5, 101.6, 101.4, 101.5)).length, 0)
+test('only a new trade close to its entry can be entered', () => {
+  const [opened] = f.keltner.at(-1)!
+  const past = days.filter((d) => d.time < opened!)
+  const entry = past.at(-1)!.close
+  const unit = keltner(past, opened!).open!
+  const risk = unit.entry - unit.stop!
+  const enter = (price: number, later = HOUR) => keltner([...past, { time: opened!, open: entry, high: price, low: price, close: price }], opened! + later).enter
+  assert.equal(enter(entry), true)
+  assert.equal(enter(entry + 0.3 * risk), false)
+  assert.equal(enter(entry - 0.6 * risk), false)
+  const next = then(past, DAY, entry)
+  assert.equal(keltner(next, over(next, DAY) + HOUR).enter, false)
 })
 
-test('the moving candle opens nothing until it closes, and the levels are its channel', () => {
-  const list = add(flat(56), 100, 102, 99, 101.5)
-  const at = list.at(-1)!.time
-  const v = gamaView(list, at + 60_000)
-  assert.deepEqual([v.state, v.levels, v.closes, v.price], ['WAIT', { high: 101, low: 99 }, at + M5, 101.5])
-  const next = gamaView(add(list, 101.5, 101.9, 101.4, 101.8), at + M5 + 1000)
-  assert.equal(next.state, 'OPEN')
-  assert.equal(next.counts, true)
-  near(next.worth, 100 * growth(101.8 / 101.5 - 1 - GAMA.cost))
-  assert.equal(next.balance, 100)
-})
-
-test('old prices decide nothing', () => {
-  const list = flat(60)
-  const end = list.at(-1)!.time + M5
-  assert.equal(gamaView(list, end + 7 * 60_000).state, 'WAIT')
-  assert.equal(gamaView(list, end + 9 * 60_000).state, 'STALE')
-  assert.equal(gamaView([], GAMA_FROM).state, 'STALE')
-})
-
-test('runs are 30 days each, start fresh, and ignore trades from before', () => {
-  assert.deepEqual([runAt(GAMA_FROM - 1).n, runAt(GAMA_FROM).n, runAt(GAMA_FROM + 30 * DAY - 1).n, runAt(GAMA_FROM + 30 * DAY).n], [1, 1, 1, 2])
-  assert.equal(loadFrom(GAMA_FROM + 31 * DAY), GAMA_FROM + 27 * DAY)
-  // The longest stretch the app reads has to fit in the 12 pages that loadCandlesSince reads.
-  assert.ok((GAMA.days + 3) * 288 < 12_000)
-  const up = add(add(flat(55, GAMA_FROM - 56 * M5), 100, 102, 99, 101.5), 101, 101.2, 100.9, 101)
-  const v = gamaView(add(up, 101, 104, 101, 103.5), GAMA_FROM + M5 + 1000)
-  assert.equal(v.trades[0]!.opened, GAMA_FROM)
-  const early = gamaView(add(up.map((b) => ({ ...b, time: b.time - 2 * M5 })), 101, 104, 101, 103.5), GAMA_FROM)
-  assert.equal(early.trades.length, 1)
-  assert.deepEqual([early.rows.length, early.balance], [0, 100])
+test('old prices or missing candles decide nothing, and the best fit is never the scalp or the bot', () => {
+  const now = Date.UTC(2026, 10, 21)
+  const d = days.filter((x) => x.time <= now)
+  const last = m5.at(-1)!
+  const live = [...m5, { ...last, time: now }]
+  const view = gamaView({ days: d, hours: [], m5: live }, now + 60_000)
+  assert.equal(view.fresh, true)
+  assert.ok(!['scalp', 'dca'].includes(view.pick))
+  assert.equal(view.all.dca.state, 'OFF')
+  const old = gamaView({ days: d, hours: [], m5 }, now + HOUR)
+  assert.equal(old.fresh, false)
+  assert.ok(Object.values(old.all).every((s) => !s.enter))
+  const gap = d.filter((_, i) => i !== d.length - 40)
+  for (const rule of [keltner, rsi2, halving]) assert.equal(rule(gap, now).state, 'OFF')
+  assert.equal(scalp(m5.filter((_, i) => i !== 2000), over(m5, M5)).state, 'OFF')
 })
