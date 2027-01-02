@@ -47,7 +47,7 @@ export function legendLines(states: LegendState[]): NonNullable<OverlayModel['pl
   return [...out.values()]
 }
 
-/** What is followed: the one setup, the four strategies that passed, or those and every PRIME plan. */
+/** What is followed: the one setup, the four strategies that passed, or those and the short-term trades: the 1-hour breakout and every PRIME plan. */
 export type Follow = 'one' | 'four' | 'every'
 
 export function LegendsCard({ states: every, error, few, follow, onFollow, drawn, onDraw }: { follow: Follow; onFollow: (follow: Follow) => void; states: LegendState[] | null; error: string; few: boolean; drawn: boolean; onDraw: (on: boolean) => void }) {
@@ -62,8 +62,8 @@ export function LegendsCard({ states: every, error, few, follow, onFollow, drawn
         <span className="rounded-md bg-[#FFB800]/15 px-2 py-1 text-[10px] font-semibold text-[#FFB800]">PAPER ONLY</span>
       </div>
       <p className={`mt-1 ${MUTED}`}>{all ? 'Four trend rules on daily candles that passed their Bitcoin test. Together they open something about once a week, mostly the ensemble. Three of them lose more often than they win.' : `One setup to follow: about ${Math.round(results.steady.perYear)} trades a year, ${Math.round(results.steady.won * 100)}% won in the test. Weeks can pass without a trade.`}</p>
-      <div className="mt-2 grid grid-cols-3 gap-1">{([['one', 'Best setup'], ['four', 'All four'], ['every', 'Plus PRIME plans']] as const).map(([v, name]) => <button key={name} data-follow={v} aria-pressed={follow === v} onClick={() => onFollow(v)} className={`h-10 rounded-xl font-semibold ${follow === v ? 'bg-[#F3F6FA] text-[#05070D]' : 'bg-[#101826] text-[#8A94A6]'}`}>{name}</button>)}</div>
-      <p className={`mt-1 text-[11px] ${MUTED}`}>{follow === 'every' ? 'You get alerts for these four and for all PRIME plans, which failed their tests.' : all ? 'You get alerts for these four. PRIME plans stay in their list without alerts.' : 'Only this setup sends you alerts. PRIME plans stay in their list without alerts.'}</p>
+      <div className="mt-2 grid grid-cols-3 gap-1">{([['one', 'Best setup'], ['four', 'All four'], ['every', 'Plus scalps']] as const).map(([v, name]) => <button key={name} data-follow={v} aria-pressed={follow === v} onClick={() => onFollow(v)} className={`h-10 rounded-xl font-semibold ${follow === v ? 'bg-[#F3F6FA] text-[#05070D]' : 'bg-[#101826] text-[#8A94A6]'}`}>{name}</button>)}</div>
+      <p className={`mt-1 text-[11px] ${MUTED}`}>{follow === 'every' ? 'You get alerts for these four, the 1-hour breakout and all 15-minute PRIME plans. The short-term ones failed their tests.' : all ? 'You get alerts for these four. PRIME plans stay in their list without alerts.' : 'Only this setup sends you alerts. PRIME plans stay in their list without alerts.'}</p>
       {error && !states ? <p className="mt-2 text-[#FFB800]">{error}</p> : few ? <p className="mt-2 text-[#FFB800]">These need 500 daily candles without a gap. This price source gave fewer.</p> : !states ? <p className={`mt-2 ${MUTED}`}>Reading daily candles…</p> : null}
       <div className="mt-2 space-y-1">
         {states?.map((s) => {

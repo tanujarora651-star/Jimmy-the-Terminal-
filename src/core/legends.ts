@@ -5,7 +5,7 @@
  */
 export interface Day { time: number; open: number; high: number; low: number; close: number }
 export interface LegendTrade { opened: number; side: 1 | -1; entry: number; stop: number; closed: number | null; out: number; r: number; part?: number; /** When half was closed at +1R. */ half?: number }
-export interface Order { side: 1 | -1; price: number }
+export interface Order { side: 1 | -1; price: number; /** Where the stop would start. */ stop: number }
 export interface LegendState {
   /** `steady` is turtle20 with two changes: only on the side of the 200-day average, and half is closed at +1R. */
   id: 'steady' | 'turtle20' | 'turtle55' | 'ensemble'
@@ -94,7 +94,7 @@ function turtle(d: Day[], enter: number, leave: number, skip: boolean, steady = 
       const span = skip && known ? 55 : enter
       const up = d[i - 1]!.close * 2 > high(enter, i) + low(enter, i)
       const trend = steady ? Math.sign(d[i - 1]!.close - average(i - 1)) : 0
-      orders = ([1, -1] as const).filter((side) => !steady || side === trend).map((side) => ({ side, price: edge(span, i, side) }))
+      orders = ([1, -1] as const).filter((side) => !steady || side === trend).map((side) => ({ side, price: edge(span, i, side), stop: edge(span, i, side) - side * 2 * N[i - 1]! }))
       for (const o of up ? orders : [...orders].reverse()) {
         const f = fill(i, o.side, o.price)
         if (!f) continue
