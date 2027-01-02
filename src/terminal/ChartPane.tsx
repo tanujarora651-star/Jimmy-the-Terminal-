@@ -20,7 +20,8 @@ import type { SetupRecord } from '../core/setup'
 import { SetupZones } from '../components/SetupZones'
 import { PlanOverlay, type PlanSpec } from '../components/PlanOverlay'
 import { ChartOverlays } from '../components/ChartOverlays'
-import { buildOverlayModel, type OverlayModel } from '../core/overlays'
+import { PrimeLayer, type PrimeDrawing } from '../components/PrimeLayer'
+import { buildOverlayModel } from '../core/overlays'
 import { PANES, type PaneId } from '../core/prime/indicators'
 import { rangeOf, viewOf, type View } from '../core/layout'
 import { sanitizeCandles } from '../venues/bars'
@@ -53,10 +54,11 @@ export interface OverlayFlags {
 
 /**
  * A chart whose parts are all switched on their own, and which remembers how it was left. Only PRIME passes this.
- * Without it the chart works exactly as the other two workspaces know it.
+ * Without it the chart works exactly as the older terminal knows it.
  */
 export interface OwnLayout {
-  each: { ema9: boolean; ema20: boolean; vwap: boolean; dayprofile: boolean; fib: boolean; channel: boolean; plans: boolean }
+  /** Drawn on the price in place of the older terminal's levels. */
+  draw: PrimeDrawing
   /** One entry for each panel to show below the price. */
   panes: Partial<Record<PaneId, { time: number; value: number; color?: string }[]>>
   titles: Record<PaneId, string>
@@ -91,12 +93,9 @@ export function ChartPane({
   plan,
   planStatus,
   trades,
-  model: given,
   own,
 }: {
   own?: OwnLayout
-  /** Levels worked out elsewhere, for the closed candles. Without it the chart finds its own. */
-  model?: OverlayModel | null
   /** Past entries and exits, marked on their candles. */
   trades?: TradeMark[]
   plan: PlanSpec | null
@@ -132,6 +131,7 @@ export function ChartPane({
   const fundRef = useRef<ISeriesApi<'Histogram'> | null>(null)
   const zonesRef = useRef<SetupZones | null>(null)
   const overlayRef = useRef<ChartOverlays | null>(null)
+  const primeRef = useRef<PrimeLayer | null>(null)
   const markersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null)
   const tradesRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null)
   const loadedKeyRef = useRef('')
@@ -168,8 +168,9 @@ export function ChartPane({
       chart.priceScale('right').applyOptions({ autoScale: true })
       return
     }
+    if (ownRef.current && window.innerWidth >= 1024) chart.timeScale().setVisibleLogicalRange({ from: count - 130, to: count + 26 })
     // 180 bars on a phone are about 1.5px wide each, so open on the most recent ones.
-    if (window.innerWidth < 1024 && count > 70) chart.timeScale().setVisibleLogicalRange(planSpecRef.current ? { from: count - 46, to: count + 24 } : { from: count - 64, to: count + 5 })
+    else if (window.innerWidth < 1024 && count > 70) chart.timeScale().setVisibleLogicalRange(planSpecRef.current ? { from: count - 46, to: count + 24 } : { from: count - 64, to: count + 5 })
     else chart.timeScale().fitContent()
     chart.priceScale('right').applyOptions({ autoScale: true })
   }
@@ -237,6 +238,11 @@ export function ChartPane({
     const planPrim = new PlanOverlay()
     candlesSeries.attachPrimitive(planPrim)
     planRef.current = planPrim
+    if (ownRef.current) {
+      primeRef.current = new PrimeLayer()
+      primeRef.current.plan = planPrim
+      candlesSeries.attachPrimitive(primeRef.current)
+    }
     markersRef.current = createSeriesMarkers(candlesSeries, [])
     tradesRef.current = createSeriesMarkers(candlesSeries, [])
     if (showSubPanes) {
@@ -511,7 +517,7 @@ export function ChartPane({
   }, [chartSym, showSubPanes])
 
   // The plan sits to the right of the last candle and moves only when the plan or the last candle does.
-  const planKey = planShown ? [planShown.side, ...planShown.zone, planShown.stop, planShown.target, planShown.target2 ?? '', planShown.mode, planShown.runs ?? '', planShown.exit ?? '', planShown.note, ...(planShown.more ?? []).map((m) => `${m.text}${m.entry}/${m.stop}`)].join('|') : ''
+  const planKey = planShown ? [planShown.side, ...planShown.zone, planShown.stop, planShown.target, planShown.target2 ?? '', planShown.mode, planShown.note].join('|') : ''
   useEffect(() => {
     planRef.current?.setPlan(planShown, sanitizeCandles(candles).length - 1)
   }, [planKey, planShown?.price, candles.length, candles.at(-1)?.time, chartKey, showSubPanes])
@@ -519,7 +525,7 @@ export function ChartPane({
     const series = candleRef.current
     const spec = planSpecRef.current
     if (!series || !spec) return
-    const lines = ([[spec.stop, spec.mode === 'PLAN' ? '#5B6473' : '#FF3B6B'], [spec.entry, '#F3F6FA'], [spec.target, spec.mode === 'PLAN' ? '#5B6473' : '#00F5A0']] as const).slice(0, spec.runs ? 2 : 3).map(([price, color]) =>
+    const lines = ([[spec.stop, spec.mode === 'PLAN' ? '#5B6473' : '#FF3B6B'], [spec.entry, '#F3F6FA'], [spec.target, spec.mode === 'PLAN' ? '#5B6473' : '#00F5A0']] as const).map(([price, color]) =>
       series.createPriceLine({ price, color, lineVisible: false, lineWidth: 1, axisLabelVisible: true, title: '', id: PLAN_LINE }),
     )
     return () => {
@@ -644,11 +650,12 @@ export function ChartPane({
     if (overlays.liquidity) {
       for (const px of liqPrices) series.createPriceLine({ price: px, color: '#FFB800', lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: '' })
     }
+    if (ownRef.current) return
     const overlayTimer = window.setTimeout(() => {
     try {
       const settled = clean.length > 1 ? clean.slice(0, -1) : clean
-      const model = given ?? buildOverlayModel(settled)
-      overlayRef.current?.setModel(model, { ...overlays, plan: Boolean(planSpecRef.current), each: ownRef.current?.each }, settled)
+      const model = buildOverlayModel(settled)
+      overlayRef.current?.setModel(model, { ...overlays, plan: Boolean(planSpecRef.current) }, settled)
       const times = new Set(clean.map((c) => Math.floor(c.time / 1000)))
       const breaks = overlays.patterns
         ? model.structure.slice(-2).map((s) => ({
@@ -659,8 +666,7 @@ export function ChartPane({
             text: s.kind,
           }))
         : []
-      // The older chart shows sweeps only while patterns are off. With separate switches both are shown.
-      const sweeps = overlays.liquidity && (ownRef.current || !overlays.patterns)
+      const sweeps = overlays.liquidity && !overlays.patterns
           ? model.liquidity.filter((m) => m.kind === 'SWEEP').slice(-3).map((m) => ({
               time: Math.floor(m.time / 1000) as UTCTimestamp,
               position: 'aboveBar' as const,
@@ -675,7 +681,11 @@ export function ChartPane({
     }
     }, 0)
     return () => window.clearTimeout(overlayTimer)
-  }, [drawKey, overlays, chartSym, showSubPanes, hasPlan, given, own?.each])
+  }, [drawKey, overlays, chartSym, showSubPanes, hasPlan])
+  useEffect(() => {
+    const times = sanitizeCandles(candles).map((c) => c.time)
+    if (own) primeRef.current?.set(own.draw, times, times.length > 1 ? times[1]! - times[0]! : 1)
+  }, [own?.draw, candles.length, candles.at(-1)?.time, chartKey, showSubPanes])
 
   const zoom = (factor: number) => {
     handRef.current = Date.now() + 500

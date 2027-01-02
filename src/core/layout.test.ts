@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { INDICATORS, defaultsFor } from './prime/indicators.ts'
 import {
-  LAYOUT_KEY, MAX_PRESETS, addPreset, applyPreset, chartOf, cleanName, cleanView, defaultStore, exportPresets, importPresets, loadStore, matches, rangeOf, removePreset, renamePreset, resetChart, saveStore, toMarket, updatePreset, viewFor, viewOf, withChart, withView, type Store,
+  LAYOUT_KEY, MAX_PRESETS, addPreset, applyPreset, chartOf, cleanName, cleanView, defaultStore, exportPresets, importPresets, loadStore, matches, rangeOf, removePreset, renamePreset, resetChart, saveStore, toMarket, updatePreset, viewOf, withChart, withView, type Store,
 } from './layout.ts'
 
 const c = { markets: ['BTC', 'ETH', 'PAXG'], phone: true }
@@ -18,24 +18,19 @@ const ok = (x: Store | string): Store => {
 test('a layout comes back exactly as it was left, and holds no price or moment', () => {
   const s = shelf()
   let store = withChart(defaultStore(c), { tf: '4h', grid: false, log: true, tall: true, sizes: { rsi: 0.4 }, on: { ...defaultsFor(true), rsi: true, ema9: false } })
-  store = withView(withView(store, 'BTC|4h', { bars: 40, right: -12.5 }), 'BTC|4h:replay', { bars: 90, right: 3 })
-  store = { ...ok(addPreset(store, 'Mine')), tab: 'journal', trigger: 'early' }
+  store = withView(store, 'BTC|4h', { bars: 40, right: -12.5 })
+  store = { ...ok(addPreset(store, 'Mine')), tab: 'setups', prime: false }
   assert.equal(saveStore(s, store), true)
   assert.deepEqual(loadStore(s, c), { store, from: 'saved', locked: false })
   assert.ok(!/"(time|price|from|to|until|last)"/.test(s.data.get(LAYOUT_KEY)!))
 })
 
-test('the first PRIME settings move over, one old switch to each of its parts', () => {
-  const old = shelf({ 'jimmy.prime.overlays': JSON.stringify({ ema: false, levels: true, patterns: true, volProfile: true, plan: false }), 'jimmy.prime.view': JSON.stringify({ market: 'ETH', tf: '1h', trigger: 'early' }) })
+test('what older versions saved is neither read nor changed', () => {
+  const old = shelf({ 'jimmy.layout.prime': '{"version":1,"market":"ETH"}', 'jimmy.prime.view': '{"market":"ETH"}' })
   const { store, from } = loadStore(old, c)
-  assert.equal(from, 'migrated')
-  assert.deepEqual([store.market, chartOf(store).tf, store.trigger], ['ETH', '1h', 'early'])
-  const on = chartOf(store).on
-  assert.deepEqual([on.ema9, on.ema20, on.vwap, on.levels, on.dayprofile, on.structure, on.profile, on.plan], [false, false, false, true, true, true, true, false])
-  assert.equal(on.blackbox, true) // Not in the old settings, so the standard stays.
-  assert.equal(old.data.size, 2) // Reading deletes nothing.
-  saveStore(old, withChart(store, { tf: '1d' }))
-  assert.equal(chartOf(loadStore(old, c).store).tf, '1d') // Once saved, the old keys no longer count.
+  assert.deepEqual([from, store.market, chartOf(store).tf, store.prime], ['new', 'BTC', '5m', true])
+  saveStore(old, store)
+  assert.deepEqual([old.data.size, old.data.get('jimmy.layout.prime')], [3, '{"version":1,"market":"ETH"}'])
 })
 
 test('damaged or hostile storage gives a usable layout', () => {
@@ -43,10 +38,10 @@ test('damaged or hostile storage gives a usable layout', () => {
     const { store } = loadStore(shelf({ [LAYOUT_KEY]: text }), c)
     assert.deepEqual(store, defaultStore(c), text)
   }
-  const bad = { version: 1, market: 'DOGE', tab: 'x', trigger: 'always', charts: { BTC: { tf: '3m', on: { ema9: 'yes', rsi: true, buy: true }, sizes: { rsi: 1e9, cvd: 0.3, x: 1 }, grid: 0, views: { '15m': { bars: -4, right: 0 }, '1h': { bars: 50, right: 2, price: 9 }, x: { bars: 50, right: 2 } } } }, presets: [null, { name: '  ' }, { name: 'A', chart: {} }, { name: 'a', chart: {} }] }
+  const bad = { version: 1, market: 'DOGE', tab: 'x', prime: 'yes', charts: { BTC: { tf: '7m', on: { ema9: 'yes', rsi: true, buy: true }, sizes: { rsi: 1e9, cvd: 0.3, x: 1 }, grid: 0, views: { '15m': { bars: -4, right: 0 }, '1h': { bars: 50, right: 2, price: 9 }, x: { bars: 50, right: 2 } } } }, presets: [null, { name: '  ' }, { name: 'A', chart: {} }, { name: 'a', chart: {} }] }
   const { store } = loadStore(shelf({ [LAYOUT_KEY]: JSON.stringify(bad) }), c)
   const chart = chartOf(store)
-  assert.deepEqual([store.market, store.tab, store.trigger, chart.tf, chart.grid], ['BTC', 'chart', 'safe', '15m', true])
+  assert.deepEqual([store.market, store.tab, store.prime, chart.tf, chart.grid], ['BTC', 'chart', true, '5m', true])
   assert.deepEqual(Object.keys(chart.on).sort(), [...INDICATORS].sort())
   assert.deepEqual([chart.on.ema9, chart.on.rsi, chart.sizes, chart.views], [true, true, { cvd: 0.3 }, { '1h': { bars: 50, right: 2 } }])
   assert.deepEqual(store.presets.map((p) => p.name), ['A'])
@@ -85,29 +80,22 @@ test('a view means the same on any number of candles and never leaves them', () 
   for (const x of [null, {}, { bars: NaN, right: 0 }, { bars: '9', right: 0 }, { bars: 9 }, { bars: 9, right: Infinity }]) assert.equal(cleanView(x), null)
 })
 
-test('a replay zoom is kept apart from the live one', () => {
-  let s = withView(defaultStore(c), 'BTC|15m', { bars: 50, right: 2 })
-  assert.equal(viewFor(chartOf(s), true)!.bars, 50)
-  s = withView(s, 'BTC|15m:replay', { bars: 20, right: 2 })
-  assert.deepEqual([viewFor(chartOf(s), true)!.bars, viewFor(chartOf(s), false)!.bars], [20, 50])
-})
-
 test('presets: save, load on another market, update, rename, delete', () => {
   let s = withView(withChart(defaultStore(c), { tf: '1h', on: { ...defaultsFor(true), rsi: true } }), 'BTC|1h', { bars: 33, right: 4 })
-  s = { ...ok(addPreset(s, '  Swing   view ')), trigger: 'early' }
+  s = { ...ok(addPreset(s, '  Swing   view ')), prime: false }
   const id = s.presets[0]!.id
   assert.equal(s.presets[0]!.name, 'Swing view')
   for (const name of ['', '   ', 'swing VIEW']) assert.equal(typeof addPreset(s, name), 'string')
-  s = withChart(toMarket(s, 'ETH'), { tf: '5m', on: { ...defaultsFor(true), cvd: true } })
+  s = withChart(toMarket(s, 'ETH'), { tf: '3m', on: { ...defaultsFor(true), cvd: true } })
   assert.equal(matches(s, s.presets[0]!), false)
   s = applyPreset(s, id)
   assert.ok(matches(s, s.presets[0]!))
-  assert.deepEqual([s.market, s.trigger, chartOf(s).tf, chartOf(s).on.rsi, chartOf(s).on.cvd, chartOf(s).views['1h']], ['ETH', 'early', '1h', true, false, { bars: 33, right: 4 }])
+  assert.deepEqual([s.market, s.prime, chartOf(s).tf, chartOf(s).on.rsi, chartOf(s).on.cvd, chartOf(s).views['1h']], ['ETH', false, '1h', true, false, { bars: 33, right: 4 }])
   const before = JSON.stringify(s.presets)
-  s = withChart(s, { on: { ...chartOf(s).on, fvg: true } })
+  s = withChart(s, { on: { ...chartOf(s).on, funding: true } })
   assert.equal(JSON.stringify(s.presets), before) // Changing the chart does not change the preset.
   s = updatePreset(s, id)
-  assert.equal(s.presets[0]!.chart.on.fvg, true)
+  assert.equal(s.presets[0]!.chart.on.funding, true)
   s = ok(addPreset(s, 'Two'))
   assert.equal(typeof renamePreset(s, id, 'two'), 'string')
   s = ok(renamePreset(s, id, 'Swing View'))
@@ -120,10 +108,10 @@ test('presets: save, load on another market, update, rename, delete', () => {
 })
 
 test('reset touches this market only', () => {
-  let s = ok(addPreset({ ...withChart(defaultStore(c), { tf: '1d', log: true }), trigger: 'early' }, 'Keep'))
+  let s = ok(addPreset({ ...withChart(defaultStore(c), { tf: '1d', log: true }), prime: false }, 'Keep'))
   s = resetChart(toMarket(s, 'ETH'), false)
-  assert.deepEqual([chartOf(s).tf, chartOf(s).log, chartOf(s).on], ['15m', false, defaultsFor(false)])
-  assert.deepEqual([s.charts.BTC!.tf, s.presets.length, s.trigger], ['1d', 1, 'early'])
+  assert.deepEqual([chartOf(s).tf, chartOf(s).log, chartOf(s).on], ['5m', false, defaultsFor(false)])
+  assert.deepEqual([s.charts.BTC!.tf, s.presets.length, s.prime], ['1d', 1, false])
 })
 
 test('export and import: a round trip, clashes, and files that are refused', () => {
@@ -138,6 +126,6 @@ test('export and import: a round trip, clashes, and files that are refused', () 
   for (const bad of ['', 'hello', '[]', '{}', JSON.stringify({ ...file, app: 'x' }), JSON.stringify({ ...file, version: 9 }), JSON.stringify({ ...file, presets: [] }), JSON.stringify({ ...file, presets: [3] }), ' '.repeat(200_001)]) assert.equal(typeof importPresets(s, bad, true), 'string')
   const odd = importPresets(s, JSON.stringify({ ...file, trigger: 'early', charts: { BTC: {} }, presets: [{ name: 'B', trigger: 'early', chart: { tf: '1h', on: { rsi: true }, entry: 5 } }, { name: '', chart: {} }] }), true)
   if (typeof odd === 'string') throw new Error(odd)
-  assert.deepEqual([odd.added, odd.skipped, odd.store.trigger, Object.keys(odd.store.presets[1]!.chart).sort()], [1, 1, 'safe', ['grid', 'log', 'on', 'sizes', 'tall', 'tf']])
+  assert.deepEqual([odd.added, odd.skipped, odd.store.prime, Object.keys(odd.store.presets[1]!.chart).sort()], [1, 1, true, ['grid', 'log', 'on', 'sizes', 'tall', 'tf']])
   assert.equal(cleanName('a\u0000\n b<i>'), 'a b<i>')
 })

@@ -33,6 +33,8 @@ export interface PlanSpec {
   tint?: boolean
   /** Trades planned next, each as one line with its label, so that only the main one has colored areas. */
   more?: NextPlan[]
+  /** Decimals of its prices. Without it, as many as the size of the price asks for. */
+  digits?: number
 }
 
 /** A planned trade. Its stop and target are drawn only when it is the main one. */
@@ -58,6 +60,7 @@ class PlanRenderer implements IPrimitivePaneRenderer {
 
   draw(target: Parameters<IPrimitivePaneRenderer['draw']>[0]): void {
     const { chart, series, spec, lastIndex } = this.owner
+    this.owner.labels = []
     if (!chart || !series || !spec) return
     target.useBitmapCoordinateSpace((scope) => {
       const ctx = scope.context
@@ -88,7 +91,7 @@ class PlanRenderer implements IPrimitivePaneRenderer {
       const goal = spec.runs ? (long ? Math.min(0, y(near)) : Math.max(height, y(near))) : y(spec.target)
       // An exit that has moved past the entry keeps a profit, so nothing is left to paint red.
       const kept = long ? spec.stop >= spec.entry : spec.stop <= spec.entry
-      const shown = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: n >= 1000 ? 0 : n >= 20 ? 2 : n >= 1 ? 3 : 5 })
+      const shown = (n: number) => n.toLocaleString('en-US', spec.digits != null ? { minimumFractionDigits: spec.digits, maximumFractionDigits: spec.digits } : { maximumFractionDigits: n >= 1000 ? 0 : n >= 20 ? 2 : n >= 1 ? 3 : 5 })
       const band = (a: number, b: number, fill: string) => {
         if (over) return
         ctx.fillStyle = fill
@@ -142,6 +145,7 @@ class PlanRenderer implements IPrimitivePaneRenderer {
         ctx.fillStyle = color
         ctx.fillText(text, x + 4 * hpr, spot)
         said.push(text)
+        this.owner.labels.push({ x, y: spot, w })
       }
       const word = long ? 'BUY' : 'SELL'
       const at = entering ? zoneTop + h / 2 : y(spec.entry)
@@ -187,6 +191,8 @@ export class PlanOverlay implements ISeriesPrimitive<Time> {
   series: ISeriesApi<'Candlestick'> | null = null
   spec: PlanSpec | null = null
   lastIndex = 0
+  /** Where its labels were painted last, so that others can keep clear of them. */
+  labels: { x: number; y: number; w: number }[] = []
   private readonly view = new PlanView(this)
   private requestUpdate: (() => void) | null = null
 

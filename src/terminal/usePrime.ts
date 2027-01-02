@@ -1,63 +1,57 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { Candle } from '../core/events'
-import { M15, MINUTE } from '../core/prime/bars'
-import { readBook, record, writeBook, type Alert, type Book } from '../core/prime/journal'
-import type { Liquidation } from '../core/prime/liquidity'
-import type { PrimeView, RunOptions } from '../core/prime/live'
-import type { Timeframe, VenueSnapshot } from '../venues/fetch'
-import { candlesFrom, costsOf, findSource, historyStart, loadPrimeChart, loadPrimeHistory, loadPrimeQuotes, primeStream, type PrimeMarket, type PrimeQuote, type Source } from '../venues/prime'
+import { FRAMES, periodsOf, readChart, type Frame, type Periods, type Read, type Rows } from '../core/prime/box'
+import type { VenueSnapshot } from '../venues/fetch'
+import { findSource, loadCandles, loadPrimeChart, loadPrimeHistory, loadPrimeQuotes, primeStream, type PrimeMarket, type PrimeQuote, type Source } from '../venues/prime'
 import { applyCandle, applyTrade, mergeCandles } from '../venues/stream'
 
-interface History { rows: Candle[]; fine: Candle[]; at: number }
-const FINE_MS = 1500 * MINUTE
+type Points = { time: number; value: number }[]
+export type Reads = Partial<Record<Frame, Read>>
+interface History { rows: Rows; at: number; periods: Periods; reads: Reads }
 
 /** Newer rows replace older ones with the same time. */
-function join(old: Candle[], next: Candle[]): Candle[] {
+export function join(old: Candle[], next: Candle[]): Candle[] {
   const from = next[0]?.time ?? Infinity
   return [...old.filter((c) => c.time < from), ...next]
 }
 
-/** Loads one market from one source and keeps its chart, plans and paper journal up to date. */
-export function usePrime(market: PrimeMarket, tf: Timeframe, until: number | null, onAlert: (a: Alert) => void) {
+/** Loads one market from one source and keeps its chart and the setups of all timeframes up to date. */
+export function usePrime(market: PrimeMarket, tf: Frame) {
   const [source, setSource] = useState<Source | null>(null)
   const [history, setHistory] = useState<History | null>(null)
   const [snap, setSnap] = useState<VenueSnapshot | null>(null)
-  const [view, setView] = useState<PrimeView | null>(null)
   const [error, setError] = useState('')
-  const [forced, setForced] = useState<Liquidation[]>([])
   const [quotes, setQuotes] = useState<PrimeQuote[]>([])
-  const [book, setBook] = useState<Book>(readBook)
-  const [now, setNow] = useState(() => Date.now())
-  const alertRef = useRef(onAlert)
-  alertRef.current = onAlert
 
   useEffect(() => {
     let dead = false
     setSource(null)
     setHistory(null)
-    setView(null)
     setSnap(null)
-    setForced([])
     setError('')
     let src: Source | null = null
-    let have: History | null = null
+    let rows: Rows = {}
     let busy = false
     const load = async () => {
-      if (busy || (have && document.hidden)) return
+      if (busy || (rows['1m'] && document.hidden)) return
       busy = true
       try {
         src ??= await findSource(market)
         if (dead) return
         setSource(src)
-        const t = Date.now()
-        const [rows, fine] = await Promise.all([
-          candlesFrom(src, '15m', have ? have.rows.at(-2)!.time : historyStart(t), t),
-          candlesFrom(src, '1m', have ? Math.max(t - FINE_MS, have.fine.at(-2)?.time ?? 0) : t - FINE_MS, t),
-        ])
+        const from = src
+        const pages = await Promise.all(FRAMES.map((f) => loadCandles(from, f, rows[f]?.at(-2)?.time)))
         if (dead) return
-        if (!rows.length) throw new Error('No candles')
-        have = { rows: join(have?.rows ?? [], rows), fine: join(have?.fine ?? [], fine).filter((c) => c.time > t - 2 * FINE_MS), at: t }
-        setHistory(have)
+        const next: Rows = {}
+        FRAMES.forEach((f, i) => { const page = pages[i]!; next[f] = (page.length >= 1000 ? page : join(rows[f] ?? [], page)).slice(-1000) })
+        const minute = next['1m']?.at(-1)
+        if (!minute) throw new Error('No candles')
+        rows = next
+        // The exchange's own clock: a candle counts as closed once a minute after it has begun.
+        const at = minute.time
+        const periods = periodsOf(rows, at)
+        const reads = Object.fromEntries(FRAMES.flatMap((f) => { const r = readChart(rows, periods, f, at, minute.close); return r ? [[f, r]] : [] })) as Reads
+        setHistory({ rows, at, periods, reads })
         setError('')
       } catch (err) {
         if (!dead) setError(err instanceof Error && err.message.includes('not shown') ? err.message : 'Prices could not be loaded. Trying again…')
@@ -66,7 +60,7 @@ export function usePrime(market: PrimeMarket, tf: Timeframe, until: number | nul
       }
     }
     void load()
-    const id = window.setInterval(() => void load(), 15_000)
+    const id = window.setInterval(() => void load(), 10_000)
     const wake = () => void load()
     document.addEventListener('visibilitychange', wake)
     return () => {
@@ -76,7 +70,7 @@ export function usePrime(market: PrimeMarket, tf: Timeframe, until: number | nul
     }
   }, [market])
 
-  // The chart: the same 180 candles, order book and live stream as the terminal, from this source only.
+  // The newest candles, order book and live stream of the chart, from this source only.
   useEffect(() => {
     setSnap(null)
     if (!source) return
@@ -114,7 +108,7 @@ export function usePrime(market: PrimeMarket, tf: Timeframe, until: number | nul
       onBook: (bids, asks) => { depth = { bids, asks }; soon() },
       onStatus: (s) => { if (!s.live) setSnap((prev) => (prev?.live ? { ...prev, live: false } : prev)) },
       onLiquidation: () => undefined,
-    }, (row) => setForced((list) => [row, ...list].slice(0, 20)))
+    })
     return () => {
       dead = true
       window.clearInterval(poll)
@@ -123,8 +117,8 @@ export function usePrime(market: PrimeMarket, tf: Timeframe, until: number | nul
     }
   }, [market, source, tf])
 
-  // Past open interest and funding, for their panels only. The engine never sees them.
-  const [reported, setReported] = useState<{ tf: Timeframe; source: Source; oi: { time: number; value: number }[]; funding: { time: number; value: number }[] } | null>(null)
+  // Past open interest and funding, for their panels only. The setups never see them.
+  const [reported, setReported] = useState<{ tf: Frame; source: Source; oi: Points; funding: Points } | null>(null)
   useEffect(() => {
     if (source?.kind !== 'PERP') return
     let dead = false
@@ -146,44 +140,13 @@ export function usePrime(market: PrimeMarket, tf: Timeframe, until: number | nul
   useEffect(() => {
     const pull = () => void (document.hidden ? null : loadPrimeQuotes().then(setQuotes))
     pull()
-    const ids = [window.setInterval(pull, 15_000), window.setInterval(() => setNow(Date.now()), 15_000)]
-    return () => ids.forEach((id) => window.clearInterval(id))
+    const id = window.setInterval(pull, 15_000)
+    return () => window.clearInterval(id)
   }, [])
 
-  // The engine runs away from the screen, once for each new minute or each replay step.
-  const worker = useRef<Worker | null>(null)
-  const ask = useRef(0)
-  useEffect(() => {
-    const w = new Worker(new URL('../workers/prime.worker.ts', import.meta.url), { type: 'module' })
-    worker.current = w
-    return () => w.terminate()
-  }, [])
-  const minute = history?.fine.at(-1)?.time ?? 0
-  const replaying = until != null
-  useEffect(() => {
-    if (!history || !source || !worker.current) return
-    const id = ++ask.current
-    const options: RunOptions = { costs: costsOf(source.kind), longOnly: source.kind === 'SPOT', now: history.at, fine: history.fine, until: until ?? undefined }
-    const w = worker.current
-    w.onmessage = (ev: MessageEvent<{ id: number; view: PrimeView | null }>) => {
-      if (ev.data.id !== ask.current) return
-      const next = ev.data.view
-      setView(next)
-      // A replay looks at the past, so it never writes to the journal.
-      if (replaying || !next?.feed.ok) return
-      const got = record(readBook(), market.id, source.label, next, history.rows, Date.now())
-      writeBook(got.book)
-      setBook(got.book)
-      for (const a of got.alerts) alertRef.current(a)
-    }
-    w.postMessage({ id, rows: history.rows, options })
-  }, [history === null, minute, source, until])
-
-  const setRisk = (riskPct: number) => {
-    const next = { ...readBook(), riskPct }
-    writeBook(next)
-    setBook(next)
-  }
-  const span = useMemo(() => (history ? { first: history.rows[0]!.time + M15, last: Math.floor(history.at / M15) * M15 } : null), [history])
-  return { reported: reported?.tf === tf && reported.source === source ? reported : null, source, history, snap, view, error, forced, quotes, book, setBook, setRisk, now, span }
+  // The long history gives the past, the stream the newest candles. They come from the same market.
+  const long = history?.rows[tf]
+  const fresh = snap?.tf === tf ? snap.candles : null
+  const candles = useMemo(() => (long && fresh ? join(long, fresh).slice(-400) : []), [long, fresh])
+  return { source, history, snap: fresh ? snap : null, candles, error, quotes, reported: reported?.tf === tf && reported.source === source ? reported : null }
 }
