@@ -5,12 +5,12 @@ import { ErrorBoundary } from '../components/ErrorBoundary'
 import type { PlanSpec } from '../components/PlanOverlay'
 import type { PrimeDrawing } from '../components/PrimeLayer'
 import { chartOf, toMarket, viewFor, withChart, withView } from '../core/layout'
-import { DAY, FRAMES, FRAME_MS, MINUTE, dotsAt, type Frame, type Read, type Trade } from '../core/prime/box'
+import { canEnter, DAY, FRAMES, FRAME_MS, MINUTE, dotsAt, type Frame, type Read, type Trade } from '../core/prime/box'
 import { ABOUT, PANES, onCandles, rsi, whyNot, type Available, type IndicatorId, type IndicatorSet, type PaneId } from '../core/prime/indicators'
 import { PRIME_MARKETS } from '../venues/prime'
 import { candlesAreStale, formatPrice, priceDigits } from '../venues/tfguard'
 import { ChartPane, type OverlayFlags, type OwnLayout, type TradeMark } from './ChartPane'
-import { Dots, FramesCard, LastCard, NAME, SetupCard, TestCard, WatchList, statusOf, clock, wordOf } from './PrimeCards'
+import { EnterBanner, Dots, FramesCard, LastCard, NAME, SetupCard, TestCard, WatchList, statusOf, clock, wordOf } from './PrimeCards'
 import { Liquidations } from './Liquidations'
 import { LayoutSheet, PrimeIndicators } from './PrimeLayout'
 import { BookPanel, CLEAN_OVERLAYS } from './shared'
@@ -29,14 +29,14 @@ const TITLES = Object.fromEntries(PANES.map((id) => [id, ABOUT[id].label])) as R
 const NONE: never[] = []
 const TRADE_ONLY: OverlayFlags = { ...CLEAN_OVERLAYS, plan: true }
 
-function specOf(read: Read | undefined, price: number | undefined, digits: number): PlanSpec | null {
+function specOf(read: Read | undefined, price: number | undefined, digits: number, roof: number): PlanSpec | null {
   const t = read?.trade ?? read?.next
   if (!read || !t || !price) return null
   const { next } = read
   const sideOf = (side: number) => (side > 0 ? 'LONG' as const : 'SHORT' as const)
   const note = next?.forming ? `new box ${clock(next.box.from)}, about` : next?.missing.length ? `needs ${next.missing.join(' + ')}, about` : read.stage === 'TAPPED' ? 'box tapped, about' : 'after a tap, about'
   return {
-    side: sideOf(t.side), zone: [t.entry, t.entry], entry: t.entry, stop: t.stop, target: t.target, price, mode: read.trade ? 'HOLD' : 'PLAN', note, always: true, tint: true, digits, roof: 52,
+    side: sideOf(t.side), zone: [t.entry, t.entry], entry: t.entry, stop: t.stop, target: t.target, price, mode: read.trade ? 'HOLD' : 'PLAN', note, always: true, tint: true, digits, roof,
     ...(read.trade && next ? { more: [{ side: sideOf(next.side), entry: next.entry, stop: next.stop, text: `${wordOf(next.side)} about` }] } : {}),
   }
 }
@@ -91,8 +91,9 @@ export default function PrimeTerminal() {
       const price = (n: number) => formatPrice(sym, n)
       if (t.state === 'OPEN' && !before && history.at - t.opened <= Math.max(2 * MINUTE, FRAME_MS[f] / 4)) {
         const text = `Entry ${price(t.entry)}, stop ${price(t.stop)}, target ${price(t.target)}.`
-        say(`${sym} ${NAME[f]} ${wordOf(t.side)} active. ${text}`)
-        void notify(`${sym} ${NAME[f]} ${wordOf(t.side)} active (paper)`, `${text} Paper only, these setups did not pass their test.`, key)
+        const state = canEnter(t, history.rows[f]?.at(-1)?.close, history.at) ? 'active now, can enter' : 'active, entry passed'
+        say(`${sym} ${NAME[f]} ${wordOf(t.side)} ${state}. ${text}`)
+        void notify(`${sym} ${NAME[f]} ${wordOf(t.side)} ${state} (paper)`, `${text} Paper only, these setups did not pass their test.`, key)
       } else if (before === 'OPEN' && t.state !== 'OPEN') {
         const text = `${t.state === 'TARGET' ? 'Target reached' : t.state === 'STOP' ? 'Stop reached' : 'Time ran out'} at ${price(t.exit!)}, ${t.r! >= 0 ? '+' : '−'}${Math.abs(t.r!).toFixed(1)}R after costs.`
         say(`${sym} ${NAME[f]} ${wordOf(t.side)} closed. ${text}`)
@@ -148,7 +149,11 @@ export default function PrimeTerminal() {
       zones: on.orders ? read.zones : [],
     }
   }, [read, prime, on, first, yesterday?.high, yesterday?.low, sym])
-  const spec = prime && on.trade ? specOf(read, last, priceDigits(sym)) : null
+  // Only with fresh candles: an old price must never say that there is still time. The open chart comes first, then the newest.
+  const fresh = Boolean(history && last && candles.length && Date.now() - history.at < 45_000 && !candlesAreStale(candles, tf))
+  const entries = fresh ? FRAMES.map((f) => history!.reads[f]?.trade).filter((t): t is Trade => canEnter(t, last, Date.now())).sort((a, b) => Number(b.tf === tf) - Number(a.tf === tf) || b.opened - a.opened) : []
+  const enters = entries.map((t) => t.tf)
+  const spec = prime && on.trade ? specOf(read, last, priceDigits(sym), expanded && entries.length ? 100 : 52) : null
   const marks = useMemo(() => (prime && on.marks && read ? marksOf(read.trades) : NONE), [prime, on.marks, read])
 
   const pickTf = (next: Frame) => change((s) => withChart(s, { tf: next }))
@@ -164,8 +169,10 @@ export default function PrimeTerminal() {
   const status = (
     <div data-status={read?.stage ?? 'LOADING'} className="flex items-center gap-2 border-b border-[rgba(148,163,184,0.14)] bg-[#05070D] px-3 py-2 lg:px-4">
       <div className="min-w-0 flex-1">
-        <div className={`text-[13px] font-bold leading-snug ${side > 0 ? 'text-[#00F5A0]' : side < 0 ? 'text-[#FF3B6B]' : 'text-[#F3F6FA]'}`}>{sym} {NAME[tf]} · {statusOf(read)}</div>
+        {entries[0]?.tf === tf ? null : <>
+        <div className={`text-[13px] font-bold leading-snug ${side > 0 ? 'text-[#00F5A0]' : side < 0 ? 'text-[#FF3B6B]' : 'text-[#F3F6FA]'}`}>{sym} {NAME[tf]} · {statusOf(read, enters.includes(tf))}</div>
         <div className="num line-clamp-2 text-[11px] text-[#8A94A6]">{now ? `Entry ${read!.trade ? '' : 'about '}${formatPrice(sym, now.entry)} · stop ${formatPrice(sym, now.stop)} · target ${formatPrice(sym, now.target)}` : read?.why || error || 'Loading'}</div>
+        </>}
         {others.length ? <div data-also="1" className="no-scrollbar mt-1 flex gap-1 overflow-x-auto">{others.map((f) => { const r = history!.reads[f]!; const t = r.trade ?? r.plan!; return <button key={f} data-also-tf={f} onClick={() => pickTf(f)} className={`shrink-0 rounded-full bg-[#101826] px-2.5 py-1 text-[11px] font-semibold ${t.side > 0 ? 'text-[#00F5A0]' : 'text-[#FF3B6B]'}`}>{NAME[f]} {wordOf(t.side)} {r.trade ? 'active' : 'planned'}</button> })}</div> : null}
       </div>
       <button type="button" data-alerts={alerts} aria-pressed={alerts === 'on'} aria-label={alerts === 'on' ? 'Turn setup alerts off' : 'Turn setup alerts on'} disabled={alerts === 'missing' || alerts === 'blocked'} title={alerts === 'blocked' ? 'Notifications are blocked in the browser settings' : alerts === 'missing' ? 'On iPhone, add Jimmy to the Home Screen first' : 'Alerts while Jimmy is open'} onClick={() => void switchAlerts(alerts !== 'on').then(setAlerts)} className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl disabled:opacity-40 ${alerts === 'on' ? 'bg-[#00F5A0]/12 text-[#00F5A0]' : 'bg-[#101826] text-[#8A94A6]'}`}>{alerts === 'on' ? <Bell size={17} /> : <BellOff size={17} />}</button>
@@ -213,7 +220,7 @@ export default function PrimeTerminal() {
             }}
             overlays={TRADE_ONLY}
             plan={spec}
-            planStatus=""
+            planStatus={expanded && entries[0] ? `ACTIVE NOW · CAN ENTER · ${wordOf(entries[0].side)} ${NAME[entries[0].tf]} ${formatPrice(sym, entries[0].entry)}` : ''}
             boxStatus=""
             trades={marks}
           />
@@ -228,8 +235,8 @@ export default function PrimeTerminal() {
       {prime ? <> Yellow: black box. <span className="text-[#FF9F2E]">EMA 9</span>, <span className="text-[#F04438]">EMA 21</span>.</> : null}
     </p>
   )
-  const card = <SetupCard sym={sym} read={read} last={last} perp={source?.kind !== 'SPOT'} />
-  const all = <FramesCard sym={sym} reads={history?.reads} tf={tf} onPick={(f) => { pickTf(f); change((s) => ({ ...s, tab: 'chart' })); window.scrollTo({ top: 0 }) }} />
+  const card = <SetupCard sym={sym} read={read} last={last} enter={enters.includes(tf)} perp={source?.kind !== 'SPOT'} />
+  const all = <FramesCard sym={sym} reads={history?.reads} tf={tf} enters={enters} onPick={(f) => { pickTf(f); change((s) => ({ ...s, tab: 'chart' })); window.scrollTo({ top: 0 }) }} />
   const past = <LastCard sym={sym} read={read} />
   const liq = <Liquidations key={sym} market={market} source={source} last={last} candles={history?.rows} forced={(market.perp && forced.rows[market.perp]) || NONE} live={forced.live} />
   const book = <BookPanel snap={snap} />
@@ -252,6 +259,7 @@ export default function PrimeTerminal() {
             <span className="flex items-center gap-1 text-[11px] text-[#8A94A6]"><span className={`h-2 w-2 rounded-full ${live ? 'pulse-dot bg-[#00F5A0]' : 'bg-[#8A94A6]'}`} />{live ? 'LIVE' : 'DELAYED'}</span>
           </div>
         </header>
+        <EnterBanner sym={sym} trades={entries} last={last ?? 0} onPick={(f) => { pickTf(f); change((s) => ({ ...s, tab: 'chart' })); window.scrollTo({ top: 0 }) }} />
         {status}
       </div>
 

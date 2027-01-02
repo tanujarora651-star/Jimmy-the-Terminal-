@@ -263,6 +263,17 @@ export function readChart(rows: Rows, periods: Periods, tf: Frame, at: number, p
   return { ...out, checks, stage: tapped ? 'TAPPED' : 'WAIT', plan: out.next }
 }
 
+/**
+ * Whether a trade that has just opened can still be joined near its entry: in its first 3 candles, 4 hours at most, while
+ * price is no more than a quarter of the risk ahead of the entry and no more than half of it behind. The limits are
+ * Jimmy's own. The test always entered at the open itself.
+ */
+export function canEnter(t: Trade | null | undefined, price: number | undefined, at: number): boolean {
+  if (!t || t.state !== 'OPEN' || !price) return false
+  const moved = (t.side * (price - t.entry)) / Math.abs(t.entry - t.stop)
+  return at - t.opened <= Math.min(3 * FRAME_MS[t.tf], 4 * HOUR) && moved <= 0.25 && moved >= -0.5
+}
+
 /** Follows a trade through the candles. When stop and target lie in the same candle, the stop counts. */
 function follow(t: Trade, all: Candle[], start: number, limit: number, step: number, at: number): Trade {
   const s = t.side
