@@ -511,7 +511,7 @@ export function ChartPane({
   }, [chartSym, showSubPanes])
 
   // The plan sits to the right of the last candle and moves only when the plan or the last candle does.
-  const planKey = planShown ? [planShown.side, ...planShown.zone, planShown.stop, planShown.target, planShown.target2 ?? '', planShown.mode].join('|') : ''
+  const planKey = planShown ? [planShown.side, ...planShown.zone, planShown.stop, planShown.target, planShown.target2 ?? '', planShown.mode, planShown.runs ?? '', planShown.exit ?? ''].join('|') : ''
   useEffect(() => {
     planRef.current?.setPlan(planShown, sanitizeCandles(candles).length - 1)
   }, [planKey, planShown?.price, candles.length, candles.at(-1)?.time, chartKey, showSubPanes])
@@ -519,7 +519,7 @@ export function ChartPane({
     const series = candleRef.current
     const spec = planSpecRef.current
     if (!series || !spec) return
-    const lines = ([[spec.stop, spec.mode === 'PLAN' ? '#5B6473' : '#FF3B6B'], [spec.entry, '#F3F6FA'], [spec.target, spec.mode === 'PLAN' ? '#5B6473' : '#00F5A0']] as const).map(([price, color]) =>
+    const lines = ([[spec.stop, spec.mode === 'PLAN' ? '#5B6473' : '#FF3B6B'], [spec.entry, '#F3F6FA'], [spec.target, spec.mode === 'PLAN' ? '#5B6473' : '#00F5A0']] as const).slice(0, spec.runs ? 2 : 3).map(([price, color]) =>
       series.createPriceLine({ price, color, lineVisible: false, lineWidth: 1, axisLabelVisible: true, title: '', id: PLAN_LINE }),
     )
     return () => {

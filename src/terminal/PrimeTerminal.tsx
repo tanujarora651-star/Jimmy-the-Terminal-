@@ -19,6 +19,7 @@ import { PRIME_MARKETS, costsOf } from '../venues/prime'
 import { TIMEFRAME_MS, candlesAreStale, formatPrice } from '../venues/tfguard'
 import { ChartPane, type OverlayFlags, type OwnLayout, type TradeMark } from './ChartPane'
 import { EvidenceCard, LiquidityCard, MethodPick, PASSED, PlansCard, PrimeCard, PrimeJournal, PrimeResults, RiskCard, TriggerPick } from './PrimeCards'
+import { sumUp, type LegendState } from '../core/legends'
 import { LegendResults, LegendsCard, legendLines, type Follow } from './LegendsCard'
 import { LayoutSheet, PrimeChips, PrimeIndicators } from './PrimeLayout'
 import { TradesCard } from './PrimeTrades'
@@ -53,6 +54,19 @@ function planOf(p: PlanView | null, price: number | undefined): PlanSpec | null 
     side: long ? 'LONG' : 'SHORT', // Before the tap the entry is the zone. Afterwards it is one price outside it, and the risk runs from there.
     zone: p.stage === 'WATCHING' || p.stage === 'CREATED' ? [p.idea.bottom, p.idea.top] : [level.entry, level.entry], entry: level.entry, stop: level.stop, target: half ? level.tp2 : level.tp1, target2: half ? undefined : level.tp2, price, mode: isOpen(p) ? 'HOLD' : 'PLAN',
     note: p.needs ? `if 15m closes ${long ? 'above' : 'below'}` : 'after tap and close,',
+  }
+}
+
+/** The open trade of a followed strategy as the same green and red box. */
+function boxOf(s: LegendState | undefined, price: number | undefined): PlanSpec | null {
+  const t = s && sumUp(s)
+  if (!s || !t || !price) return null
+  const long = t.side > 0
+  const half = s.open.length === 1 ? s.open[0]!.target : undefined
+  const days = s.id === 'ensemble'
+  return {
+    always: true, side: long ? 'LONG' : 'SHORT', zone: [t.entry, t.entry], entry: t.entry, stop: long ? t.exits[1] : t.exits[0], target: half ?? t.entry, runs: half == null, price, mode: 'HOLD', note: '',
+    exit: days ? `${t.n > 1 ? 'FIRST ' : ''}EXIT if a day closes ${long ? 'below' : 'above'}` : 'EXIT',
   }
 }
 
@@ -186,8 +200,10 @@ export default function PrimeTerminal() {
   const calm = btc && follow !== 'every' && !picked
   const today = Math.floor(now / DAY) * DAY
   const steady = legend.states?.find((s) => s.id === 'steady')
-  const drawn = useMemo(() => (model && btc && ((draw && legend.states) || calm) ? { ...model, boxes: calm ? model.boxes.map(quiet) : model.boxes, plans: [...(calm ? [] : model.plans ?? []), ...(!draw || !legend.states ? [] : legendLines(legend.states.filter((s) => follow !== 'one' || s.id === 'steady')))] } : model), [model, btc, draw, follow, calm, legend.states])
   const plan = view?.feed.ok ? focus : null
+  // One open trade gets the box: the best setup first. The others keep their lines.
+  const boxed = (calm || (btc && !picked && !planOf(plan, last))) && draw && on.plan ? legend.states?.find((s) => s.open.length && (follow !== 'one' || s.id === 'steady')) : undefined
+  const drawn = useMemo(() => (model && btc && ((draw && legend.states) || calm) ? { ...model, boxes: calm ? model.boxes.map(quiet) : model.boxes, plans: [...(calm ? [] : model.plans ?? []), ...(!draw || !legend.states ? [] : legendLines(legend.states.filter((s) => s !== boxed && (follow !== 'one' || s.id === 'steady'))))] } : model), [model, btc, draw, follow, calm, boxed, legend.states])
   const paused = riskState(one.book, trigger, now).pause
   const marks = useMemo(() => marksOf(view, both, step), [view, both, step])
   const stateOf = (rows: { time: number }[] | undefined) => (rows == null ? 'loading' as const : rows.length ? 'ok' as const : 'none' as const)
@@ -251,8 +267,8 @@ export default function PrimeTerminal() {
             }}
             overlays={overlays}
             model={drawn ?? EMPTY}
-            plan={calm ? null : planOf(plan, last)}
-            planStatus={calm ? `${follow === 'one' ? 'BTC SETUP' : 'ALL FOUR'}: ${(follow === 'one' ? setupStatus(steady, btcPrice, today) : fourStatus(legend.states, btcPrice, today)).title} · PAPER` : view ? `${btc && follow !== 'every' ? 'PRIME PLAN: ' : ''}${statusOf(single, trigger, paused)}` : 'READING CANDLES…'}
+            plan={boxed || calm ? boxOf(boxed, btcPrice) : planOf(plan, last)}
+            planStatus={calm || boxed ? `${follow === 'one' ? 'BTC SETUP' : 'ALL FOUR'}: ${(follow === 'one' ? setupStatus(steady, btcPrice, today) : fourStatus(legend.states, btcPrice, today)).title} · PAPER` : view ? `${btc ? 'PRIME PLAN: ' : ''}${statusOf(single, trigger, paused)}` : 'READING CANDLES…'}
             boxStatus=""
             trades={on.trades && !calm ? marks : NONE}
           />

@@ -769,6 +769,8 @@ async function runLegends(browser, device) {
       // With one setup the Bitcoin chart speaks of that setup alone. A PRIME plan is drawn after a tap on it, and the button at the top goes back.
       const says = page.locator('[data-workspace="prime"] [data-plan-status]')
       assert.match(await says.innerText(), /^BTC SETUP: (CONFIRMED · )?SHORT ACTIVE · PAPER$/)
+      // The short is far in profit: its exit keeps some of it.
+      await page.waitForFunction(() => /^SELL FROM [\d,]+.*\|EXIT [\d,]+ · PROFIT KEPT.*\|PROFIT SIDE/.test(document.querySelector('[data-workspace="prime"] [data-chart-pane]').dataset.planLabels ?? ''), null, { timeout: 15_000 })
       const box = page.locator('[data-black-boxes]')
       await box.waitFor({ timeout: 40_000 })
       assert.match(await box.innerText(), /To look at only, failed its test/)
@@ -857,8 +859,10 @@ async function runLegends(browser, device) {
       {
         const x = await start('2026-12-31T20:07:00Z', 'all')
         await x.page.waitForFunction(() => /of 4/.test(document.querySelector('[data-setup-bar]').textContent), null, { timeout: 15_000 })
-        assert.match(await bar(x.page).innerText(), /LONG ACTIVE · 1 of 4\s+Ensemble LONG from [\d,]+, exit if a day closes below [\d,]+, [+−]\d+\.\d\dR/)
+        assert.match(await bar(x.page).innerText(), /LONG ACTIVE · 1 of 4\s+Ensemble LONG from [\d,]+, (first )?exit if a day closes below [\d,]+, [+−]\d+\.\d\dR/)
         assert.equal(await x.page.locator('[data-follow="four"]').getAttribute('aria-pressed'), 'true')
+        // Its trade is the green and red box, without a target that the strategy does not have.
+        await x.page.waitForFunction(() => /^BUY FROM [\d,]+.*\|(FIRST )?EXIT if a day closes below [\d,]+.*?(\|PROFIT SIDE · no fixed target)?$/.test(document.querySelector('[data-workspace="prime"] [data-chart-pane]').dataset.planLabels ?? ''), null, { timeout: 15_000 }).catch(async () => assert.fail(await x.page.evaluate(() => document.querySelector('[data-workspace="prime"] [data-chart-pane]').dataset.planLabels ?? 'no box')))
         await fits(x.page)
         await shot(x.page, `${device}-17-four`)
         await x.context.close()

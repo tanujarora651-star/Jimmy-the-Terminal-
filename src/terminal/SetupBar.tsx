@@ -44,7 +44,7 @@ export function fourStatus(states: LegendState[] | null | undefined, price: numb
     const fresh = open.some((x) => x.s.open.some((t) => t.opened === today))
     const word = sides.size > 1 ? 'LONG AND SHORT' : open[0]!.t.side > 0 ? 'LONG' : 'SHORT'
     // The ensemble leaves only after a daily close, so a dip through its price during the day is not an exit.
-    const tell = ({ s, t }: (typeof open)[number]) => `${SHORT_NAME[s.id]} ${t.side > 0 ? 'LONG' : 'SHORT'} from ${usd(t.entry)}, exit ${s.id === 'ensemble' ? `if a day closes below ${usd(t.exits[1])}` : usd(t.exits[0])}, ${t.r >= 0 ? '+' : '−'}${Math.abs(t.r).toFixed(2)}R`
+    const tell = ({ s, t }: (typeof open)[number]) => `${SHORT_NAME[s.id]} ${t.side > 0 ? 'LONG' : 'SHORT'} from ${usd(t.entry)}, ${t.n > 1 ? 'first ' : ''}exit ${s.id === 'ensemble' ? `if a day closes below ${usd(t.exits[1])}` : usd(t.exits[0])}, ${t.r >= 0 ? '+' : '−'}${Math.abs(t.r).toFixed(2)}R`
     return { state: fresh ? 'confirmed' : 'active', side: sides.size > 1 ? 0 : open[0]!.t.side, title: `${fresh ? 'NEW TODAY · ' : ''}${word} ACTIVE · ${open.length} of ${states.length}`, text: `${open.slice(0, 2).map(tell).join(' · ')}${open.length > 2 ? ` · ${open.length - 2} more in Details` : ''}` }
   }
   const order = states.flatMap((s) => s.orders).sort((a, b) => Math.abs(a.price - (price ?? 0)) - Math.abs(b.price - (price ?? 0)))[0]
