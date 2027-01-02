@@ -36,7 +36,7 @@ function specOf(read: Read | undefined, price: number | undefined, digits: numbe
   const sideOf = (side: number) => (side > 0 ? 'LONG' as const : 'SHORT' as const)
   const note = next?.forming ? `new box ${clock(next.box.from)}, about` : next?.missing.length ? `needs ${next.missing.join(' + ')}, about` : read.stage === 'TAPPED' ? 'box tapped, about' : 'after a tap, about'
   return {
-    side: sideOf(t.side), zone: [t.entry, t.entry], entry: t.entry, stop: t.stop, target: t.target, price, mode: read.trade ? 'HOLD' : 'PLAN', note, always: true, tint: true, digits,
+    side: sideOf(t.side), zone: [t.entry, t.entry], entry: t.entry, stop: t.stop, target: t.target, price, mode: read.trade ? 'HOLD' : 'PLAN', note, always: true, tint: true, digits, roof: 52,
     ...(read.trade && next ? { more: [{ side: sideOf(next.side), entry: next.entry, stop: next.stop, text: `${wordOf(next.side)} about` }] } : {}),
   }
 }

@@ -168,7 +168,7 @@ async function run(browser, device) {
       await page.waitForTimeout(150)
       assert.match(await p.data('primeLabels'), /black box/, `${id} has no black box`)
       assert.match(await p.data('planLabels'), /(PLAN (BUY|SELL) · .+|(BUY|SELL) FROM) [\d,.]+/, `${id} shows no trade and no plan`)
-      assert.match(await p.data('planLabels'), /STOP/, `${id} shows no stop`)
+      assert.match(await p.data('planLabels'), /STOP.*TARGET/, `${id} shows no stop or target`)
       assert.doesNotMatch(await prime.locator('[data-status]').innerText(), /NO SETUP/)
       await shot(page, `${device}-tf-${id}`)
     }
